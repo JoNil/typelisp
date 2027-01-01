@@ -2399,6 +2399,7 @@
           (= node.child-start wanted.child-start)
           (= node.child-count wanted.child-count)
           (= node.lent-argument? wanted.lent-argument?)
+          (= node.takes-owner? wanted.takes-owner?)
           (<= (+ node.child-start node.child-count) actual.child-count)
           (match (& node.operation)
             [(typed.TypedOperation.Literal (ast.AstLiteral.Int value _))

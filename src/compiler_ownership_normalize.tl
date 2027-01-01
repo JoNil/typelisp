@@ -2101,15 +2101,12 @@
   (whole-places (__tl_dyn-array i64))
   (whole-markers (__tl_dyn-array i64))
   ;; The move-aware `with` owners bound so far, each with its shadow and its
-  ;; gone marker (`normalize-item-bind!`), 1 + the binder place that the call
-  ;; argument being walked names, or 0, and whether lowering clears a liveness
-  ;; flag for an argument of the call whose operands are walked
-  ;; (`normalize-call-disarms?`).
+  ;; gone marker (`normalize-item-bind!`), and 1 + the place of the one that
+  ;; the call takes through the argument being walked, or 0.
   (item-places (__tl_dyn-array i64))
   (item-shadows (__tl_dyn-array i64))
   (item-markers (__tl_dyn-array i64))
   (item-argument i64)
-  (item-disarms? bool)
   ;; The places the tails of the control-flow store receiver being walked
   ;; selected (form 150), formed but not yet borrowed (see
   ;; `normalize-receiver-store!`), and how many such receivers are open.
@@ -4224,7 +4221,7 @@
 
 ;; A move-aware `with` owner is bound at `block`. Its scope cleans it whole
 ;; wherever its liveness flag is still set, and lowering clears that flag only
-;; at a call argument that names the owner. The shadow, a local of its type,
+;; where a call takes the owner (`takes-owner?`). The shadow, a local of its type,
 ;; holds what the flag promises: it follows each other move out of the owner
 ;; and each store into it, so it is whole where the cleanup is. The gone marker
 ;; is set while the flag is clear.
@@ -6450,14 +6447,9 @@
             [place : i64 (try (normalize-binder! w found))]
             (cond
               [(!= (normalize-reference-kind (& w.state) place) 2)
-                ;; The argument reads the binder itself, so lowering disarms
-                ;; it if it is a move-aware owner: keep this in step with
-                ;; `lower-disarm-move-aware-resource-expr`
-                ;; (src/compiler_lower.tl). The operand of `box` and of
-                ;; `array` also gets here, though lowering does not disarm it:
-                ;; typing already rejects an owner there ("cannot store
-                ;; cleanup-required resource in ordinary aggregate").
-                (set! w.state.item-argument (+ place 1))
+                (when
+                  (array-ref w.store.occurrences id.handle.index).takes-owner?
+                  (set! w.state.item-argument (+ place 1)))
                 (let
                   [value : NormalizeValue
                     (try (normalize-walk! w id block depth))]
@@ -10696,37 +10688,6 @@
         (normalize-aggregate-literal? node)
         (and writes? (= index (- node.child-count 1))))]))
 
-;; Whether lowering clears the liveness flag of a move-aware owner that is
-;; itself an argument of call `node` (`lower-checked-arg-as`,
-;; src/compiler_lower.tl). It does for a constructor and for a call of a
-;; declared function or of a function value, but not for a foreign call, by name
-;; or through a C function pointer, whose operands it lowers apart, nor is it
-;; assumed to for any builtin form: the scope still cleans the owner there.
-(define (normalize-call-disarms?
-  [store : (& store typed.TypedStore)]
-  [node : (& node NormalizeNode)]) : bool
-  (match (& node.operation)
-    [(NormalizeOperation.Call _ _ takes? indirect? _ _)
-      (and
-        takes?
-        (or
-          (not indirect?)
-          (let
-            [callee : typed.TypedOccurrenceId (normalize-child-id store node 0)]
-            [type : typed.TypedTypeId
-              (array-ref store.occurrences (cast callee.handle.index : i64)).type]
-            (not
-              (normalize-c-function-type?
-                (& (array-ref store.types (cast type.handle.index : i64)).value))))))]
-    [_ false]))
-
-(define (normalize-c-function-type? [type : (& ast.AstType)]) : bool
-  (match type
-    [(ast.AstType.CFunc _ _) true]
-    [(or (ast.AstType.Region _ inner) (ast.AstType.Invalidate _ inner))
-      (normalize-c-function-type? (& (ast.ty-node-get inner)))]
-    [_ false]))
-
 (define (normalize-call!
   [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
@@ -10772,7 +10733,6 @@
     [def-hold-end : i64 0]
     ;; An operand diverged: the call is never made.
     [exited? : bool false]
-    [disarms? : bool (normalize-call-disarms? (& w.store) node)]
     (while (< index child-count)
       (let
         [value : NormalizeValue
@@ -10859,7 +10819,6 @@
                 [slice-store-recv? : bool
                   (and store? (= index 0) (normalize-builtin-code? node 125))]
                 (when slice-store-recv? (set! w.state.hold-final? true))
-                (set! w.state.item-disarms? disarms?)
                 (let
                   [walked : NormalizeValueResult
                     (normalize-in-context!
@@ -12096,10 +12055,9 @@
                   dest
                   (& node.source))))
             ;; A copy leaves a Copy owner whole, so its scope still cleans it,
-            ;; unless lowering clears its liveness flag here.
+            ;; unless the call takes the owner.
             (when
               (and
-                w.state.item-disarms?
                 (= w.state.item-argument (+ source 1))
                 (normalize-copy-type? (& w.state) type))
               (try
@@ -23500,7 +23458,7 @@
           (normalize-no-i64s)
           (normalize-i64s)
           (rep 12 (normalize-no-i64s))
-          (seq 0 false)
+          0
           (NormalizeReceiverTargets
             (__tl_make-array NormalizeDeferredReceiver 0)
             0)

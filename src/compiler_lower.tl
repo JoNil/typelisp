@@ -24605,55 +24605,65 @@
       [(Expr read-state value _) (Ok (Expr read-state value ty))])
     (Ok (Expr state (Var local-id) ty))))
 
-;; Set the liveness flag of move-aware owner `name-id`: clear where it moves
-;; out whole as a call argument, set where a new value is stored into it.
-;; Nothing for any other name.
-(define (lower-mark-move-aware-resource
+;; The liveness flag of the move-aware owner `name-id` names, or a missing
+;; handle. The hidden name that the scope's own cleanup call passes has none.
+(define (lower-move-aware-live-id
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
-  [name-id : i64]
-  [live? : bool]) : LowerState
+  [name-id : i64]) : i64
   (let
+    [missing : i64 (csym.compiler-symbols-missing-handle)]
     [local-id : i64
-      (sym_i64_env.sym-i64-lookup-id-or
-        env
+      (if (< name-id 0)
+        missing
+        (sym_i64_env.sym-i64-lookup-id-or env name-id missing))]
+    [live-id : i64
+      (if (csym.compiler-symbols-handle-found? local-id)
+        (sym_i64_env.sym-i64-lookup-id-or
+          env
+          (cis.intern-lower-private-identity-raw
+            (lower-cleanup-live-name-id state local-id))
+          missing)
+        missing)]
+    (if (and
+      (csym.compiler-symbols-handle-found? live-id)
+      (=
         name-id
-        (csym.compiler-symbols-missing-handle))]
-    (if (not (csym.compiler-symbols-handle-found? local-id))
-      state
-      (let
-        [live-id : i64
-          (sym_i64_env.sym-i64-lookup-id-or
-            env
-            (cis.intern-lower-private-identity-raw
-              (lower-cleanup-live-name-id state local-id))
-            (csym.compiler-symbols-missing-handle))]
-        (if (csym.compiler-symbols-handle-found? live-id)
-          (lower-state-emit state (Mov live-id (Bool live?) (Bool)))
-          state)))))
+        (cis.intern-lower-private-identity-raw
+          (lower-cleanup-hidden-name-id state local-id))))
+      missing
+      live-id)))
 
-;; A call argument that names a move-aware owner moves it out whole. The
-;; checker must allow a whole move at just these arguments: keep this in step
-;; with `item-argument` in `normalize-argument!`
-;; (src/compiler_ownership_normalize.tl), where macro expansions and
-;; annotations of the name are the same read. That also counts the operand of
-;; `box` and of `array`, which clears no flag here: typing already rejects an
-;; owner there ("cannot store cleanup-required resource in ordinary
-;; aggregate").
-(define (lower-disarm-move-aware-resource-expr
+;; A call argument: the liveness flag of a move-aware owner that the call takes
+;; is cleared, as typing the call recorded.
+(define (lower-argument-owner
   [scope : LowerExprScope]
   [state : LowerState]
-  [expr : (& expr ast.AstExpr)]) : LowerState
+  [arg-id : i64]
+  [arg : (& ast.AstExpr)]) : ResultLowerState
   (let
-    [uview (ast.ast-expr-unspan-view expr)]
-    (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(Var name) (lower-mark-move-aware-resource state scope.env name false)]
-      [(Ann inner _)
-        (lower-disarm-move-aware-resource-expr
-          scope
-          state
-          (& (lower-context-expr-get scope.ctx inner)))]
-      [_ state])))
+    [name-id : i64 (tc_core.tc-argument-name-id scope.ctx arg)]
+    [live-id : i64 (lower-move-aware-live-id state scope.env name-id)]
+    (if (csym.compiler-symbols-handle-found? live-id)
+      (match (tc_core.tc-argument-owner-fact scope.ctx arg-id)
+        [1 (Ok state)]
+        [2 (Ok (lower-state-emit state (Mov live-id (Bool false) (Bool))))]
+        [fact
+          (Err
+            (lower-err-at-id
+              scope.ctx
+              arg-id
+              (str_cat.str-cat
+                "lower: internal error: typecheck recorded "
+                (if (= fact 0)
+                  "no answer"
+                  "two answers")
+                " to whether this call takes the owner `"
+                (tc_core.tc-hygiene-name-text-id-for-session
+                  (tc_core.tc-context-structural-session scope.ctx)
+                  name-id)
+                "`; please report this compiler bug")))])
+      (Ok state))))
 
 (define (lower-c-function-type? [ty : (& ast.AstType)]) : bool
   (match ty
@@ -29835,8 +29845,8 @@
   [effective-arg : (& ast.AstExpr)]
   [arg-ty : (& ast.AstType)]) : ResultLowerExpr
   (let
-    [disarmed-state : LowerState
-      (lower-disarm-move-aware-resource-expr scope state effective-arg)]
+    [taken-state : LowerState
+      (try (lower-argument-owner scope state arg-id effective-arg))]
     (when
       (match arg-ty
         [(or (Ref _ inner) (MutRef _ inner))
@@ -29862,7 +29872,7 @@
             (return
               (lower-call-array-ref-to-slice-pack
                 scope
-                disarmed-state
+                taken-state
                 arg-id
                 effective-arg
                 (deref arg-ty)
@@ -29870,7 +29880,7 @@
         [(Err _) unit]))
     (lower-call-arg-normal-basic
       scope
-      disarmed-state
+      taken-state
       arg-id
       explicit-borrow?
       effective-arg
@@ -34557,13 +34567,19 @@
                                 assign-value-state)]
                             ;; Whatever its type: a macro may give any type a scope
                             ;; cleanup.
-                            (set!
-                              assign-state
-                              (lower-mark-move-aware-resource
-                                assign-state
-                                scope.env
-                                name-id
-                                true))
+                            (let
+                              [live-id : i64
+                                (lower-move-aware-live-id
+                                  assign-state
+                                  scope.env
+                                  name-id)]
+                              (when
+                                (csym.compiler-symbols-handle-found? live-id)
+                                (set!
+                                  assign-state
+                                  (lower-state-emit
+                                    assign-state
+                                    (Mov live-id (Bool true) (Bool))))))
                             (ResultLowerExpr.Ok
                               (LowerExpr.Expr
                                 (if (lower-inline-aggregate-abi-copy-needed?

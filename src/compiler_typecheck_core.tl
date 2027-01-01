@@ -2268,7 +2268,10 @@
   ;; `stdlib.runtime` MacroGlobal never grants private-intrinsic admission.
   (builtin-classify-runtime-private-intrinsic? bool)
   ;; True while hygiene renames the head of a call in a macro's output.
-  (macro-hygiene-call-head? bool))
+  (macro-hygiene-call-head? bool)
+  ;; Whether a move-aware scope was typed. Until one is, no argument names its
+  ;; owner.
+  (move-aware-owner-seen? bool))
 
 (define tc-worker : (Box TcWorker)
   (box
@@ -2317,6 +2320,7 @@
       TcNameIdList.Nil
       TcNameIdList.Nil
       TcNameIdList.Nil
+      false
       false
       false
       false
@@ -3946,7 +3950,8 @@
   ;; a shadowed binder's lifetime (tc-body-shadowed-binder?); under a tagged
   ;; nominal name, whether it needs private parameter storage (#7901,
   ;; tc-body-param-storage-name?); under a tagged expression id, whether its
-  ;; value is a view (tc-body-view-fact).
+  ;; value is a view (tc-body-view-fact); under a tagged argument id, whether
+  ;; its call takes the owner it names (tc-argument-owner-fact).
   (param-facts tc_i64_i64_map.Map)
   ;; These outlive every function's scratch arena, so they grow in the arena
   ;; the facts started in; 0 until then, when nothing is recorded.
@@ -17387,6 +17392,10 @@
                   (let
                     [child : typed.TypedOccurrenceId
                       (tc-selected-occ-id operand)]
+                    (match (tc-selected-note-argument next (& child) false)
+                      [(TcSelectedNoteResult.Err message after)
+                        (return (TcSelectedResult.Err message after))]
+                      [(TcSelectedNoteResult.Ok after) (set! next after)])
                     (match (tc-selected-publish-call
                       false
                       (ResultTcType.Ok ty)
@@ -23954,17 +23963,14 @@
         s3)
       s3)))
 
-(define (tc-selected-note-lent-argument
+(define (tc-selected-note-argument
   [sink : (TcSelectedSink store lease intern bind)]
-  [id : (& id typed.TypedOccurrenceId)]) : (TcSelectedNoteResult
-    store
-    lease
-    intern
-    bind)
+  [id : (& id typed.TypedOccurrenceId)]
+  [lent? : bool]) : (TcSelectedNoteResult store lease intern bind)
   (match sink
     [(TcSelectedSink.Query) (TcSelectedNoteResult.Ok TcSelectedSink.Query)]
     [(TcSelectedSink.Capture cap)
-      (match (typed.typed-note-lent-argument! cap.store cap.lease id)
+      (match (typed.typed-note-argument! cap.store cap.lease id lent?)
         [(typed.TypedResult.Err error)
           (TcSelectedNoteResult.Err
             (tc-selected-error error)
@@ -24317,30 +24323,49 @@
                         [(TcSelectedResult.Ok _ wrapped next)
                           (set! child wrapped)
                           (set! sink next)]))))))
-            (when
-              represented?
-              (match (replace! staging TcSelectedCallStaging.Query)
-                [(TcSelectedCallStaging.Capture children)
-                  (when
-                    (tc-selected-occ-selected? child)
-                    (set! (array-ref children index) (tc-selected-occ-id child))
-                    ;; A tagged view parameter borrows the operand. Use its
-                    ;; declaration, just as for a loan returned by the call.
+            (let
+              ;; A tagged view parameter borrows the operand. Use its
+              ;; declaration, just as for a loan returned by the call.
+              [lent? : bool
+                (and
+                  (or represented? (deref tc-worker).move-aware-owner-seen?)
+                  (match (& want)
+                    [(ast.AstType.Region _ _) true]
+                    [_ false])
+                  (not constructor?)
+                  (tc-selected-signature-view? ctx declared index))]
+              [takes-owner? : bool
+                (tc-argument-takes-owner!
+                  ctx
+                  env
+                  arg-id
+                  (& effective)
+                  (ast.ast-type-list-get
+                    params
+                    index
+                    (ast.ast-type-id-fallback))
+                  callee-key
+                  (or foreign? lent?))]
+              (when
+                represented?
+                (match (replace! staging TcSelectedCallStaging.Query)
+                  [(TcSelectedCallStaging.Capture children)
                     (when
-                      (and
-                        (match (& want)
-                          [(ast.AstType.Region _ _) true]
-                          [_ false])
-                        (not constructor?)
-                        (tc-selected-signature-view? ctx declared index))
-                      (match (tc-selected-note-lent-argument
-                        sink
-                        (& (array-ref children index)))
-                        [(TcSelectedNoteResult.Err message next)
-                          (return (TcSelectedCallArgsResult.Err message next))]
-                        [(TcSelectedNoteResult.Ok next) (set! sink next)]))
-                    (set! staging (TcSelectedCallStaging.Capture children)))]
-                [_ unit]))))
+                      (tc-selected-occ-selected? child)
+                      (set!
+                        (array-ref children index)
+                        (tc-selected-occ-id child))
+                      (when
+                        (or lent? takes-owner?)
+                        (match (tc-selected-note-argument
+                          sink
+                          (& (array-ref children index))
+                          lent?)
+                          [(TcSelectedNoteResult.Err message next)
+                            (return (TcSelectedCallArgsResult.Err message next))]
+                          [(TcSelectedNoteResult.Ok next) (set! sink next)]))
+                      (set! staging (TcSelectedCallStaging.Capture children)))]
+                  [_ unit])))))
         (when
           comptime?
           (set! staging TcSelectedCallStaging.Query)
@@ -24689,9 +24714,23 @@
               (if (>= info.lookup-id 0)
                 info.lookup-id
                 raw-name)))
+          ;; No builtin takes its operand. A `length` that is no builtin after
+          ;; all (`tc-call-length-fallback`) has recorded its own answer.
+          (unless
+            (and
+              (tc-length-arm? info.arm)
+              (> args.len 0)
+              (!=
+                (tc-argument-owner-fact ctx (ast.ast-expr-list-get args 0 0))
+                0))
+            (tc-arguments-note-owner! ctx env args false))
           result)]
       [(TcSelectedCallTarget.ArenaForm)
         (tc-declaration-note-index! ctx func-id info.declared)
+        (when
+          (!= info.arm 9)
+          ;; `rewind-safe!` and `destroy-safe!` end their operand.
+          (tc-arguments-note-owner! ctx env args (> info.arm 10)))
         (tc-infer-selected-arena-call
           ctx
           env
@@ -38928,6 +38967,7 @@
     [(= name-id (tc-signature-lifetime-marker-id)) SignatureLifetime]
     [(= name-id (tc-lambda-level-marker-id)) Other]
     [(= name-id (tc-spawn-task-marker-id)) Other]
+    [(= name-id cbi.compiler-builtin-id-tc-move-aware-owner) Other]
     [(= name-id (tc-binder-lifetime-active-marker-id)) Other]
     [(and
         (deref tc-worker).shadowed-binder-seen?
@@ -75263,6 +75303,7 @@
     (= key (tc-signature-lifetime-marker-id))
     (= key (tc-lambda-level-marker-id))
     (= key (tc-spawn-task-marker-id))
+    (= key cbi.compiler-builtin-id-tc-move-aware-owner)
     (= key (tc-binder-lifetime-active-marker-id))
     (= key (tc-invalidate-marker-id))
     (and (deref tc-worker).shadowed-binder-seen? (tc-binder-lifetime-id? key))
@@ -83181,7 +83222,14 @@
                                     [(TcSelectedResult.Ok _ _ next-sink)
                                       (tc-infer-selected-with-resource-at
                                         ctx
-                                        next-env
+                                        (if move-aware?
+                                          (tc-bind-move-aware-owner
+                                            ctx
+                                            env
+                                            next-env
+                                            name
+                                            cleanup-box)
+                                          next-env)
                                         bindings
                                         body
                                         (+ index 1)
@@ -168797,6 +168845,192 @@
       (array-length writes.owners))
     0))
 
+;; Entry `key` of `param-facts`, or 0.
+(define (tc-param-fact [ctx : TcContext] [key : i64]) : i64
+  (let
+    [data : (Ptr TcBodyStateData)
+      (tc-body-state-view (tc-context-body-state ctx))]
+    [facts : tc_i64_i64_map.Map
+      (unsafe
+        (deref data).param-facts)]
+    (tc_i64_i64_map.get-value-or (& facts) key 0)))
+
+(define (tc-param-fact-set! [ctx : TcContext] [key : i64] [fact : i64]) : unit
+  (let
+    [data : (MutPtr TcBodyStateData)
+      (tc-body-state-ptr (tc-context-body-state ctx))]
+    (unsafe
+      (in-arena
+        (arena.from-raw-handle (deref data).param-write-arena)
+        (let
+          [facts : tc_i64_i64_map.Map (deref data).param-facts]
+          (tc_i64_i64_map.insert-ref! (&mut facts) key fact)
+          (set! (deref data).param-facts facts))))))
+
+;; The key of call argument `arg-id` in `param-facts`.
+(define (tc-argument-owner-key [arg-id : i64]) : i64
+  (bit-or arg-id 1152921504606846976))
+
+;; Whether the call of argument `arg-id` takes the move-aware owner it names, so
+;; that lowering clears the owner's liveness flag: 1 no, 2 yes. It is an internal
+;; error to have no answer (0), or two different ones (3).
+(define (tc-argument-owner-fact [ctx : TcContext] [arg-id : i64]) : i64
+  (tc-param-fact ctx (tc-argument-owner-key arg-id)))
+
+(define (tc-argument-owner-note!
+  [ctx : TcContext]
+  [arg-id : i64]
+  [takes? : bool]) : unit
+  (when
+    (tc-declaration-noted? ctx arg-id)
+    (let
+      [fact : i64
+        (if takes?
+          2
+          1)]
+      [known : i64 (tc-argument-owner-fact ctx arg-id)]
+      (when
+        (!= known fact)
+        (tc-param-fact-set!
+          ctx
+          (tc-argument-owner-key arg-id)
+          (if (= known 0)
+            fact
+            3))))))
+
+;; The name that argument `arg` is, under spans, expansions and annotations,
+;; or -1.
+(define (tc-argument-name-id [ctx : TcContext] [arg : (& arg ast.AstExpr)]) : i64
+  (let
+    [view
+      (ast.ast-expr-unspan-view-with-segment-bases
+        (tc-context-expr-bases ctx)
+        arg)]
+    (match (ast.ast-expr-unspan-view-ref (& view))
+      [(Var name) name]
+      [(Ann inner _)
+        (tc-argument-name-id ctx (& (tc-context-expr-get ctx inner)))]
+      [_ -1])))
+
+;; `env` in the scope of move-aware owner `name`, whose cleanup was typed in
+;; `outer`: its marker names the owner and, as the length of an array type, 1 +
+;; the symbol index of the cleanup, or 0 for a function value, which may have
+;; changed since the scope read it.
+(define (tc-bind-move-aware-owner
+  [ctx : TcContext]
+  [outer : TcTypeEnv]
+  [env : TcTypeEnv]
+  [name : i64]
+  [cleanup-id : i64]) : TcTypeEnv
+  (let
+    [cleanup : i64
+      (tc-argument-name-id ctx (& (tc-context-expr-get ctx cleanup-id)))]
+    [handle : i64
+      (if (or
+        (< cleanup 0)
+        (= (tc-selected-cleanup-callee-id ctx outer cleanup-id) -2))
+        (csym.compiler-symbols-missing-handle)
+        (tc-move-value-symbol-handle-id ctx cleanup))]
+    (set! (deref tc-worker).move-aware-owner-seen? true)
+    (tc-bind-runtime-marker-id
+      env
+      cbi.compiler-builtin-id-tc-move-aware-owner
+      (ast.ast-ty-array
+        (& (Var name))
+        (if (and
+          (csym.compiler-symbols-handle-found? handle)
+          (!=
+            (csym.compiler-symbol-handle-kind handle)
+            (csym.compiler-symbol-kind-value-define)))
+          (+ (csym.compiler-symbol-handle-index handle) 1)
+          0))
+      Other)))
+
+;; The cleanup of the move-aware owner that `name` is in `env`: its symbol
+;; index, or -1 for a function value. -2 when `name` is no such owner.
+(define (tc-move-aware-cleanup [env : TcTypeEnv] [name : i64]) : i64
+  (let
+    [cur : TcTypeEnv env]
+    (while (>= name 0)
+      (match (tc-type-env-marker-step cur)
+        [(Done) (return -2)]
+        [(Cache rest) (set! cur rest)]
+        [(Bind key ty rest)
+          (when (= key name) (return -2))
+          (when
+            (= key cbi.compiler-builtin-id-tc-move-aware-owner)
+            (match ty
+              [(Array owner index)
+                (when
+                  (tc-type-eq (ast.ty-node-get owner) (Var name))
+                  (return (- index 1)))]
+              [_ unit]))
+          (set! cur rest)]))
+    -2))
+
+;; Whether a call takes the move-aware owner that its argument `arg-id` names,
+;; so that the owner's scope no longer cleans it. Decided here alone and recorded
+;; for lowering. `effective` is the argument as it is passed, `param-id` the
+;; parameter type and `callee` the symbol index of the callee. A call moves an
+;; owner that is not Copy. It takes a Copy one only when it ends it: as the
+;; scope's own cleanup, or through an `:invalidate` parameter. A `kept?` argument
+;; stays with its scope: a foreign call's, or one that is only lent.
+(define (tc-argument-takes-owner!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [arg-id : i64]
+  [effective : (& ast.AstExpr)]
+  [param-id : i64]
+  [callee : i64]
+  [kept? : bool]) : bool
+  (let
+    [cleanup : i64
+      (if (deref tc-worker).move-aware-owner-seen?
+        (tc-move-aware-cleanup
+          env
+          (tc-argument-name-id ctx (& (tc-context-expr-get ctx arg-id))))
+        -2)]
+    (when (= cleanup -2) (return false))
+    (let
+      [param : ast.AstType (ast.ty-node-get param-id)]
+      [want : ast.AstType (tc-type-strip-invalidate param)]
+      [takes? : bool
+        (and
+          (not kept?)
+          (>= (tc-argument-name-id ctx effective) 0)
+          (or
+            (tc-type-invalidate-param? (& param))
+            (and (>= cleanup 0) (= cleanup callee))
+            ;; A mutable reference is reborrowed.
+            (not
+              (or
+                (tc-type-copyable-ref? ctx (& want))
+                (match (tc-resolve-type ctx want)
+                  [(MutRef _ _) true]
+                  [_ false])))))]
+      (tc-argument-owner-note! ctx arg-id takes?)
+      takes?)))
+
+;; Record for each argument that names a move-aware owner whether the call, of
+;; a form that is no function, takes it.
+(define (tc-arguments-note-owner!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [args : (& args ast.AstExprList)]
+  [takes? : bool]) : unit
+  (when
+    (deref tc-worker).move-aware-owner-seen?
+    (for [index (iterator.range 0 args.len)]
+      (let
+        [arg-id : i64 (ast.ast-expr-list-get args index 0)]
+        (when
+          (!=
+            (tc-move-aware-cleanup
+              env
+              (tc-argument-name-id ctx (& (tc-context-expr-get ctx arg-id))))
+            -2)
+          (tc-argument-owner-note! ctx arg-id takes?))))))
+
 ;; The key of source expression `expr-id` in `param-facts`.
 (define (tc-body-view-key [expr-id : i64]) : i64
   (bit-or expr-id 4611686018427387904))
@@ -168873,19 +169107,7 @@
           (or
             (= (bit-and fact 1) 1)
             (tc-job-state-verify-ir? (tc-context-job-state ctx)))))
-      (let
-        [data : (MutPtr TcBodyStateData)
-          (tc-body-state-ptr (tc-context-body-state ctx))]
-        (unsafe
-          (in-arena
-            (arena.from-raw-handle (deref data).param-write-arena)
-            (let
-              [facts : tc_i64_i64_map.Map (deref data).param-facts]
-              (tc_i64_i64_map.insert-ref!
-                (&mut facts)
-                (tc-body-view-key expr-id)
-                fact)
-              (set! (deref data).param-facts facts))))))
+      (tc-param-fact-set! ctx (tc-body-view-key expr-id) fact))
     (or (= known 0) (> known 2) (> fact 2) (= known fact))))
 
 ;; Note, for `--verify-ir`, that no expression under `expr-id` gives a view that
@@ -168921,13 +169143,7 @@
       noted)))
 
 (define (tc-body-view-noted [ctx : TcContext] [expr-id : i64]) : i64
-  (let
-    [data : (Ptr TcBodyStateData)
-      (tc-body-state-view (tc-context-body-state ctx))]
-    [facts : tc_i64_i64_map.Map
-      (unsafe
-        (deref data).param-facts)]
-    (tc_i64_i64_map.get-value-or (& facts) (tc-body-view-key expr-id) 0)))
+  (tc-param-fact ctx (tc-body-view-key expr-id)))
 
 ;; A failure that is a diagnostic about the program, not a resource or
 ;; internal limit.

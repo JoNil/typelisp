@@ -367,9 +367,15 @@
 
 ;: Build a single-resource cleanup scope during macro CTFE.
 ;:
-;: When `move-aware` is true, moving the bound resource transfers cleanup
-;: responsibility and disarms this scope. This is useful for generated
-;: ownership-transfer constructs; false has ordinary `with` semantics.
+;: When `move-aware` is true, a call that takes the bound resource also takes
+;: over its cleanup, and this scope no longer runs it. Passing a resource that
+;: is not `Copy` by value takes it. A call takes a `Copy` resource only when it
+;: ends it: a direct call of `cleanup`, `arena.destroy-safe!`,
+;: `arena.rewind-safe!`, or an `:invalidate` parameter. After any other call
+;: the scope still runs the cleanup, so a `Copy` handle that a wrapper closes,
+;: or a function value that is the cleanup, is closed twice, as in an ordinary
+;: `with`. A foreign call never takes the resource. False has ordinary `with`
+;: semantics.
 (define (expr-resource-scope
   [_name : String]
   [_init : Expr]
