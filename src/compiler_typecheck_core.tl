@@ -83354,19 +83354,13 @@
                 (when
                   (tc-type-reaches-cleanup? ctx source-ty)
                   (let
-                    [st (tc-global-call-effects-ensure! ctx)]
-                    [enc (arena.tl_arena_current)]
-                    [k source-name-id]
-                    [e elem-id]
-                    (unsafe
-                      (arena.tl_arena_set (deref st).arena)
-                      (let
-                        [m (deref st).typed-temporaries]
-                        (when
-                          (= (tc_i64_i64_map.get-value-or (& m) k 0) 0)
-                          (tc_i64_i64_map.insert-ref! (&mut m) k (- -1 e))
-                          (set! (deref st).typed-temporaries m)))
-                      (arena.tl_arena_set enc)))
+                    [fact (- -1 elem-id)]
+                    [cleanups (tc-loop-cleanup-handles ctx fact)]
+                    (tc-global-effect-publish-cleanups!
+                      ctx
+                      source-name-id
+                      fact
+                      (& cleanups)))
                   (tc-temporary-cleanup-arena-store-note!
                     ctx
                     env
@@ -111140,7 +111134,22 @@
               node
               global)))))))
 
+;; The cleanups of the items of a `for` over an owned array, from the typing fact
+;; of its source (`typed-temporaries`): none before the loop is typed.
+(define (tc-loop-cleanup-handles [c : TcContext] [fact : i64]) : effect_words.Vec
+  (let
+    [out (effect_words.new)]
+    (when
+      (< fact 0)
+      (let
+        [elem (ast.ty-node-get (- -1 fact))]
+        (tc-collect-cleanup-handles! c (& elem) (&mut out))))
+    out))
+
+;; `place` is a borrowed temporary, or the source name of a `for` over an owned
+;; array: an early exit cleans up the items the loop did not reach.
 (define (tc-global-effect-temporary!
+  [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
   [node : i64]
   [place : i64]) : unit
@@ -111151,11 +111160,20 @@
     [cleanup : i64
       (tc_i64_i64_map.get-value-or (& collector.typed-temporaries) place 0)]
     (tc_i64_i64_map.insert-ref! (&mut collector.temporary-callers) place next)
-    (when
-      (>= cleanup 1)
-      ;; The inferred cleanup may arrive after the syntax is scanned. Look
-      ;; it up on replay, alongside the temporary operand itself.
-      (tc-global-effect-insert-call! collector node (- cleanup 1)))))
+    ;; The inferred cleanup may arrive after the syntax is scanned. Look
+    ;; it up on replay, alongside the temporary operand itself.
+    (cond
+      [(> cleanup 0)
+        (tc-global-effect-insert-call! collector node (- cleanup 1))]
+      [(< cleanup 0)
+        (let
+          [cleanups (tc-loop-cleanup-handles ctx cleanup)]
+          (for [i (iterator.range 0 cleanups.len)]
+            (tc-global-effect-insert-call!
+              collector
+              node
+              (effect_words.get (& cleanups) i 0))))]
+      [else unit])))
 
 (define (tc-global-effect-write-place!
   [ctx : TcContext]
@@ -114020,8 +114038,9 @@
 
 ;; Cached source-prefix type/borrow proofs do not include the current
 ;; program's callable union or inferred temporary cleanup edges. Recheck the
-;; prefix when it contains a global-place argument/borrow or a borrowed
-;; temporary. Pure prefixes keep the ordinary checked-prefix fast path.
+;; prefix when it contains a global-place argument/borrow, a borrowed temporary
+;; or a `for` over an owned array. Pure prefixes keep the ordinary
+;; checked-prefix fast path.
 (define (tc-global-effect-prefix-needs-check?
   [ctx : TcContext]
   [decls : (& ast.AstDeclList)]
@@ -114531,32 +114550,43 @@
           [snm (tc-for-owned-name-id bs sn)]
           [inm (tc-for-owned-name-id bs (ast.ast-for-owned-state-index-name p))]
           [body (ast.ast-for-owned-state-body p)]
-          [ts
-            (unsafe
-              (deref (tc-global-call-effects-ensure! cx)).typed-temporaries)]
-          [rec (tc_i64_i64_map.get-value-or (& ts) sn 0)]
           (tc-global-effect-scan! ctx collector node src false)
-          (when
-            (< rec 0)
-            (let
-              [hs (effect_words.new)]
-              [ty (ast.ty-node-get (- -1 rec))]
-              (tc-collect-cleanup-handles! cx (& ty) (&mut hs))
-              (for [i (iterator.range 0 hs.len)]
-                (let
-                  [cl (effect_words.get (& hs) i 0)]
-                  (if (> collector.flowing 0)
-                    (let
-                      [o (tc-arena-store-origin! cx collector src)]
-                      [clean-at : i64
-                        (+
-                          (shl (+ (tc-context-semantic-id cx src) 1) 24)
-                          collector.declaration)]
-                      (when
-                        (!= (bit-and collector.selected tc-flow-seen) 0)
-                        (tc-flow-add! collector clean-at tc-flow-slot 1))
-                      (tc-flow-clean! cx collector cl o o (No) -1 clean-at))
-                    (tc-global-effect-add-call! collector node cl))))))
+          (cond
+            [collector.prefix-only (tc-global-effect-contextual! collector)]
+            [(> collector.flowing 0)
+              (let
+                [ts
+                  (unsafe
+                    (deref (tc-global-call-effects-ensure! cx)).typed-temporaries)]
+                [hs
+                  (tc-loop-cleanup-handles
+                    cx
+                    (tc_i64_i64_map.get-value-or (& ts) sn 0))]
+                (for [i (iterator.range 0 hs.len)]
+                  (let
+                    [o (tc-arena-store-origin! cx collector src)]
+                    [clean-at : i64
+                      (+
+                        (shl (+ (tc-context-semantic-id cx src) 1) 24)
+                        collector.declaration)]
+                    (when
+                      (!= (bit-and collector.selected tc-flow-seen) 0)
+                      (tc-flow-add! collector clean-at tc-flow-slot 1))
+                    (tc-flow-clean!
+                      cx
+                      collector
+                      (effect_words.get (& hs) i 0)
+                      o
+                      o
+                      (No)
+                      -1
+                      clean-at))))]
+            [(or (not collector.address-only) collector.capture-scan)
+              (tc-global-effect-record! collector node 2 sn)
+              (unless
+                collector.address-only
+                (tc-global-effect-temporary! cx collector node sn))]
+            [else unit])
           (tc-global-effect-bind-push! collector snm (No) -1)
           (tc-global-effect-bind-index! collector inm)
           (tc-global-effect-scan! ctx collector node body false)
@@ -115254,7 +115284,7 @@
           (tc-global-effect-record! collector node 2 place)
           (unless
             collector.address-only
-            (tc-global-effect-temporary! collector node place))
+            (tc-global-effect-temporary! (deref ctx) collector node place))
           (when
             (and (> collector.flowing 0) (= collector.outside 0))
             (let
@@ -117286,7 +117316,8 @@
               (cond
                 [(= kind 0)
                   (tc-global-effect-insert-call! collector node target)]
-                [(= kind 2) (tc-global-effect-temporary! collector node target)]
+                [(= kind 2)
+                  (tc-global-effect-temporary! ctx collector node target)]
                 [(not (tc-global-effect-records-reads? (& ctx) collector)) unit]
                 [(= kind 1)
                   (tc-global-effect-graph-add-write!
@@ -117579,44 +117610,56 @@
     (when
       (csym.compiler-symbols-handle-found? handle)
       (let
-        [state : (MutPtr TcGlobalCallEffects)
-          (tc-global-call-effects-ensure! ctx)]
-        [reachable : bool false]
-        [enclosing : i64 (arena.tl_arena_current)]
-        [storage : i64
-          (unsafe
-            (deref state).arena)]
+        [cleanups (effect_words.new)]
+        [index : i64 (csym.compiler-symbol-handle-index handle)]
+        (effect_words.push-ref! (&mut cleanups) index)
+        (tc-global-effect-publish-cleanups!
+          ctx
+          operand
+          (+ index 1)
+          (& cleanups))))))
+
+;; Store the typing `fact` of `operand` (`tc-global-effect-temporary!`) and give
+;; every function already scanned with it an edge to each of `cleanups`.
+(define (tc-global-effect-publish-cleanups!
+  [ctx : TcContext]
+  [operand : i64]
+  [fact : i64]
+  [cleanups : (& cleanups effect_words.Vec)]) : unit
+  (let
+    [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
+    [reachable : bool false]
+    [enclosing : i64 (arena.tl_arena_current)]
+    (unsafe
+      (arena.tl_arena_set (deref state).arena))
+    (let
+      [seen : tc_i64_i64_map.Map
         (unsafe
-          (arena.tl_arena_set storage))
+          (deref state).typed-temporaries)]
+      (when
+        (= (tc_i64_i64_map.get-value-or (& seen) operand 0) 0)
         (let
-          [seen : tc_i64_i64_map.Map
+          [graph : global_effects.Graph (tc-plain-effect-query-graph state)]
+          [split? : bool
             (unsafe
-              (deref state).typed-temporaries)]
-          (when
-            (= (tc_i64_i64_map.get-value-or (& seen) operand 0) 0)
+              (deref state).plain-split)]
+          [callers : tc_i64_i64_map.Map
+            (unsafe
+              (deref state).temporary-callers)]
+          [head : i64 (tc_i64_i64_map.get-value-or (& callers) operand 0)]
+          [collected : (__tl_dyn-array i64)
+            (unsafe
+              (deref state).collected)]
+          (set! reachable (!= (array-ref collected graph.indirect) 0))
+          (while (!= head 0)
             (let
-              [graph : global_effects.Graph (tc-plain-effect-query-graph state)]
-              [split? : bool
-                (unsafe
-                  (deref state).plain-split)]
-              [callers : tc_i64_i64_map.Map
-                (unsafe
-                  (deref state).temporary-callers)]
-              [head : i64 (tc_i64_i64_map.get-value-or (& callers) operand 0)]
-              [collected : (__tl_dyn-array i64)
-                (unsafe
-                  (deref state).collected)]
-              [cleanup-index : i64 (csym.compiler-symbol-handle-index handle)]
-              (set! reachable (!= (array-ref collected graph.indirect) 0))
-              (while (!= head 0)
+              [edge : global_effects.Edge
+                (global_effects.link-at (& graph.links) (- head 1))]
+              (when (< edge.node graph.indirect) (set! reachable true))
+              (for [i (iterator.range 0 cleanups.len)]
                 (let
-                  [edge : global_effects.Edge
-                    (global_effects.link-at (& graph.links) (- head 1))]
-                  (when (< edge.node graph.indirect) (set! reachable true))
-                  (global_effects.add-call!
-                    (&mut graph)
-                    edge.node
-                    cleanup-index)
+                  [cleanup : i64 (effect_words.get cleanups i 0)]
+                  (global_effects.add-call! (&mut graph) edge.node cleanup)
                   (when
                     split?
                     (let
@@ -117628,26 +117671,24 @@
                         (if (>= edge.node graph.indirect)
                           graph.indirect
                           edge.node)
-                        cleanup-index)
+                        cleanup)
                       (unsafe
-                        (set! (deref state).graph plain-graph))))
-                  (set! head edge.next)))
-              (tc_i64_i64_map.insert-ref!
-                (&mut seen)
-                operand
-                (+ cleanup-index 1))
-              (tc-plain-effect-set-query-graph! state graph)
-              (unsafe
-                (set! (deref state).typed-temporaries seen))))
+                        (set! (deref state).graph plain-graph))))))
+              (set! head edge.next)))
+          (tc_i64_i64_map.insert-ref! (&mut seen) operand fact)
+          (tc-plain-effect-set-query-graph! state graph)
           (unsafe
-            (arena.tl_arena_set enclosing))
-          (when
-            reachable
-            (tc-global-call-effects-collect!
-              ctx
-              state
-              (csym.compiler-symbol-handle-index handle)
-              false)))))))
+            (set! (deref state).typed-temporaries seen)))))
+    (unsafe
+      (arena.tl_arena_set enclosing))
+    (when
+      reachable
+      (for [i (iterator.range 0 cleanups.len)]
+        (tc-global-call-effects-collect!
+          ctx
+          state
+          (effect_words.get cleanups i 0)
+          false)))))
 
 ;; A negative reachability result remains provisional until all bodies have
 ;; supplied their inferred temporary cleanup edges. Retain spans and the
@@ -120305,15 +120346,12 @@
               [sn (ast.ast-for-owned-state-source-name p)]
               [inm
                 (tc-for-owned-name-id bs (ast.ast-for-owned-state-index-name p))]
-              [rec (tc_i64_i64_map.get-value-or (& f.temps) sn 0)]
-              (when
-                (< rec 0)
-                (let
-                  [hs (effect_words.new)]
-                  [ty (ast.ty-node-get (- -1 rec))]
-                  (tc-collect-cleanup-handles! cx (& ty) (&mut hs))
-                  (for [i (iterator.range 0 hs.len)]
-                    (tc-ff-inv! f w (effect_words.get (& hs) i 0) m))))
+              [hs
+                (tc-loop-cleanup-handles
+                  cx
+                  (tc_i64_i64_map.get-value-or (& f.temps) sn 0))]
+              (for [i (iterator.range 0 hs.len)]
+                (tc-ff-inv! f w (effect_words.get (& hs) i 0) m))
               (tc-ff-b! cx w (tc-for-owned-name-id bs sn) (No) src m src-mut)
               (tc-global-effect-bind-index! (&mut w.c) inm)
               (tc-ff-pad! w 0)
@@ -168215,8 +168253,9 @@
       out)))
 
 ;; Whether bodies typed later may still add inferred temporary cleanup edges:
-;; a function the graph has collected borrows a temporary. An empty witness
-;; is final only when none does (`tc-global-effect-defer-query!`).
+;; a function the graph has collected borrows a temporary or loops over an owned
+;; array. An empty witness is final only when none does
+;; (`tc-global-effect-defer-query!`).
 (define (tc-global-effects-growing? [state : (MutPtr TcGlobalCallEffects)]) : bool
   (let
     [callers : tc_i64_i64_map.Map
