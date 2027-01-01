@@ -454,6 +454,30 @@
   ;; the backend writes itself, such as the program entry and copy thunks.
   (keep-shape? bool))
 
+(defstruct MirFnBuilder
+  (instrs mir_instrs.Vec)
+  (block-starts mir_i64s.Vec)
+  (block-labels mir_i64s.Vec)
+  (syms mir_strings.Vec)
+  (rows mir_rows.Vec)
+  (seh-push-count i64)
+  (seh-stack-alloc i64)
+  (seh-prolog-end i64)
+  (seh-at i64)
+  (labels i64)
+  (thunk-keys mir_strings.Vec)
+  (locs mir_i64s.Vec)
+  (debug-fn i64)
+  (optional bool)
+  (readable-symbol String)
+  (local? bool)
+  (keep-shape? bool)
+  ;; The function writes YMM or ZMM registers. Every call it makes clears their
+  ;; upper halves first (`mir-fn-builder-push-instr!`), and it has no legacy SSE
+  ;; instruction (`mir-fn-builder-commit!`): with an upper half in use, each of
+  ;; those costs a merge or a state switch.
+  (vzeroupper? bool))
+
 (import (vector.vector MirFunctionUnit core) as mir_fn_units)
 
 ;; One function that typed MIR refused, which ends the emission with an internal
@@ -1053,30 +1077,6 @@
         (begin
           (set! (deref ptr).has-default-data-global true)
           true)))))
-
-(defstruct MirFnBuilder
-  (instrs mir_instrs.Vec)
-  (block-starts mir_i64s.Vec)
-  (block-labels mir_i64s.Vec)
-  (syms mir_strings.Vec)
-  (rows mir_rows.Vec)
-  (seh-push-count i64)
-  (seh-stack-alloc i64)
-  (seh-prolog-end i64)
-  (seh-at i64)
-  (labels i64)
-  (thunk-keys mir_strings.Vec)
-  (locs mir_i64s.Vec)
-  (debug-fn i64)
-  (optional bool)
-  (readable-symbol String)
-  (local? bool)
-  (keep-shape? bool)
-  ;; The function writes YMM or ZMM registers. Every call it makes clears their
-  ;; upper halves first (`mir-fn-builder-push-instr!`), and it has no legacy SSE
-  ;; instruction (`mir-fn-builder-commit!`): with an upper half in use, each of
-  ;; those costs a merge or a state switch.
-  (vzeroupper? bool))
 
 (define (mir-fn-builder-new) : MirFnBuilder
   (mir-fn-builder-with-capacity 4))
