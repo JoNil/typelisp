@@ -33812,9 +33812,8 @@
         [done : bool false]
         (while (and (not done) (not (= cursor 0)))
           (let
-            [base : i64
-              (unsafe
-                (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 1)))]
+            ;; The first byte after the segment header.
+            [base : i64 (+ cursor (cfg windows 72 64))]
             [end : i64
               (unsafe
                 (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 2)))]

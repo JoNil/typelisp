@@ -229,23 +229,16 @@
     [stack : i64 0x40000000]
     (unless
       (bs.compiler-backend-runtime-tail-arena-debug? tail)
-      (let
-        [flags : i64
-          (sym-operand
-            (&mut b)
-            (if (bs.compiler-backend-state-external-runtime? st)
-              "__tl_null_arena"
-              ".L_tl_null_arena")
-            48)]
-        (leaf.mem-imm!
+      (begin
+        (lea-sym!
           (&mut b)
-          mo.mir-op-store-i
-          1
-          mo.mir-rip-reg
-          no-reg
-          0
-          flags
-          17)))
+          rax
+          (if (bs.compiler-backend-state-external-runtime? st)
+            "__tl_null_arena"
+            ".L_tl_null_arena"))
+        (leaf.mem-imm! (&mut b) mo.mir-op-store-i 8 rax no-reg 0 24 -1)
+        (leaf.mem-imm! (&mut b) mo.mir-op-store-i 1 rax no-reg 0 48 17)
+        (leaf.mem! (&mut b) mo.mir-op-store-r 8 no-reg rax rax 0 0 56)))
     (when
       (bs.compiler-backend-runtime-tail-startup-profile? tail)
       (emit-startup-tick! (&mut b)))
