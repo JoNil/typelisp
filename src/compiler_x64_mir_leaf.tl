@@ -14839,16 +14839,24 @@
     [halves? : bool (< (vec-op-row t vop-gt e) 0)]
     (cond
       [(and (not halves?) (not unsigned?)) (vop3! b t vop-gt e d s1 s2)]
+      ;; The high half of a lane has the answer: `hi1 > hi2`, and for equal ones the
+      ;; borrow that the low halves of `s2 - s1` leave there.
+      [(not unsigned?)
+        (vop3! b t vop-sub e 0 s2 s1)
+        (vop3! b t vop-eq el-i32 1 s1 s2)
+        (vop3! b t vop-and e 0 0 1)
+        (vop3! b t vop-gt el-i32 1 s1 s2)
+        (vop3! b t vop-or e 1 1 0)
+        (vshuf! b d 1 245)]
       [else
-        ;; The compares are signed: flip the sign bits of unsigned lanes, and
-        ;; those of low halves.
-        (cond
-          [(not halves?) (vec-sign-bit! b t e 0)]
-          [unsigned? (vec-sign-bit! b t el-i32 0)]
-          [else
-            (vop3! b t vop-eq el-i32 0 0 0)
-            (vshi! b t vop-shr-i e 0 0 63)
-            (vshi! b t vop-shl-i e 0 0 31)])
+        ;; The compares are signed: flip the sign bits.
+        (vec-sign-bit!
+          b
+          t
+          (if halves?
+            el-i32
+            e)
+          0)
         (vop3! b t vop-xor e 1 s2 0)
         (vop3! b t vop-xor e 0 s1 0)
         (vop3! b t vop-gt (pick halves? el-i32 e) d 0 1)
