@@ -1,0 +1,24 @@
+# SSE2 reads small elements by index one by one, in a row whose accesses are rewritten. A
+# check of an index names the place of the index in the source.
+target -
+
+file pick.tl
+(define (pick [o : (&mut (Slice u16))] [b : (& (Slice u16))] [c : (& (Slice i64))] [h : i64] [w : i64]) (:cold) : unit
+  (foreach ([y : i64 0 h] [x : i64 0 w])
+    (set! (array-ref o (+ (* y w) x))
+      (array-ref b (array-ref c (+ (* y w) x))))))
+(define (main) : i64
+  (let [o (make-array u16 100)] [b (make-array u16 100)] [c (make-array i64 100)]
+    (set! (array-ref c 37) 200)
+    (pick (&mut o) (& b) (& c) 5 20)
+    0))
+end-file
+
+case foreach-row-index-trap
+source {{work}}/pick.tl
+do link-run
+opt 0 2
+mode scalar sse2 avx2 avx512
+exit 134
+in stderr
+contains pick.tl:4:20: array index out of bounds: index=200 length=100

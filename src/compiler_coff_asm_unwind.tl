@@ -4,6 +4,7 @@
 ;; UNWIND_INFO and RUNTIME_FUNCTION rows are appended to their sections.
 (import compiler_linux_asm_directives as dir)
 (import compiler_linux_asm_layout as asm)
+(import compiler_linux_asm_resolve as resolve)
 (import compiler_linux_asm_symbols as sym)
 (import compiler_x64_encode_operands as op)
 (import stdlib.byte_buf_core as buf)
@@ -292,3 +293,110 @@
         (pad4! x)
         (set! (array-ref image.items.slots p.xdata).size x.len))))
   (Ok unit))
+
+;; Orders the rows of an object by section, then by function start: the key of
+;; the RUNTIME_FUNCTION row whose first relocation is `first`.
+(define (row-key
+  [values : (& resolve.Values)]
+  [s : (& asm.Section)]
+  [first : i64]) : i64
+  (let
+    [r (& (array-ref s.relocations.slots first))]
+    (match r.target
+      [(Named id)
+        (+
+          (* (array-ref values.items id).section 4294967296)
+          (array-ref values.items id).offset
+          r.addend)]
+      [(SectionAddress id) (+ (* id 4294967296) r.addend)]
+      [(AbsoluteZero) (+ (* resolve.absolute 4294967296) r.addend)])))
+
+;; The end of the ascending rows from the row at `first` on.
+(define (run-end
+  [values : (& resolve.Values)]
+  [s : (& asm.Section)]
+  [first : i64]) : i64
+  (let
+    [j : i64 (+ first 3)]
+    (while (and
+      (< (+ j 2) s.relocations.len)
+      (<= (row-key values s (- j 3)) (row-key values s j)))
+      (+= j 3))
+    j))
+
+;; Whether section `id` has only rows of three image-relative addresses each,
+;; which no label names.
+(define (plain-rows?
+  [s : (& asm.Section)]
+  [id : i64]
+  [values : (& resolve.Values)]) : bool
+  (let
+    [n : i64 s.relocations.len]
+    (when (or (!= (% n 3) 0) (!= s.size (* 4 n))) (return false))
+    (for [j (iterator.range 0 n)]
+      (let
+        [r (& (array-ref s.relocations.slots j))]
+        (when (or (!= r.ty 3) (!= r.offset (* 4 j))) (return false))))
+    (for [i (iterator.range 0 (array-length values.items))]
+      (when (= (array-ref values.items i).section id) (return false)))
+    true))
+
+(import (vector.vector asm.Rela core) as relas)
+
+;; Merge each two neighboring ascending runs of rows.
+(define (merge-runs! [values : (& resolve.Values)] [s : (&mut asm.Section)]) : unit
+  (let
+    [n : i64 s.relocations.len]
+    [merged : relas.Vec (relas.with-capacity n)]
+    [a : i64 0]
+    (while (< a n)
+      (let
+        [middle : i64 (run-end values (& (deref s)) a)]
+        [b : i64 middle]
+        [end : i64
+          (if (< middle n)
+            (run-end values (& (deref s)) middle)
+            n)]
+        (while (or (< a middle) (< b end))
+          (let
+            [second? : bool
+              (and
+                (< b end)
+                (or
+                  (= a middle)
+                  (<
+                    (row-key values (& (deref s)) b)
+                    (row-key values (& (deref s)) a))))]
+            (for [k (iterator.range 0 3)]
+              (let
+                [r : asm.Rela
+                  (array-ref
+                    s.relocations.slots
+                    (+
+                      (if second?
+                        b
+                        a)
+                      k))]
+                (set! r.offset (* 4 merged.len))
+                (relas.push-ref! (&mut merged) r)))
+            (if second?
+              (+= b 3)
+              (+= a 3))))
+        (set! a end)))
+    (set! s.relocations merged)))
+
+;; Order the rows of each `.pdata` by function start, which MSVC's linker
+;; requires of an object (LNK1223). Typed functions, text and `.seh_*` directives
+;; add their rows at different times, each of them ascending. The addresses are
+;; still relocations, so moving those moves the rows.
+(define (sort-rows! [image : (&mut asm.Image)] [values : (& resolve.Values)]) : unit
+  (for [i (iterator.range 0 image.items.len)]
+    (let
+      [s (&mut (array-ref image.items.slots i))]
+      (when
+        (and
+          (string.eq (& s.name) ".pdata")
+          (< (run-end values (& (deref s)) 0) s.relocations.len)
+          (plain-rows? (& (deref s)) i values))
+        (while (< (run-end values (& (deref s)) 0) s.relocations.len)
+          (merge-runs! values (&mut (deref s))))))))

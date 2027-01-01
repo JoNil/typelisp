@@ -1087,6 +1087,8 @@ f2:
   (or
     (string.eq symbol "_tl_start")
     (string.eq symbol "tl_linux_clone")
+    (string.eq symbol "tl_array_zero")
+    (string.is-string-prefix-at symbol "tl_mem" 0)
     (string.is-string-prefix-at symbol "tl_thread_" 0)
     (string.is-string-prefix-at symbol "tl_backtrace_" 0)))
 
@@ -1984,7 +1986,7 @@ f:
       "MIR .loc rows, .cfi frame and backtrace row must match reference assembly")))
 
 ;; A copy thunk has no debug function and a closure entry adapter has one
-;; without rows; the thread functions of the runtime have none either. The last
+;; without rows; the functions of the runtime have none either. The last
 ;; row of `f` must end where they start.
 (test
   mir-debug-linux-function-without-rows-starts-at-line-0
@@ -2040,13 +2042,18 @@ f:
       [view (elf-view (& obj.bytes))]
       [table (decode-line-rows (& obj.bytes) (& view))]
       [runtime
-        (array "tl_thread_init" "tl_thread_local_word_addr" "tl_linux_clone")]
-      (test.assert-i64-eq table.rows.len 8 "three rows of f, one per follower")
+        (array
+          "tl_memcpy"
+          "tl_array_zero"
+          "tl_thread_init"
+          "tl_thread_local_word_addr"
+          "tl_linux_clone")]
+      (test.assert-i64-eq table.rows.len 10 "three rows of f, one per follower")
       ;; `f` ends with popq, popq, ret behind its second three-byte addq.
       (assert-line-row! (& table) 2 8 9 5 "last row of f")
       (assert-line-row! (& table) 3 14 0 0 "thunk")
       (assert-line-row! (& table) 4 15 0 0 "adapter")
-      (for [i (iterator.range 0 3)]
+      (for [i (iterator.range 0 5)]
         (let
           [name (& (array-ref runtime i))]
           (assert-line-row!

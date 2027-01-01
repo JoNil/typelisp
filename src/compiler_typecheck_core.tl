@@ -11206,7 +11206,8 @@
         [(TcInferredTypeMatch.Compatible _)
           (if (tc-mut-ref-join-referent-disagrees? ctx env want (& got))
             (ResultTcType.Err "typecheck: match arm result type mismatch")
-            (ResultTcType.Ok (tc-type-join-expected-regions env want (& got))))]
+            (ResultTcType.Ok
+              (tc-type-join-expected-regions ctx env want (& got))))]
         [(TcInferredTypeMatch.Mismatch actual)
           (ResultTcType.Err
             (tc-type-mismatch-message-in-context
@@ -11646,6 +11647,7 @@
               [else
                 (TcMatchJoin.Ok
                   (tc-type-join-expected-regions
+                    (deref (& walk.ctx))
                     (deref (& walk.env))
                     merged
                     (& current.joined))
@@ -12579,6 +12581,7 @@
           (match (& walk.expected)
             [(ast.AstMaybeType.Some want)
               (tc-type-join-expected-regions
+                (deref (& walk.ctx))
                 (deref (& walk.env))
                 want
                 (& first.joined))]
@@ -18666,6 +18669,16 @@
             (return
               (TcSelectedLambdaInferred.Done
                 (TcSelectedLambdaBody.Err (tc-selected-error error))))])
+        (match (tc-selected-note-type-brands!
+          ctx
+          capture.store
+          capture.lease
+          (& (array-ref capture-types index)))
+          [(typed.TypedResult.Ok _) unit]
+          [(typed.TypedResult.Err error)
+            (return
+              (TcSelectedLambdaInferred.Done
+                (TcSelectedLambdaBody.Err (tc-selected-error error))))])
         (set! index (+ index 1))))
     (match (tc-type-env-scoped-carrier-bind-params
       ctx
@@ -18697,10 +18710,22 @@
             (let
               [current : TcTypeEnvScopedCarrier
                 (tc-type-env-scoped-runtime-current inner-env)]
-              (match (tc-selected-bindings-pin!
-                (&mut capture.bindings)
-                capture.lease
-                (& current))
+              (match (match (& ret)
+                [(ast.AstMaybeType.Some declared)
+                  (let
+                    [resolved-ret : ast.AstType
+                      (tc-resolve-type-ref ctx declared)]
+                    (tc-selected-pin-signature!
+                      ctx
+                      (&mut capture)
+                      (& current)
+                      params
+                      (& resolved-ret)))]
+                [(ast.AstMaybeType.No)
+                  (tc-selected-bindings-pin!
+                    (&mut capture.bindings)
+                    capture.lease
+                    (& current))])
                 [(typed.TypedResult.Err error)
                   (TcSelectedClosedResult.Err (tc-selected-error error))]
                 [(typed.TypedResult.Ok _)
@@ -18719,7 +18744,7 @@
               [(TcSelectedClosedResult.Err message)
                 (ResultTcType.Err (string.copy message))]
               [(TcSelectedClosedResult.Ok body-ty _)
-                (tc-lambda-return-type ctx inner-env ret body-ty)])]
+                (tc-lambda-return-type ctx inner-env ret body-id body-ty)])]
           (tc-type-env-scoped-runtime-restore! entered)
           (match return-result
             [(ResultTcType.Err message)
@@ -26129,6 +26154,7 @@
                                       [(Ok type)
                                         (tc-selected-result-loan?
                                           ctx
+                                          env
                                           (& after)
                                           (& type)
                                           (& signature))]
@@ -26309,72 +26335,76 @@
             (let
               [source : ownership.OwnershipSource
                 (tc-ownership-source-copy source)]
+              [owned : ast.AstType (tc-selected-strip-regions (& actual))]
+              [result-ty : ast.AstType
+                (if (and
+                  (> (tc-env-lambda-level env) 0)
+                  (tc-type-contains-reference? (& owned))
+                  (not (tc-outer-regions-arena-only? ctx env (& actual))))
+                  actual
+                  owned)]
               (match syntax
                 [(typed.TypedSyntax.Generated)
-                  (tc-selected-unrepresented
-                    (ResultTcType.Ok (tc-selected-strip-regions (& actual)))
-                    sink)]
+                  (tc-selected-unrepresented (ResultTcType.Ok result-ty) sink)]
                 [(typed.TypedSyntax.Source read)
-                  (let
-                    [owned : ast.AstType (tc-selected-strip-regions (& actual))]
-                    (match (tc-infer-selected-place-id
-                      ctx
-                      env
-                      read
-                      (& source)
-                      sink)
-                      [(TcSelectedPlaceResult.Err message next)
-                        (TcSelectedResult.Err message next)]
-                      [(TcSelectedPlaceResult.Ok _ place next)
-                        (match (tc-selected-owned-handle-place
-                          ctx
-                          (& place)
-                          (& actual)
-                          next)
-                          ;; The binder holds the reference itself and is read as a
-                          ;; plain `(&mut r T)` binder is, by a `Read` of it: a call
-                          ;; argument reborrows it (`normalize-argument!`), any other use
-                          ;; moves it.
-                          [(TcSelectedCounted.Counted 1 checked)
-                            (match place
-                              [(TcSelectedPlace.Selected id indices)
-                                (tc-selected-slice-mutable-source
-                                  ctx
-                                  owned
-                                  id
-                                  indices
-                                  read
-                                  source
-                                  checked)]
-                              [(TcSelectedPlace.Unrepresented)
-                                (tc-selected-unrepresented
-                                  (ResultTcType.Ok owned)
-                                  checked)])]
-                          [(TcSelectedCounted.Counted _ checked)
-                            (match (tc-selected-place-project
-                              (& owned)
-                              (& owned)
-                              place
-                              typed.TypedProjectionKind.Deref
-                              (& source)
-                              checked)
-                              [(TcSelectedPlaceResult.Err message after)
-                                (TcSelectedResult.Err message after)]
-                              [(TcSelectedPlaceResult.Ok _ derefed after)
-                                (match derefed
-                                  [(TcSelectedPlace.Selected id indices)
-                                    (tc-selected-place-read
-                                      ctx
-                                      owned
-                                      id
-                                      indices
-                                      syntax
-                                      source
-                                      after)]
-                                  [(TcSelectedPlace.Unrepresented)
-                                    (tc-selected-unrepresented
-                                      (ResultTcType.Ok owned)
-                                      after)])])])]))]))))
+                  (match (tc-infer-selected-place-id
+                    ctx
+                    env
+                    read
+                    (& source)
+                    sink)
+                    [(TcSelectedPlaceResult.Err message next)
+                      (TcSelectedResult.Err message next)]
+                    [(TcSelectedPlaceResult.Ok _ place next)
+                      (match (tc-selected-owned-handle-place
+                        ctx
+                        (& place)
+                        (& actual)
+                        next)
+                        ;; The binder holds the reference itself and is read as a
+                        ;; plain `(&mut r T)` binder is, by a `Read` of it: a call
+                        ;; argument reborrows it (`normalize-argument!`), any other use
+                        ;; moves it.
+                        [(TcSelectedCounted.Counted 1 checked)
+                          (match place
+                            [(TcSelectedPlace.Selected id indices)
+                              (tc-selected-slice-mutable-source
+                                ctx
+                                owned
+                                id
+                                indices
+                                read
+                                source
+                                checked)]
+                            [(TcSelectedPlace.Unrepresented)
+                              (tc-selected-unrepresented
+                                (ResultTcType.Ok owned)
+                                checked)])]
+                        [(TcSelectedCounted.Counted _ checked)
+                          (match (tc-selected-place-project
+                            (& owned)
+                            (& owned)
+                            place
+                            typed.TypedProjectionKind.Deref
+                            (& source)
+                            checked)
+                            [(TcSelectedPlaceResult.Err message after)
+                              (TcSelectedResult.Err message after)]
+                            [(TcSelectedPlaceResult.Ok _ derefed after)
+                              (match derefed
+                                [(TcSelectedPlace.Selected id indices)
+                                  (tc-selected-place-read
+                                    ctx
+                                    result-ty
+                                    id
+                                    indices
+                                    syntax
+                                    source
+                                    after)]
+                                [(TcSelectedPlace.Unrepresented)
+                                  (tc-selected-unrepresented
+                                    (ResultTcType.Ok result-ty)
+                                    after)])])])])]))))
         (match (match expected
           [(ast.AstMaybeType.No) (ResultTcType.Ok actual)]
           [(ast.AstMaybeType.Some want)
@@ -28500,6 +28530,19 @@
           [(TcSelectedMaybePlace.No) false])]
       [else false])))
 
+(define (tc-outer-region-depth [ty : (& ty ast.AstType)]) : i64
+  (let
+    [cur : ast.AstType (deref ty)]
+    [depth : i64 0]
+    (while (match (& cur)
+      [(ast.AstType.Region _ inner)
+        (set! depth (+ depth 1))
+        (set! cur (ast.ty-node-get inner))
+        true]
+      [_ false])
+      unit)
+    depth))
+
 ;; Whether a call with the declared `signature`, whose result has type `given`
 ;; in the caller, gives a value of the caller's own. The signature decides, not
 ;; the lifetimes the caller fills in: an
@@ -28509,6 +28552,7 @@
 ;; view of storage the callee reached.
 (define (tc-selected-signature-owned?
   [ctx : TcContext]
+  [env : TcTypeEnv]
   [regions : (& regions (__tl_dyn-array i64))]
   [given : (& given ast.AstType)]
   [signature : (& signature ast.AstType)]) : bool
@@ -28520,47 +28564,90 @@
             [cur-type : ast.AstType
               (tc-resolve-type ctx (ast.ty-node-get result))]
             [cur-given : ast.AstType (deref given)]
+            [type-depth : i64 (tc-outer-region-depth (& cur-type))]
+            [given-depth : i64 (tc-outer-region-depth (& cur-given))]
             (while (match (& cur-type)
               [(ast.AstType.Region region inner)
-                (unless
-                  (or
-                    (tc-type-list-lifetime-use?
+                ;; Active-arena tagging (`with-arena`, `in-arena`) may prepend
+                ;; arena tags onto `cur-given` ahead of the signature's own
+                ;; outer tags; skip only those extra arena tags.
+                (while (and
+                  (> given-depth type-depth)
+                  (match (& cur-given)
+                    [(ast.AstType.Region arena next-given)
+                      (if (tc-selected-arena-region-in? ctx regions arena)
+                        (begin
+                          (set! cur-given (ast.ty-node-get next-given))
+                          (set! given-depth (- given-depth 1))
+                          true)
+                        false)]
+                    [_ false]))
+                  unit)
+                (when (> given-depth type-depth) (return false))
+                (cond
+                  [(tc-type-list-lifetime-use?
                       ctx
                       args
                       region
                       TcLifetimeUse.Brand
                       Nil)
-                    ;; A closure's result can name an arena of the scope it was
-                    ;; made in, which no parameter mentions. It is owned for the
-                    ;; same reason: `normalize-in-context!` refuses a view that
-                    ;; leaves a body as an arena's value (E0208). Any other
-                    ;; region no parameter mentions is not known.
-                    (and
+                    (match (& cur-given)
+                      [(ast.AstType.Region _ next-given)
+                        (set! cur-given (ast.ty-node-get next-given))
+                        (set! given-depth (- given-depth 1))]
+                      [_ unit])]
+                  ;; A closure's result can name an arena of the scope it was
+                  ;; made in (or an enclosing struct's lifetime instantiated to
+                  ;; one), which no parameter mentions. It is owned only when
+                  ;; that arena region is not also a `Reference` lifetime in
+                  ;; `env` (otherwise a view of a borrowed lifetime could
+                  ;; collide with the arena brand). When `cur-given` still has
+                  ;; the matching instantiated tag (`given-depth == type-depth`),
+                  ;; check that tag; otherwise check `region` itself.
+                  [(not
+                      (or
+                        (tc-type-list-pred-any? args 0 region)
+                        (tc-type-list-lifetime-use?
+                          ctx
+                          args
+                          region
+                          TcLifetimeUse.Reference
+                          Nil)))
+                    (if (= given-depth type-depth)
                       (match (& cur-given)
-                        [(ast.AstType.Region arena _)
-                          (tc-selected-arena-region-in? ctx regions arena)]
-                        [_ false])
-                      (not
-                        (or
-                          (tc-type-list-pred-any? args 0 region)
-                          (tc-type-list-lifetime-use?
-                            ctx
-                            args
-                            region
-                            TcLifetimeUse.Reference
-                            Nil)))))
-                  (return false))
+                        [(ast.AstType.Region arena next-given)
+                          (if (and
+                            (tc-selected-arena-region-in? ctx regions arena)
+                            (not
+                              (tc-env-has-lifetime-use?
+                                ctx
+                                env
+                                arena
+                                TcLifetimeUse.Reference)))
+                            (begin
+                              (set! cur-given (ast.ty-node-get next-given))
+                              (set! given-depth (- given-depth 1)))
+                            (return false))]
+                        [_ (return false)])
+                      (unless
+                        (and
+                          (tc-selected-arena-region-in? ctx regions region)
+                          (not
+                            (tc-env-has-lifetime-use?
+                              ctx
+                              env
+                              region
+                              TcLifetimeUse.Reference)))
+                        (return false)))]
+                  [else (return false)])
                 (set! cur-type (ast.ty-node-get inner))
-                (set!
-                  cur-given
-                  (match (& cur-given)
-                    [(ast.AstType.Region _ next-given)
-                      (ast.ty-node-get next-given)]
-                    [_ cur-given]))
+                (set! type-depth (- type-depth 1))
                 true]
               [_ false])
               unit)
-            (not (tc-selected-type-contains-view? cur-type)))]
+            (and
+              (tc-selected-outer-regions-arena? ctx regions (& cur-given))
+              (not (tc-selected-type-contains-view? cur-type))))]
         [_ false])]
     [_ false]))
 
@@ -28568,6 +28655,7 @@
 ;; gives a view: a tagged move-only value not known to be the caller's.
 (define (tc-selected-result-loan?
   [ctx : TcContext]
+  [env : TcTypeEnv]
   [sink : (& sink (TcSelectedSink store lease intern bind))]
   [type : (& type ast.AstType)]
   [signature : (& signature ast.AstType)]) : bool
@@ -28582,7 +28670,12 @@
             (and
               (not (tc-type-copyable-ref? ctx type))
               (not
-                (tc-selected-signature-owned? ctx (& regions) type signature))))]
+                (tc-selected-signature-owned?
+                  ctx
+                  env
+                  (& regions)
+                  type
+                  signature))))]
         [_ false])]
     [_ false]))
 
@@ -49897,18 +49990,22 @@
           (let
             [region : i64 (tc-name-id-list-head cursor)]
             (when
-              (if (tc-selected-arena-region? env region)
-                (not (tc-name-id-list-contains present region))
-                (and keep-views? (not (tc-name-id-list-contains views region))))
+              (if keep-views?
+                (not (tc-name-id-list-contains views region))
+                (and
+                  (tc-selected-arena-region? env region)
+                  (not (tc-name-id-list-contains present region))))
               (set! (deref base) (ast.ast-ty-region region (& (deref base))))
               (set! present (tc-name-id-list-add present region))
               (when keep-views? (set! views (tc-name-id-list-add views region)))))
           (set! cursor (tc-name-id-list-rest cursor)))))))
 
 ;; Contextual branch/arm join: preserves view tags when the expected type BASE
-;; carries a region tag; plain owned targets keep only arena tags so move-outs
-;; keep E0208.
+;; carries a region tag, or inside a lambda when BASE is a non-Copy reference-
+;; holding type so an expected result cannot drop a branch's borrowed view tag;
+;; plain owned targets outside lambdas keep only arena tags so move-outs keep E0208.
 (define (tc-type-join-expected-regions
+  [ctx : TcContext]
   [env : TcTypeEnv]
   [base : ast.AstType]
   [from : (& from ast.AstType)]) : ast.AstType
@@ -49920,7 +50017,12 @@
         env
         (&mut joined)
         from
-        (tc-type-contains-region-tag-ref? (& joined))))
+        (or
+          (tc-type-contains-region-tag-ref? (& joined))
+          (and
+            (> (tc-env-lambda-level env) 0)
+            (tc-type-contains-reference? (& joined))
+            (not (tc-type-copyable-ref? ctx (& joined)))))))
     joined))
 
 ;; Inferred branch/arm join: keeps arena regions and non-arena view tags when
@@ -60194,15 +60296,15 @@
   (Brand))
 
 ;; Whether nominal NAME-ID's lifetime parameter INDEX is, in its declaration,
-;; used as requested, including through a nested nominal. STACK cuts a
-;; recursive declaration's cycle. An unknown declaration cannot prove
-;; ownership, but it may contain a reference.
-(define (tc-nominal-lifetime-use-at?
+;; Whether nominal NAME-ID's lifetime parameter INDEX is, in its declaration,
+;; used as requested, including through a nested nominal. VISITED-NOMINALS
+;; cuts cycles and memoizes negative nominal queries so layered DAGs stay O(N).
+(define (tc-nominal-lifetime-use-at-memo?
   [ctx : TcContext]
   [name-id : i64]
   [index : i64]
   [use : TcLifetimeUse]
-  [stack : TcNameIdList]) : bool
+  [visited-nominals : (&mut visited-nominals TcNameIdList)]) : bool
   (let
     [unknown : bool
       (match use
@@ -60213,101 +60315,118 @@
         (tc-context-symbols-ref (& ctx))
         name-id
         (csym.compiler-symbols-missing-handle))]
-    (cond
-      [(not (csym.compiler-symbols-handle-found? handle)) unknown]
-      [(tc-name-id-list-contains stack name-id) false]
-      [else
-        (let
-          [owner-ctx : TcContext
-            (tc-context-with-nominal-owner-index-module
-              ctx
-              (csym.compiler-symbol-handle-index handle))]
-          [inner-stack : TcNameIdList (tc-name-id-list-add stack name-id)]
-          (match (csym.compiler-symbols-decl-at-index
-            (tc-context-symbols owner-ctx)
-            (csym.compiler-symbol-handle-index handle))
-            [(Ok decl)
-              (match decl
-                [(DefStructLifetimes _ _ lifetimes _ _ fields)
-                  (if (>= index (tc-lifetime-list-count lifetimes))
-                    unknown
-                    (let
-                      [lifetime-id : i64
-                        (ast.ast-lifetime-list-get
-                          (& lifetimes)
-                          index
-                          (ast.ast-lifetime-fallback))]
-                      [found : bool false]
-                      (for [at (iterator.range 0 fields.len)]
-                        (match (ast.ast-field-def-list-get
-                          (& fields)
-                          at
-                          (ast.ast-field-def-fallback))
-                          [(Def _ ty _ _)
-                            (when
-                              (tc-type-lifetime-use?
-                                owner-ctx
-                                (& ty)
-                                lifetime-id
-                                use
-                                inner-stack)
-                              (set! found true))]))
-                      found))]
-                [(DefEnumLifetimes _ _ lifetimes _ variants)
-                  (if (>= index (tc-lifetime-list-count lifetimes))
-                    unknown
-                    (let
-                      [lifetime-id : i64
-                        (ast.ast-lifetime-list-get
-                          (& lifetimes)
-                          index
-                          (ast.ast-lifetime-fallback))]
-                      [found : bool false]
-                      (for [at (iterator.range 0 variants.len)]
-                        (match (ast.ast-variant-def-list-get
-                          (& variants)
-                          at
-                          (ast.ast-variant-def-fallback))
-                          [(Def _ payloads _)
-                            (when
-                              (tc-type-list-lifetime-use?
-                                owner-ctx
-                                (ast.ty-node-list-intern
-                                  (& payloads.slots)
-                                  payloads.len)
-                                lifetime-id
-                                use
-                                inner-stack)
-                              (set! found true))]))
-                      found))]
-                [_ unknown])]
-            [(Err _) unknown]))])))
+    (if (not (csym.compiler-symbols-handle-found? handle))
+      unknown
+      (let
+        [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
+        [visit-key : i64
+          (if (and (>= index 0) (< index 65536))
+            (bit-or (shl decl-index 16) index)
+            name-id)]
+        (if (tc-name-id-list-contains (deref visited-nominals) visit-key)
+          false
+          (let
+            [owner-ctx : TcContext
+              (tc-context-with-nominal-owner-index-module ctx decl-index)]
+            [local-types : TcNameIdList Nil]
+            (set!
+              (deref visited-nominals)
+              (tc-name-id-list-add (deref visited-nominals) visit-key))
+            (match (csym.compiler-symbols-decl-at-index
+              (tc-context-symbols owner-ctx)
+              decl-index)
+              [(Ok decl)
+                (match decl
+                  [(DefStructLifetimes _ _ lifetimes _ _ fields)
+                    (if (>= index (tc-lifetime-list-count lifetimes))
+                      unknown
+                      (let
+                        [lifetime-id : i64
+                          (ast.ast-lifetime-list-get
+                            (& lifetimes)
+                            index
+                            (ast.ast-lifetime-fallback))]
+                        (for [at (iterator.range 0 fields.len)]
+                          (match (ast.ast-field-def-list-get
+                            (& fields)
+                            at
+                            (ast.ast-field-def-fallback))
+                            [(Def _ ty _ _)
+                              (when
+                                (tc-type-lifetime-use-memo?
+                                  owner-ctx
+                                  (& ty)
+                                  lifetime-id
+                                  use
+                                  visited-nominals
+                                  (&mut local-types))
+                                (return true))]))
+                        false))]
+                  [(DefEnumLifetimes _ _ lifetimes _ variants)
+                    (if (>= index (tc-lifetime-list-count lifetimes))
+                      unknown
+                      (let
+                        [lifetime-id : i64
+                          (ast.ast-lifetime-list-get
+                            (& lifetimes)
+                            index
+                            (ast.ast-lifetime-fallback))]
+                        (for [at (iterator.range 0 variants.len)]
+                          (match (ast.ast-variant-def-list-get
+                            (& variants)
+                            at
+                            (ast.ast-variant-def-fallback))
+                            [(Def _ payloads _)
+                              (when
+                                (tc-type-list-lifetime-use-memo?
+                                  owner-ctx
+                                  (ast.ty-node-list-intern
+                                    (& payloads.slots)
+                                    payloads.len)
+                                  lifetime-id
+                                  use
+                                  visited-nominals
+                                  (&mut local-types))
+                                (return true))]))
+                        false))]
+                  [_ unknown])]
+              [(Err _) unknown])))))))
 
-(define (tc-type-list-lifetime-use?
+(define (tc-type-list-lifetime-use-memo?
   [ctx : TcContext]
   [types : i64]
   [lifetime-id : i64]
   [use : TcLifetimeUse]
-  [stack : TcNameIdList]) : bool
+  [visited-nominals : (&mut visited-nominals TcNameIdList)]
+  [visited-types : (&mut visited-types TcNameIdList)]) : bool
   (for [index (iterator.range 0 (ast.ty-node-list-len types))]
-    (when
-      (tc-type-lifetime-use?
-        ctx
-        (& (ast.ty-node-get (ast.ty-node-list-get types index)))
-        lifetime-id
-        use
-        stack)
-      (return true)))
+    (let
+      [id : i64 (ast.ty-node-list-get types index)]
+      (unless
+        (tc-name-id-list-contains (deref visited-types) id)
+        (set!
+          (deref visited-types)
+          (tc-name-id-list-add (deref visited-types) id))
+        (when
+          (tc-type-lifetime-use-memo?
+            ctx
+            (& (ast.ty-node-get id))
+            lifetime-id
+            use
+            visited-nominals
+            visited-types)
+          (return true)))))
   false)
 
 ;; Only the variance check (Exclusive) looks through nested function
 ;; signatures. Their references and arena brands do not belong to the value.
-(define (tc-type-lifetime-use?
+(define (tc-type-lifetime-use-memo?
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]
   [lifetime-id : i64]
   [use : TcLifetimeUse]
-  [stack : TcNameIdList]) : bool
+  [visited-nominals : (&mut visited-nominals TcNameIdList)]
+  [visited-types : (&mut visited-types TcNameIdList)]) : bool
   (match ty
     [(or (Var _) (VarArgs _ _))
       (let
@@ -60320,7 +60439,14 @@
                 [_ true])
               (>= (tc-lifetime-list-index-of lifetimes lifetime-id 0) 0))]
           [(Var _) false]
-          [_ (tc-type-lifetime-use? ctx (& resolved) lifetime-id use stack)]))]
+          [_
+            (tc-type-lifetime-use-memo?
+              ctx
+              (& resolved)
+              lifetime-id
+              use
+              visited-nominals
+              visited-types)]))]
     [(or (MutRef lifetime inner) (Ref lifetime inner))
       (or
         (and
@@ -60332,38 +60458,53 @@
               (match ty
                 [(MutRef _ _) true]
                 [_ false])]))
-        (tc-type-lifetime-use?
+        (tc-type-lifetime-use-memo?
           ctx
           (& (ast.ty-node-get inner))
           lifetime-id
           use
-          stack))]
+          visited-nominals
+          visited-types))]
     [(Func params ret)
       (and
         (match use
           [(TcLifetimeUse.Exclusive) true]
           [_ false])
         (or
-          (tc-type-list-lifetime-use? ctx params lifetime-id use stack)
-          (tc-type-lifetime-use?
+          (tc-type-list-lifetime-use-memo?
+            ctx
+            params
+            lifetime-id
+            use
+            visited-nominals
+            visited-types)
+          (tc-type-lifetime-use-memo?
             ctx
             (& (ast.ty-node-get ret))
             lifetime-id
             use
-            stack)))]
-    [(Tuple elems) (tc-type-list-lifetime-use? ctx elems lifetime-id use stack)]
+            visited-nominals
+            visited-types)))]
+    [(Tuple elems)
+      (tc-type-list-lifetime-use-memo?
+        ctx
+        elems
+        lifetime-id
+        use
+        visited-nominals
+        visited-types)]
     [(or (Region _ inner) (Invalidate _ inner) (Array inner _) (DynArray inner)
          (Slice inner) (Box inner) (Ptr inner) (MutPtr inner) (CFunc inner _))
-      (tc-type-lifetime-use?
+      (tc-type-lifetime-use-memo?
         ctx
         (& (ast.ty-node-get inner))
         lifetime-id
         use
-        stack)]
+        visited-nominals
+        visited-types)]
     [(or (EnumArgs name lifetimes) (StructArgs name lifetimes))
       (let
         [list : ast.AstLifetimeList (ast.ty-node-lifetimes lifetimes)]
-        [found : bool false]
         (for [at (iterator.range 0 (ast.ast-lifetime-list-len (& list)))]
           (when
             (and
@@ -60377,10 +60518,64 @@
                 (match use
                   [(TcLifetimeUse.Brand) true]
                   [_ false])
-                (tc-nominal-lifetime-use-at? ctx name at use stack)))
-            (set! found true)))
-        found)]
+                (tc-nominal-lifetime-use-at-memo?
+                  ctx
+                  name
+                  at
+                  use
+                  visited-nominals)))
+            (return true)))
+        false)]
     [_ false]))
+
+(define (tc-nominal-lifetime-use-at?
+  [ctx : TcContext]
+  [name-id : i64]
+  [index : i64]
+  [use : TcLifetimeUse]
+  [stack : TcNameIdList]) : bool
+  (let
+    [visited-nominals : TcNameIdList stack]
+    (tc-nominal-lifetime-use-at-memo?
+      ctx
+      name-id
+      index
+      use
+      (&mut visited-nominals))))
+
+(define (tc-type-list-lifetime-use?
+  [ctx : TcContext]
+  [types : i64]
+  [lifetime-id : i64]
+  [use : TcLifetimeUse]
+  [stack : TcNameIdList]) : bool
+  (let
+    [visited-nominals : TcNameIdList stack]
+    [visited-types : TcNameIdList Nil]
+    (tc-type-list-lifetime-use-memo?
+      ctx
+      types
+      lifetime-id
+      use
+      (&mut visited-nominals)
+      (&mut visited-types))))
+
+(define (tc-type-lifetime-use?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]
+  [lifetime-id : i64]
+  [use : TcLifetimeUse]
+  [stack : TcNameIdList]) : bool
+  (let
+    [visited-nominals : TcNameIdList stack]
+    [visited-types : TcNameIdList Nil]
+    (tc-type-lifetime-use-memo?
+      ctx
+      ty
+      lifetime-id
+      use
+      (&mut visited-nominals)
+      (&mut visited-types))))
 
 (define (tc-merge-branch-type-raw
   [ctx : TcContext]
@@ -62657,6 +62852,102 @@
     (tc-type-env-scoped-carrier-bind-shadowed-value-id carrier name-id ty)
     (tc-type-env-scoped-carrier-bind-id carrier name-id ty)))
 
+;; Note every arena brand lifetime carried by TY (directly or inside any
+;; compound carrier: struct, enum, tuple, array, dyn-array, slice, box,
+;; reference, region, invalidate, pointer, nested) into STORE, matching
+;; `tc-type-lifetime-use?` with `TcLifetimeUse.Brand`.
+(define (tc-selected-note-type-brands-in!
+  [ctx : TcContext]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [ty : (& ty ast.AstType)]
+  [visited-nodes : (&mut visited-nodes TcNameIdList)]) : typed.TypedResult
+  (match ty
+    [(or (ast.AstType.Var _) (ast.AstType.VarArgs _ _))
+      (let
+        [resolved : ast.AstType (tc-resolve-type ctx (deref ty))]
+        (match (& resolved)
+          [(or (ast.AstType.Var _) (ast.AstType.VarArgs _ _))
+            (typed.TypedResult.Ok unit)]
+          [_
+            (tc-selected-note-type-brands-in!
+              ctx
+              store
+              lease
+              (& resolved)
+              visited-nodes)]))]
+    [(ast.AstType.Func _ _) (typed.TypedResult.Ok unit)]
+    [(ast.AstType.Tuple elems)
+      (for [index (iterator.range 0 (ast.ty-node-list-len elems))]
+        (let
+          [id : i64 (ast.ty-node-list-get elems index)]
+          (unless
+            (tc-name-id-list-contains (deref visited-nodes) id)
+            (set!
+              (deref visited-nodes)
+              (tc-name-id-list-add (deref visited-nodes) id))
+            (try
+              (tc-selected-note-type-brands-in!
+                ctx
+                store
+                lease
+                (& (ast.ty-node-get id))
+                visited-nodes)))))
+      (typed.TypedResult.Ok unit)]
+    [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner)
+         (ast.AstType.Region _ inner) (ast.AstType.Invalidate _ inner)
+         (ast.AstType.Array inner _) (ast.AstType.DynArray inner)
+         (ast.AstType.Slice inner) (ast.AstType.Box inner)
+         (ast.AstType.Ptr inner) (ast.AstType.MutPtr inner)
+         (ast.AstType.CFunc inner _))
+      (tc-selected-note-type-brands-in!
+        ctx
+        store
+        lease
+        (& (ast.ty-node-get inner))
+        visited-nodes)]
+    [(or (ast.AstType.StructArgs name lifetimes)
+         (ast.AstType.EnumArgs name lifetimes))
+      (let
+        [list : ast.AstLifetimeList (ast.ty-node-lifetimes lifetimes)]
+        [arena? : bool (tc-arena-nominal-name-id? ctx name)]
+        (for [at (iterator.range 0 (ast.ast-lifetime-list-len (& list)))]
+          (let
+            [region : i64
+              (ast.ast-lifetime-list-get
+                (& list)
+                at
+                (ast.ast-lifetime-fallback))]
+            (when
+              (or
+                arena?
+                (and
+                  (not (typed.typed-arena-region? (& store) region))
+                  (tc-nominal-lifetime-use-at?
+                    ctx
+                    name
+                    at
+                    TcLifetimeUse.Brand
+                    Nil)))
+              (when
+                (tc-generated-atomic-arena-brand-id? region)
+                (set! (deref tc-worker).atomic-arena-owner-seen? true))
+              (when
+                (not (typed.typed-arena-region? (& store) region))
+                (try (typed.typed-arena-region-note! store lease region))))))
+        (typed.TypedResult.Ok unit))]
+    [_ (typed.TypedResult.Ok unit)]))
+
+(define (tc-selected-note-type-brands!
+  [ctx : TcContext]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [ty : (& ty ast.AstType)]) : typed.TypedResult
+  (unless (tc-arena-trusted? ctx) (return (typed.TypedResult.Ok unit)))
+  (let
+    [visited-nodes : TcNameIdList Nil]
+    (tc-selected-note-type-brands-in! ctx store lease ty (&mut visited-nodes))))
+
 (define (tc-type-env-scoped-carrier-bind-params-at
   [ctx : TcContext]
   [carrier : TcTypeEnvScopedCarrier]
@@ -62710,16 +63001,13 @@
               (& (tc-resolve-type-ref ctx (& ty))))
               [(TcMaybeNameId.Some lifetime) lifetime]
               [(TcMaybeNameId.No) -1])]
-          ;; An arena owner parameter's brand, and an invalidated lifetime,
-          ;; are regions of allocations.
+          ;; An arena owner parameter's brand (direct or inside a compound
+          ;; carrier), and an invalidated lifetime, are regions of allocations.
           [_arena : unit
             (begin
-              (match (tc-arena-target ctx (& resolved))
-                [(TcArenaTarget.Target _ _ (TcMaybeNameId.Some region))
-                  (try
-                    (tc-selected-unit
-                      (typed.typed-arena-region-note! store lease region)))]
-                [_ unit])
+              (try
+                (tc-selected-unit
+                  (tc-selected-note-type-brands! ctx store lease (& resolved))))
               (when
                 (>= invalidates 0)
                 (try
@@ -68489,8 +68777,10 @@
                             ;; branches give the regions.
                             (ResultTcType.Ok
                               (tc-type-join-expected-regions
+                                ctx
                                 env
                                 (tc-type-join-expected-regions
+                                  ctx
                                   env
                                   want
                                   (& then-ty))
@@ -83869,19 +84159,13 @@
                 (when
                   (tc-type-reaches-cleanup? ctx source-ty)
                   (let
-                    [st (tc-global-call-effects-ensure! ctx)]
-                    [enc (arena.tl_arena_current)]
-                    [k source-name-id]
-                    [e elem-id]
-                    (unsafe
-                      (arena.tl_arena_set (deref st).arena)
-                      (let
-                        [m (deref st).typed-temporaries]
-                        (when
-                          (= (tc_i64_i64_map.get-value-or (& m) k 0) 0)
-                          (tc_i64_i64_map.insert-ref! (&mut m) k (- -1 e))
-                          (set! (deref st).typed-temporaries m)))
-                      (arena.tl_arena_set enc)))
+                    [fact (- -1 elem-id)]
+                    [cleanups (tc-loop-cleanup-handles ctx fact)]
+                    (tc-global-effect-publish-cleanups!
+                      ctx
+                      source-name-id
+                      fact
+                      (& cleanups)))
                   (tc-temporary-cleanup-arena-store-note!
                     ctx
                     env
@@ -94646,56 +94930,71 @@
                                         syntax
                                         source
                                         next)])])
-                              (let
-                                [check-views? : bool
-                                  (and
-                                    (not view-move-out?)
-                                    (or
-                                      (tc-type-contains-region-tag-ref?
-                                        (& return-ty))
-                                      (not
-                                        (tc-type-copyable-ref? ctx (& value-ty)))))]
-                                [flow-sink : (TcSelectedSink
-                                  store
-                                  lease
-                                  intern
-                                  bind)
-                                  (tc-selected-early-exit-flow
+                              (begin
+                                (when
+                                  (> (tc-env-lambda-level env) 0)
+                                  (match (tc-lambda-return-tags-ok
                                     ctx
                                     env
+                                    (& return-ty)
                                     value-id
-                                    regions
-                                    check-views?
-                                    "return value"
-                                    next)]
-                                (if (deref tc-worker).atomic-arena-owner-seen?
-                                  (match (tc-selected-with-unjoined-thread-users
-                                    ctx
-                                    env
-                                    (tc-erased-func-thread-user-atomic-owners
+                                    (& value-ty))
+                                    [(ResultTcUnit.Err message)
+                                      (return
+                                        (TcSelectedResult.Err message next))]
+                                    [(ResultTcUnit.Ok) unit]))
+                                (let
+                                  [check-views? : bool
+                                    (and
+                                      (not view-move-out?)
+                                      (or
+                                        (tc-type-contains-region-tag-ref?
+                                          (& return-ty))
+                                        (not
+                                          (tc-type-copyable-ref?
+                                            ctx
+                                            (& value-ty)))))]
+                                  [flow-sink : (TcSelectedSink
+                                    store
+                                    lease
+                                    intern
+                                    bind)
+                                    (tc-selected-early-exit-flow
                                       ctx
                                       env
-                                      (& value-ty)
-                                      (& return-ty))
-                                    typed.TypedSyntax.Generated
-                                    (& source)
-                                    (TcSelectedResult.Ok
-                                      value-ty
+                                      value-id
+                                      regions
+                                      check-views?
+                                      "return value"
+                                      next)]
+                                  (if (deref tc-worker).atomic-arena-owner-seen?
+                                    (match (tc-selected-with-unjoined-thread-users
+                                      ctx
+                                      env
+                                      (tc-erased-func-thread-user-atomic-owners
+                                        ctx
+                                        env
+                                        (& value-ty)
+                                        (& return-ty))
+                                      typed.TypedSyntax.Generated
+                                      (& source)
+                                      (TcSelectedResult.Ok
+                                        value-ty
+                                        child
+                                        flow-sink))
+                                      [(TcSelectedResult.Err message after)
+                                        (TcSelectedResult.Err message after)]
+                                      [(TcSelectedResult.Ok _ checked after)
+                                        (tc-selected-return
+                                          checked
+                                          syntax
+                                          source
+                                          after)])
+                                    (tc-selected-return
                                       child
-                                      flow-sink))
-                                    [(TcSelectedResult.Err message after)
-                                      (TcSelectedResult.Err message after)]
-                                    [(TcSelectedResult.Ok _ checked after)
-                                      (tc-selected-return
-                                        checked
-                                        syntax
-                                        source
-                                        after)])
-                                  (tc-selected-return
-                                    child
-                                    syntax
-                                    source
-                                    flow-sink))))))])))])])])))
+                                      syntax
+                                      source
+                                      flow-sink)))))))])))])])])))
 
 (define (tc-variant-constructor-type-for-handle
   [ctx : TcContext]
@@ -104343,24 +104642,170 @@
         (TcLambdaSignature.Ok out-params out-ret)]
       [(TcLambdaSignature.Err message) (TcLambdaSignature.Err message)])))
 
+;; Whether any real value binder in ENV uses REGION with USE.
+(define (tc-env-has-lifetime-use?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [region : i64]
+  [use : TcLifetimeUse]) : bool
+  (match (tc-type-env-marker-step env)
+    [(Done) false]
+    [(Cache rest) (tc-env-has-lifetime-use? ctx rest region use)]
+    [(Bind key ty rest)
+      (or
+        (and
+          (tc-env-value-binder-key?
+            (tc-type-env-structural-session env)
+            key
+            (& ty))
+          (tc-type-lifetime-use? ctx (& ty) region use Nil))
+        (tc-env-has-lifetime-use? ctx rest region use))]))
+
+;; Whether REGION is directly active in ENV as a region marker or arena owner
+;; marker (unlike `tc-selected-arena-region?`, unbound generated brands and
+;; phases of absent arenas return false).
+(define (tc-env-active-arena-region? [env : TcTypeEnv] [region : i64]) : bool
+  (or
+    (tc-selected-region-marker? env region)
+    (and
+      (deref tc-worker).ordinary-arena-owner-seen?
+      (tc-arena-owner-active-id? env region (tc-ordinary-arena-owner-marker-id)))
+    (and
+      (deref tc-worker).atomic-arena-owner-seen?
+      (tc-arena-owner-active-id? env region (tc-atomic-arena-owner-marker-id)))))
+
+;; Whether REGION is an arena bound or active in ENV: an active region or arena
+;; owner marker, a `Brand` binder in ENV, or a phase of such an arena.
+(define (tc-env-bound-arena-region?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [region : i64]) : bool
+  (or
+    (tc-env-active-arena-region? env region)
+    (tc-env-has-lifetime-use? ctx env region (Brand))
+    (match (cis.intern-structural-session-arena-phase-record-for-raw
+      (tc-type-env-structural-session env)
+      region)
+      [(cis.InternMaybeArenaPhaseRecord.Some
+          (cis.InternArenaPhaseRecord.Region owner-id _))
+        (or
+          (tc-env-active-arena-region? env owner-id)
+          (tc-env-has-lifetime-use? ctx env owner-id (Brand)))]
+      [_ false])))
+
+;; Whether every outer region tag on TY is an enclosing arena-only lifetime in
+;; ENV (bound/active as an arena and used by no loan in ENV).
+(define (tc-outer-regions-arena-only?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ty : (& ty ast.AstType)]) : bool
+  (match ty
+    [(ast.AstType.Region region inner)
+      (and
+        (tc-env-bound-arena-region? ctx env region)
+        (not (tc-env-has-lifetime-use? ctx env region (Reference)))
+        (tc-outer-regions-arena-only? ctx env (& (ast.ty-node-get inner))))]
+    [_ true]))
+
+;; Keep only non-arena regions from REGIONS so a distinct borrowed view tag
+;; cannot satisfy an arena tag in a declared lambda result via outlives.
+(define (tc-non-arena-regions
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [regions : TcNameIdList]) : TcNameIdList
+  (let
+    [cursor : TcNameIdList regions]
+    [out : TcNameIdList Nil]
+    (while (not (tc-name-id-list-empty? cursor))
+      (let
+        [region : i64 (tc-name-id-list-head cursor)]
+        (unless
+          (or
+            (tc-selected-arena-region? env region)
+            (tc-env-has-lifetime-use? ctx env region (Brand)))
+          (set! out (tc-name-id-list-add out region))))
+      (set! cursor (tc-name-id-list-rest cursor)))
+    out))
+
+;; Reject any unbound lambda-local arena tag in BODY-TY, and reject any region
+;; tag in BODY-TY that could name a borrowed view unless RET names it directly
+;; or names a non-arena region it can flow into, holds no references, is Copy,
+;; or TAG is an enclosing arena-only lifetime in ENV.
+(define (tc-lambda-return-tags-ok
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ret : (& ret ast.AstType)]
+  [body-id : i64]
+  [body-ty : (& body-ty ast.AstType)]) : ResultTcUnit
+  (let
+    [tags (tc-type-collect-names-into 0 body-ty 2 Nil Nil)]
+    (when (tc-name-id-list-empty? tags) (return ResultTcUnit.Ok))
+    (let
+      [copy-or-no-ref?
+        (or
+          (not (tc-type-contains-reference? ret))
+          (tc-type-copyable-ref? ctx ret))]
+      [ret-regions : TcNameIdList
+        (if copy-or-no-ref?
+          Nil
+          (tc-type-collect-names-into 0 ret 2 Nil Nil))]
+      [outlives-targets : TcNameIdList
+        (if copy-or-no-ref?
+          Nil
+          (tc-non-arena-regions ctx env ret-regions))]
+      (for [index (iterator.range 0 (tc-name-id-list-len tags))]
+        (let
+          [tag (tc-name-id-list-head (tc-name-id-list-skip tags index))]
+          [enclosing-arena? (tc-env-bound-arena-region? ctx env tag)]
+          (cond
+            [(and (tc-selected-arena-region? env tag) (not enclosing-arena?))
+              (return
+                (ResultTcUnit.Err
+                  (tc-ctx-locate-error
+                    ctx
+                    body-id
+                    (tc-kind-message
+                      (RegionEscape)
+                      "typecheck: cannot store region-tagged value into lambda return value; region value would escape"))))]
+            [copy-or-no-ref? unit]
+            [(or
+                (and
+                  enclosing-arena?
+                  (not (tc-env-has-lifetime-use? ctx env tag (Reference))))
+                (tc-name-id-list-contains ret-regions tag)
+                (tc-region-can-flow-into-any env tag outlives-targets false))
+              unit]
+            [else
+              (return
+                (ResultTcUnit.Err
+                  (tc-ctx-locate-error
+                    ctx
+                    body-id
+                    (tc-kind-message
+                      (RegionEscape)
+                      (str_cat.str-cat
+                        "typecheck: the declared result does not name the view the lambda body gives; declare `(in "
+                        (tc-lifetime-name-render tag)
+                        " T)`")))))])))
+      ResultTcUnit.Ok)))
+
 (define (tc-lambda-return-type
   [ctx : TcContext]
   [env : TcTypeEnv]
   [declared : ast.AstMaybeType]
+  [body-id : i64]
   [body-ty : ast.AstType]) : ResultTcType
   (if (and
     (tc-type-contains-any-region (& body-ty))
     (not (tc-type-regions-all-atomic-arena-owners? env body-ty))
-    ;; A reference result tied to an input is already governed by its
-    ;; signature and the ordinary return-lifetime checks.
+    ;; A result that can hold a reference is checked against its tags below.
     (not
       (match (& declared)
         [(ast.AstMaybeType.Some ret) (tc-type-contains-reference? (& ret))]
         [(ast.AstMaybeType.No) false])))
-    (ResultTcType.Err
-      (tc-kind-message
-        (RegionEscape)
-        "typecheck: lambda return value has region-tagged type; region value would escape"))
+    (tc-err-type
+      (RegionEscape)
+      "typecheck: lambda return value has region-tagged type; region value would escape")
     (match declared
       [(ast.AstMaybeType.Some ret)
         (match (tc-expect-noting-shadow
@@ -104378,12 +104823,7 @@
               (ResultTcType.Ok (tc-contextual-result-type ret body-ty))
               (let
                 [flow-result : ResultTcUnit
-                  (if (or
-                    (tc-type-contains-region-tag-ref? (& ret))
-                    (not (tc-type-copyable-ref? ctx (& body-ty)))
-                    (tc-regions-have-arena?
-                      env
-                      (tc-type-collect-names-into 0 (& body-ty) 2 Nil Nil)))
+                  (if (tc-type-contains-region-tag-ref? (& ret))
                     (tc-ensure-region-value-can-flow-into
                       env
                       (& ret)
@@ -104399,10 +104839,19 @@
                       (& body-ty)
                       (& ret)
                       "typecheck: lambda return type mismatch")
+                      [(ResultTcUnit.Err message) (ResultTcType.Err message)]
                       [(ResultTcUnit.Ok)
-                        (ResultTcType.Ok
-                          (tc-contextual-result-type ret body-ty))]
-                      [(ResultTcUnit.Err message) (ResultTcType.Err message)])])))]
+                        (match (tc-lambda-return-tags-ok
+                          ctx
+                          env
+                          (& ret)
+                          body-id
+                          (& body-ty))
+                          [(ResultTcUnit.Ok)
+                            (ResultTcType.Ok
+                              (tc-contextual-result-type ret body-ty))]
+                          [(ResultTcUnit.Err message)
+                            (ResultTcType.Err message)])])])))]
           [(ResultTcUnit.Err text)
             (ResultTcType.Err
               (if (tc-type-names-lambda-own-lifetime? (& ret))
@@ -104483,7 +104932,6 @@
               saved-exit-regions))]
         [_macro-unsafe-restore : unit
           (tc-macro-unsafe-leave! ctx macro-unsafe-save)]
-        [result (try raw-result)]
         [return-ty
           (tc-preserve-region-tags
             (try
@@ -104491,7 +104939,8 @@
                 ctx
                 lambda-env
                 (deref (& input.ret))
-                result))
+                input.body-id
+                (try raw-result)))
             exit-atomic-regions)]
         (tc-infer-adapt-result
           ctx
@@ -111518,7 +111967,22 @@
               node
               global)))))))
 
+;; The cleanups of the items of a `for` over an owned array, from the typing fact
+;; of its source (`typed-temporaries`): none before the loop is typed.
+(define (tc-loop-cleanup-handles [c : TcContext] [fact : i64]) : effect_words.Vec
+  (let
+    [out (effect_words.new)]
+    (when
+      (< fact 0)
+      (let
+        [elem (ast.ty-node-get (- -1 fact))]
+        (tc-collect-cleanup-handles! c (& elem) (&mut out))))
+    out))
+
+;; `place` is a borrowed temporary, or the source name of a `for` over an owned
+;; array: an early exit cleans up the items the loop did not reach.
 (define (tc-global-effect-temporary!
+  [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
   [node : i64]
   [place : i64]) : unit
@@ -111529,11 +111993,20 @@
     [cleanup : i64
       (tc_i64_i64_map.get-value-or (& collector.typed-temporaries) place 0)]
     (tc_i64_i64_map.insert-ref! (&mut collector.temporary-callers) place next)
-    (when
-      (>= cleanup 1)
-      ;; The inferred cleanup may arrive after the syntax is scanned. Look
-      ;; it up on replay, alongside the temporary operand itself.
-      (tc-global-effect-insert-call! collector node (- cleanup 1)))))
+    ;; The inferred cleanup may arrive after the syntax is scanned. Look
+    ;; it up on replay, alongside the temporary operand itself.
+    (cond
+      [(> cleanup 0)
+        (tc-global-effect-insert-call! collector node (- cleanup 1))]
+      [(< cleanup 0)
+        (let
+          [cleanups (tc-loop-cleanup-handles ctx cleanup)]
+          (for [i (iterator.range 0 cleanups.len)]
+            (tc-global-effect-insert-call!
+              collector
+              node
+              (effect_words.get (& cleanups) i 0))))]
+      [else unit])))
 
 (define (tc-global-effect-write-place!
   [ctx : TcContext]
@@ -114398,8 +114871,9 @@
 
 ;; Cached source-prefix type/borrow proofs do not include the current
 ;; program's callable union or inferred temporary cleanup edges. Recheck the
-;; prefix when it contains a global-place argument/borrow or a borrowed
-;; temporary. Pure prefixes keep the ordinary checked-prefix fast path.
+;; prefix when it contains a global-place argument/borrow, a borrowed temporary
+;; or a `for` over an owned array. Pure prefixes keep the ordinary
+;; checked-prefix fast path.
 (define (tc-global-effect-prefix-needs-check?
   [ctx : TcContext]
   [decls : (& ast.AstDeclList)]
@@ -114909,32 +115383,43 @@
           [snm (tc-for-owned-name-id bs sn)]
           [inm (tc-for-owned-name-id bs (ast.ast-for-owned-state-index-name p))]
           [body (ast.ast-for-owned-state-body p)]
-          [ts
-            (unsafe
-              (deref (tc-global-call-effects-ensure! cx)).typed-temporaries)]
-          [rec (tc_i64_i64_map.get-value-or (& ts) sn 0)]
           (tc-global-effect-scan! ctx collector node src false)
-          (when
-            (< rec 0)
-            (let
-              [hs (effect_words.new)]
-              [ty (ast.ty-node-get (- -1 rec))]
-              (tc-collect-cleanup-handles! cx (& ty) (&mut hs))
-              (for [i (iterator.range 0 hs.len)]
-                (let
-                  [cl (effect_words.get (& hs) i 0)]
-                  (if (> collector.flowing 0)
-                    (let
-                      [o (tc-arena-store-origin! cx collector src)]
-                      [clean-at : i64
-                        (+
-                          (shl (+ (tc-context-semantic-id cx src) 1) 24)
-                          collector.declaration)]
-                      (when
-                        (!= (bit-and collector.selected tc-flow-seen) 0)
-                        (tc-flow-add! collector clean-at tc-flow-slot 1))
-                      (tc-flow-clean! cx collector cl o o (No) -1 clean-at))
-                    (tc-global-effect-add-call! collector node cl))))))
+          (cond
+            [collector.prefix-only (tc-global-effect-contextual! collector)]
+            [(> collector.flowing 0)
+              (let
+                [ts
+                  (unsafe
+                    (deref (tc-global-call-effects-ensure! cx)).typed-temporaries)]
+                [hs
+                  (tc-loop-cleanup-handles
+                    cx
+                    (tc_i64_i64_map.get-value-or (& ts) sn 0))]
+                (for [i (iterator.range 0 hs.len)]
+                  (let
+                    [o (tc-arena-store-origin! cx collector src)]
+                    [clean-at : i64
+                      (+
+                        (shl (+ (tc-context-semantic-id cx src) 1) 24)
+                        collector.declaration)]
+                    (when
+                      (!= (bit-and collector.selected tc-flow-seen) 0)
+                      (tc-flow-add! collector clean-at tc-flow-slot 1))
+                    (tc-flow-clean!
+                      cx
+                      collector
+                      (effect_words.get (& hs) i 0)
+                      o
+                      o
+                      (No)
+                      -1
+                      clean-at))))]
+            [(or (not collector.address-only) collector.capture-scan)
+              (tc-global-effect-record! collector node 2 sn)
+              (unless
+                collector.address-only
+                (tc-global-effect-temporary! cx collector node sn))]
+            [else unit])
           (tc-global-effect-bind-push! collector snm (No) -1)
           (tc-global-effect-bind-index! collector inm)
           (tc-global-effect-scan! ctx collector node body false)
@@ -115632,7 +116117,7 @@
           (tc-global-effect-record! collector node 2 place)
           (unless
             collector.address-only
-            (tc-global-effect-temporary! collector node place))
+            (tc-global-effect-temporary! (deref ctx) collector node place))
           (when
             (and (> collector.flowing 0) (= collector.outside 0))
             (let
@@ -117664,7 +118149,8 @@
               (cond
                 [(= kind 0)
                   (tc-global-effect-insert-call! collector node target)]
-                [(= kind 2) (tc-global-effect-temporary! collector node target)]
+                [(= kind 2)
+                  (tc-global-effect-temporary! ctx collector node target)]
                 [(not (tc-global-effect-records-reads? (& ctx) collector)) unit]
                 [(= kind 1)
                   (tc-global-effect-graph-add-write!
@@ -117957,44 +118443,56 @@
     (when
       (csym.compiler-symbols-handle-found? handle)
       (let
-        [state : (MutPtr TcGlobalCallEffects)
-          (tc-global-call-effects-ensure! ctx)]
-        [reachable : bool false]
-        [enclosing : i64 (arena.tl_arena_current)]
-        [storage : i64
-          (unsafe
-            (deref state).arena)]
+        [cleanups (effect_words.new)]
+        [index : i64 (csym.compiler-symbol-handle-index handle)]
+        (effect_words.push-ref! (&mut cleanups) index)
+        (tc-global-effect-publish-cleanups!
+          ctx
+          operand
+          (+ index 1)
+          (& cleanups))))))
+
+;; Store the typing `fact` of `operand` (`tc-global-effect-temporary!`) and give
+;; every function already scanned with it an edge to each of `cleanups`.
+(define (tc-global-effect-publish-cleanups!
+  [ctx : TcContext]
+  [operand : i64]
+  [fact : i64]
+  [cleanups : (& cleanups effect_words.Vec)]) : unit
+  (let
+    [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
+    [reachable : bool false]
+    [enclosing : i64 (arena.tl_arena_current)]
+    (unsafe
+      (arena.tl_arena_set (deref state).arena))
+    (let
+      [seen : tc_i64_i64_map.Map
         (unsafe
-          (arena.tl_arena_set storage))
+          (deref state).typed-temporaries)]
+      (when
+        (= (tc_i64_i64_map.get-value-or (& seen) operand 0) 0)
         (let
-          [seen : tc_i64_i64_map.Map
+          [graph : global_effects.Graph (tc-plain-effect-query-graph state)]
+          [split? : bool
             (unsafe
-              (deref state).typed-temporaries)]
-          (when
-            (= (tc_i64_i64_map.get-value-or (& seen) operand 0) 0)
+              (deref state).plain-split)]
+          [callers : tc_i64_i64_map.Map
+            (unsafe
+              (deref state).temporary-callers)]
+          [head : i64 (tc_i64_i64_map.get-value-or (& callers) operand 0)]
+          [collected : (__tl_dyn-array i64)
+            (unsafe
+              (deref state).collected)]
+          (set! reachable (!= (array-ref collected graph.indirect) 0))
+          (while (!= head 0)
             (let
-              [graph : global_effects.Graph (tc-plain-effect-query-graph state)]
-              [split? : bool
-                (unsafe
-                  (deref state).plain-split)]
-              [callers : tc_i64_i64_map.Map
-                (unsafe
-                  (deref state).temporary-callers)]
-              [head : i64 (tc_i64_i64_map.get-value-or (& callers) operand 0)]
-              [collected : (__tl_dyn-array i64)
-                (unsafe
-                  (deref state).collected)]
-              [cleanup-index : i64 (csym.compiler-symbol-handle-index handle)]
-              (set! reachable (!= (array-ref collected graph.indirect) 0))
-              (while (!= head 0)
+              [edge : global_effects.Edge
+                (global_effects.link-at (& graph.links) (- head 1))]
+              (when (< edge.node graph.indirect) (set! reachable true))
+              (for [i (iterator.range 0 cleanups.len)]
                 (let
-                  [edge : global_effects.Edge
-                    (global_effects.link-at (& graph.links) (- head 1))]
-                  (when (< edge.node graph.indirect) (set! reachable true))
-                  (global_effects.add-call!
-                    (&mut graph)
-                    edge.node
-                    cleanup-index)
+                  [cleanup : i64 (effect_words.get cleanups i 0)]
+                  (global_effects.add-call! (&mut graph) edge.node cleanup)
                   (when
                     split?
                     (let
@@ -118006,26 +118504,24 @@
                         (if (>= edge.node graph.indirect)
                           graph.indirect
                           edge.node)
-                        cleanup-index)
+                        cleanup)
                       (unsafe
-                        (set! (deref state).graph plain-graph))))
-                  (set! head edge.next)))
-              (tc_i64_i64_map.insert-ref!
-                (&mut seen)
-                operand
-                (+ cleanup-index 1))
-              (tc-plain-effect-set-query-graph! state graph)
-              (unsafe
-                (set! (deref state).typed-temporaries seen))))
+                        (set! (deref state).graph plain-graph))))))
+              (set! head edge.next)))
+          (tc_i64_i64_map.insert-ref! (&mut seen) operand fact)
+          (tc-plain-effect-set-query-graph! state graph)
           (unsafe
-            (arena.tl_arena_set enclosing))
-          (when
-            reachable
-            (tc-global-call-effects-collect!
-              ctx
-              state
-              (csym.compiler-symbol-handle-index handle)
-              false)))))))
+            (set! (deref state).typed-temporaries seen)))))
+    (unsafe
+      (arena.tl_arena_set enclosing))
+    (when
+      reachable
+      (for [i (iterator.range 0 cleanups.len)]
+        (tc-global-call-effects-collect!
+          ctx
+          state
+          (effect_words.get cleanups i 0)
+          false)))))
 
 ;; A negative reachability result remains provisional until all bodies have
 ;; supplied their inferred temporary cleanup edges. Retain spans and the
@@ -120683,15 +121179,12 @@
               [sn (ast.ast-for-owned-state-source-name p)]
               [inm
                 (tc-for-owned-name-id bs (ast.ast-for-owned-state-index-name p))]
-              [rec (tc_i64_i64_map.get-value-or (& f.temps) sn 0)]
-              (when
-                (< rec 0)
-                (let
-                  [hs (effect_words.new)]
-                  [ty (ast.ty-node-get (- -1 rec))]
-                  (tc-collect-cleanup-handles! cx (& ty) (&mut hs))
-                  (for [i (iterator.range 0 hs.len)]
-                    (tc-ff-inv! f w (effect_words.get (& hs) i 0) m))))
+              [hs
+                (tc-loop-cleanup-handles
+                  cx
+                  (tc_i64_i64_map.get-value-or (& f.temps) sn 0))]
+              (for [i (iterator.range 0 hs.len)]
+                (tc-ff-inv! f w (effect_words.get (& hs) i 0) m))
               (tc-ff-b! cx w (tc-for-owned-name-id bs sn) (No) src m src-mut)
               (tc-global-effect-bind-index! (&mut w.c) inm)
               (tc-ff-pad! w 0)
@@ -168597,8 +169090,9 @@
       out)))
 
 ;; Whether bodies typed later may still add inferred temporary cleanup edges:
-;; a function the graph has collected borrows a temporary. An empty witness
-;; is final only when none does (`tc-global-effect-defer-query!`).
+;; a function the graph has collected borrows a temporary or loops over an owned
+;; array. An empty witness is final only when none does
+;; (`tc-global-effect-defer-query!`).
 (define (tc-global-effects-growing? [state : (MutPtr TcGlobalCallEffects)]) : bool
   (let
     [callers : tc_i64_i64_map.Map

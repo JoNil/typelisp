@@ -316,6 +316,13 @@ if [ "$status" -ne 0 ]; then
 fi
 compare_sysroot
 
+# The builder checks what MSVC's linker requires of the Windows members.
+PATH="$WORK/tools:$PATH" TYPELISP_SYSROOT_NO_TLCI=1 scripts/build-stdlib-sysroot.sh \
+    "$COMPILER" "$WORK/windows-sysroot" --target windows-x86_64 > "$WORK/sysroot-windows.log" 2>&1 || {
+    tail -n 40 "$WORK/sysroot-windows.log" >&2
+    fail "Windows sysroot production failed"
+}
+
 # Advertise exchange support while rejecting the operation on this filesystem.
 # Also exercise a persistent failure at the last portable destination, and
 # keep that build's staged files: they are the -O2 sysroot.

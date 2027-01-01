@@ -1,0 +1,4 @@
+# A variadic C function called through an import takes extra arguments (#13501).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c_abi_variadic_import|all|0,1,2|tests/integration/c_abi_variadic_import.tl|42|-|-|c_abi_variadic_import_dep.tl benchmarks/c_abi_variadic_call_shapes/baseline.c|-

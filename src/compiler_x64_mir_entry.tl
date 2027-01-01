@@ -6,6 +6,7 @@
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_state as bs)
 (import compiler_ir_types as ir)
+(import compiler_x64_mir_helpers as helpers)
 (import compiler_x64_mir_leaf as leaf)
 (import compiler_x64_mir_object as mo)
 (import compiler_str_cat as str_cat)
@@ -66,47 +67,6 @@
 (define (store-sym! [b : (&mut mo.MirFnBuilder)] [src : i64] [name : (& str)]) : unit
   (sym! b mo.mir-op-store-sym 0 src name))
 
-;; The `imm` of a `mir-rip-reg` operand `disp` bytes into `name`.
-(define (sym-operand [b : (&mut mo.MirFnBuilder)] [name : (& str)] [disp : i64]) : i64
-  (+ (shl (+ (mo.mir-fn-builder-intern-sym! b name) 1) 32) disp))
-
-;; Access thread-local `name` by the `sys` sub-op `cc`. In a shared object a
-;; store overwrites %rax.
-(define (tls!
-  [b : (&mut mo.MirFnBuilder)]
-  [shared-object? : bool]
-  [cc : i64]
-  [dst : i64]
-  [src : i64]
-  [name : (& str)]) : unit
-  (mo.mir-fn-builder-push-instr!
-    b
-    mo.mir-op-sys
-    8
-    cc
-    dst
-    mo.mir-rip-reg
-    src
-    0
-    (if shared-object?
-      4
-      0)
-    (sym-operand b name 0)))
-
-(define (load-tls!
-  [b : (&mut mo.MirFnBuilder)]
-  [shared-object? : bool]
-  [dst : i64]
-  [name : (& str)]) : unit
-  (tls! b shared-object? 5 dst no-reg name))
-
-(define (store-tls!
-  [b : (&mut mo.MirFnBuilder)]
-  [shared-object? : bool]
-  [src : i64]
-  [name : (& str)]) : unit
-  (tls! b shared-object? 6 no-reg src name))
-
 (define (adjust-stack! [b : (&mut mo.MirFnBuilder)] [alu : i64] [bytes : i64]) : unit
   (leaf.alu! b mo.mir-op-alu-ri 8 alu rsp 0 bytes))
 
@@ -137,28 +97,11 @@
   (load-imm! b rdi 134)
   (trap! b))
 
-(define (ret! [b : (&mut mo.MirFnBuilder)]) : unit
-  (leaf.br! b mo.mir-op-ret 0 0))
-
 ;; Go on at `block` if the last system call failed.
 (define (on-error! [b : (&mut mo.MirFnBuilder)] [block : i64]) : unit
   (leaf.cmp! b mo.mir-op-test-rr 8 rax rax 0)
   (leaf.br! b mo.mir-op-jcc cc-sign block)
   (mo.mir-fn-builder-begin-block! b))
-
-(define (new-function [capacity : i64]) : mo.MirFnBuilder
-  (let
-    [b (mo.mir-fn-builder-with-capacity capacity)]
-    (mo.mir-fn-builder-begin-block! (&mut b))
-    b))
-
-(define (commit!
-  [sink : mo.MirDataSinkHandle]
-  [symbol : (& str)]
-  [sectioned? : bool]
-  [b : (&mut mo.MirFnBuilder)]) : unit
-  (set! b.keep-shape? true)
-  (mo.mir-fn-builder-commit! sink symbol sectioned? false 1 (& (deref b))))
 
 ;; Store the monotonic clock in nanoseconds as the time the process started.
 (define (emit-startup-tick! [b : (&mut mo.MirFnBuilder)]) : unit
@@ -183,7 +126,7 @@
       no-reg
       0
       0
-      (sym-operand b time 8))
+      (helpers.sym-operand b time 8))
     (store-sym! b rax ".L_tl_startup_profile_process_entry_tick")
     (mo.mir-fn-builder-begin-block! b)))
 
@@ -233,7 +176,7 @@
   (let
     [tail (bs.compiler-backend-runtime-plan-tail plan)]
     [debug? : bool (bs.compiler-backend-state-debug-info? st)]
-    [b (new-function 80)]
+    [b (helpers.new-function)]
     [mprotect : i64 10]
     [munmap : i64 11]
     [write : i64 1]
@@ -274,10 +217,14 @@
       (load-imm! (&mut b) rdx 3)
       (syscall! (&mut b) mprotect)
       (on-error! (&mut b) (+ abort 1))
-      (when debug? (store-tls! (&mut b) false r8 "tl_backtrace_stack_low"))
+      (when
+        debug?
+        (helpers.store-tls! (&mut b) false r8 "tl_backtrace_stack_low"))
       (lea! (&mut b) rax r8 stack)
       (leaf.alu! (&mut b) mo.mir-op-alu-ri 8 mo.mir-alu-and rax 0 -16)
-      (when debug? (store-tls! (&mut b) false rax "tl_backtrace_stack_high"))
+      (when
+        debug?
+        (helpers.store-tls! (&mut b) false rax "tl_backtrace_stack_high"))
       (leaf.rr! (&mut b) rsp rax)
       (when debug? (load-imm! (&mut b) abi.compiler-reg-id-rbp 0))
       (leaf.emit-init-calls! (&mut b) bases tp st pi globals)
@@ -297,7 +244,7 @@
       (load-imm! (&mut b) rsi (+ stack guard))
       (syscall! (&mut b) munmap)
       (leaf.br! (&mut b) mo.mir-op-jmp 0 abort))
-    (commit! (sink-of st) "_tl_start" false (&mut b))))
+    (helpers.commit-blocks! (sink-of st) "_tl_start" false (&mut b))))
 
 ;; The shared object's one initializer: the program's global initializers,
 ;; which an executable runs from `_tl_start`. A host calls it once, through an
@@ -312,12 +259,12 @@
   [pi : bs.CompilerBackendProgramIndex]
   [globals : (& ir.CompilerIrGlobalSeq)]) : unit
   (let
-    [b (new-function 16)]
+    [b (helpers.new-function)]
     (adjust-stack! (&mut b) mo.mir-alu-sub 8)
     (leaf.emit-init-calls! (&mut b) bases tp st pi globals)
     (adjust-stack! (&mut b) mo.mir-alu-add 8)
-    (ret! (&mut b))
-    (commit! (sink-of st) "tl_shared_object_init" false (&mut b))))
+    (helpers.ret! (&mut b))
+    (helpers.commit-blocks! (sink-of st) "tl_shared_object_init" false (&mut b))))
 
 (define (c-export? [externs : (& ir.CompilerIrExternSeq)])
   (:cold) : bool
@@ -341,7 +288,7 @@
       no-reg
       0
       0
-      (sym-operand b ".L_tl_library_init_host" (* 8 i)))
+      (helpers.sym-operand b ".L_tl_library_init_host" (* 8 i)))
     (leaf.mem!
       b
       mo.mir-op-store-r
@@ -395,7 +342,7 @@
   (:cold) : unit
   (unless (c-export? externs) (return unit))
   (let
-    [b (new-function 16)]
+    [b (helpers.new-function)]
     [prologue : i64 0]
     (when
       tp.windows
@@ -412,9 +359,9 @@
     (when (= b.instrs.len prologue) (return unit))
     (adjust-stack! (&mut b) mo.mir-alu-add 8)
     (when tp.windows (leaf.pop-reg! (&mut b) rdi) (leaf.pop-reg! (&mut b) rsi))
-    (ret! (&mut b))
+    (helpers.ret! (&mut b))
     (set! b.local? true)
-    (commit! (sink-of st) "tl_library_init" false (&mut b))
+    (helpers.commit-blocks! (sink-of st) "tl_library_init" false (&mut b))
     (commit-addresses!
       (sink-of st)
       (&
@@ -450,8 +397,8 @@
     (syscall! b arch-prctl)
     (on-error! b abort)
     (lea-sym! b rsi null-arena)
-    (store-tls! b shared-object? rsi "tl_current_arena")
-    (ret! b)
+    (helpers.store-tls! b shared-object? rsi "tl_current_arena")
+    (helpers.ret! b)
     (mo.mir-fn-builder-begin-block! b)
     (exit-abort! b)))
 
@@ -499,7 +446,7 @@
     (mo.mir-fn-builder-begin-block! b)
     (load-imm! b rax -22)
     (mo.mir-fn-builder-begin-block! b)
-    (ret! b)))
+    (helpers.ret! b)))
 
 ;; The bounds of the backtrace map and its strings, which the linker defines,
 ;; and those of the thread's stack.
@@ -522,30 +469,42 @@
         "__stop_tl_backtrace_string_data")]
     (for [i (iterator.range 0 4)]
       (let
-        [b (new-function 2)]
+        [b (helpers.new-function)]
         [hidden : i64 (mo.mir-data-sink-begin-unit sink)]
         (mo.mir-data-sink-push-hidden! sink (& (array-ref bounds i)))
         (mo.mir-data-sink-end-unit! sink (& (NoSection)) 0 hidden)
         (lea-sym! (&mut b) rax (& (array-ref bounds i)))
-        (ret! (&mut b))
-        (commit! sink (& (array-ref names i)) sectioned? (&mut b)))))
+        (helpers.ret! (&mut b))
+        (helpers.commit-blocks!
+          sink
+          (& (array-ref names i))
+          sectioned?
+          (&mut b)))))
   (let
-    [b (new-function 2)]
+    [b (helpers.new-function)]
     (leaf.rr! (&mut b) rax abi.compiler-reg-id-rbp)
-    (ret! (&mut b))
-    (commit! sink "tl_backtrace_frame_pointer" sectioned? (&mut b)))
+    (helpers.ret! (&mut b))
+    (helpers.commit-blocks!
+      sink
+      "tl_backtrace_frame_pointer"
+      sectioned?
+      (&mut b)))
   (for [name (array "tl_backtrace_stack_low" "tl_backtrace_stack_high")]
     (let
-      [b (new-function 2)]
-      (load-tls! (&mut b) shared-object? rax name)
-      (ret! (&mut b))
-      (commit! sink (& (str_cat.str-cat name "_get")) sectioned? (&mut b))))
+      [b (helpers.new-function)]
+      (helpers.load-tls! (&mut b) shared-object? rax name)
+      (helpers.ret! (&mut b))
+      (helpers.commit-blocks!
+        sink
+        (& (str_cat.str-cat name "_get"))
+        sectioned?
+        (&mut b))))
   (let
-    [b (new-function 3)]
-    (store-tls! (&mut b) shared-object? rdi "tl_backtrace_stack_low")
-    (store-tls! (&mut b) shared-object? rsi "tl_backtrace_stack_high")
-    (ret! (&mut b))
-    (commit! sink "tl_backtrace_stack_set" sectioned? (&mut b))))
+    [b (helpers.new-function)]
+    (helpers.store-tls! (&mut b) shared-object? rdi "tl_backtrace_stack_low")
+    (helpers.store-tls! (&mut b) shared-object? rsi "tl_backtrace_stack_high")
+    (helpers.ret! (&mut b))
+    (helpers.commit-blocks! sink "tl_backtrace_stack_set" sectioned? (&mut b))))
 
 ;; The functions of an emitted Linux runtime that are typed MIR. The rest is
 ;; `compiler-backend-runtime-functions-for-executable`, and as there a `closed`
@@ -566,17 +525,32 @@
             features.profile
             features.arena-debug
             (runtime_common.compiler-backend-runtime-features-leaf? features 64))))]
-    [init (new-function 19)]
-    [word (new-function 2)]
-    [clone (new-function 33)]
+    [init (helpers.new-function)]
+    [word (helpers.new-function)]
+    [clone (helpers.new-function)]
+    (helpers.commit-runtime-helpers!
+      sink
+      features
+      (& (helpers.HelperTarget false false shared-object? sectioned?))
+      closed)
     (emit-thread-init! (&mut init) shared-object? null-arena)
     (set! init.optional optional?)
-    (commit! sink "tl_thread_init" sectioned? (&mut init))
-    (tls! (&mut word) shared-object? 7 rax no-reg "tl_thread_local_word")
-    (ret! (&mut word))
+    (helpers.commit-blocks! sink "tl_thread_init" sectioned? (&mut init))
+    (helpers.tls!
+      (&mut word)
+      shared-object?
+      7
+      rax
+      no-reg
+      "tl_thread_local_word")
+    (helpers.ret! (&mut word))
     (set! word.optional optional?)
-    (commit! sink "tl_thread_local_word_addr" sectioned? (&mut word))
+    (helpers.commit-blocks!
+      sink
+      "tl_thread_local_word_addr"
+      sectioned?
+      (&mut word))
     (emit-clone! (&mut clone))
     (set! clone.optional optional?)
-    (commit! sink "tl_linux_clone" sectioned? (&mut clone))
+    (helpers.commit-blocks! sink "tl_linux_clone" sectioned? (&mut clone))
     (when features.backtrace (commit-backtrace! sink shared-object? sectioned?))))

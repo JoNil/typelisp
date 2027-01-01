@@ -40714,6 +40714,12 @@
                     true)]))]
           [(Func param-types declared-result)
             (let
+              ;; The declaration behind the name. The source spelling of an import
+              ;; finds no extern.
+              [callee-id : i64
+                (if (>= names.lookup-id 0)
+                  names.lookup-id
+                  names.source-id)]
               [call-result-ty : ast.AstType
                 (lower-call-declared-result-type
                   scope.ctx
@@ -40722,7 +40728,7 @@
               (match (lower-direct-call-param-types
                 scope.ctx
                 scope.type-env
-                names.source-id
+                callee-id
                 (& args)
                 (tc_core.tc-resolve-type-list
                   scope.ctx
@@ -40732,15 +40738,11 @@
                     scope.ctx
                     state
                     scope.env
-                    (if (>= names.lookup-id 0)
-                      names.lookup-id
-                      names.source-id))
+                    callee-id)
                     (lower-direct-c-abi-call
                       scope
                       state
-                      (if (>= names.lookup-id 0)
-                        names.lookup-id
-                        names.source-id)
+                      callee-id
                       names.lookup-id
                       name
                       args
@@ -69839,7 +69841,8 @@
 
 ;; BODY rewritten for a native row: each planned access becomes an access of
 ;; its view, VIEW-IDS by plan item, at ROW-INDEX, and every other use of the
-;; index INDEX-ID becomes `ROW-INDEX + ROW-START`.
+;; index INDEX-ID becomes `ROW-INDEX + ROW-START`. What replaces an expression is at its
+;; place in the source, where a check of an index reports it.
 (define (lower-row-origin-rewrite-at!
   [ctx : tc_core.TcContext]
   [index-id : i64]
@@ -69850,7 +69853,6 @@
   [id : i64]
   [children : (&mut children ast.AstExprList)]) : i64
   (let
-    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
     [expr : ast.AstExpr (lower-context-expr-get ctx id)]
     [item : i64
       (match (& expr)
@@ -69860,38 +69862,47 @@
     (cond
       [(>= item 0)
         (match (& expr)
-          [(ArraySet _ _ value-box)
-            (ast.ast-expr-array-set-with-pools
-              pools
-              (ast.ast-node-pool-context-expr-push
-                pools
-                (Var (array-ref view-ids item)))
-              (ast.ast-node-pool-context-expr-push pools (Var row-index))
-              (lower-row-origin-rewrite-at!
-                ctx
-                index-id
-                plan
-                view-ids
-                row-index
-                row-start
-                value-box
-                children))]
-          [_
-            (ast.ast-expr-array-ref-with-pools
-              pools
-              (ast.ast-node-pool-context-expr-push
-                pools
-                (Var (array-ref view-ids item)))
-              (ast.ast-node-pool-context-expr-push pools (Var row-index)))])]
+          [(ArraySet array-box index-box value-box)
+            (lower-context-expr-push-like
+              ctx
+              id
+              (ArraySet
+                (lower-context-expr-push-like
+                  ctx
+                  array-box
+                  (Var (array-ref view-ids item)))
+                (lower-context-expr-push-like ctx index-box (Var row-index))
+                (lower-row-origin-rewrite-at!
+                  ctx
+                  index-id
+                  plan
+                  view-ids
+                  row-index
+                  row-start
+                  value-box
+                  children)))]
+          [(ArrayRef array-box index-box)
+            (lower-context-expr-push-like
+              ctx
+              id
+              (ArrayRef
+                (lower-context-expr-push-like
+                  ctx
+                  array-box
+                  (Var (array-ref view-ids item)))
+                (lower-context-expr-push-like ctx index-box (Var row-index))))]
+          [_ id])]
       [else
         (match (& expr)
           [(Var name)
             (if (= name index-id)
-              (ast.ast-expr-binary-with-pools
-                pools
-                (Add)
-                (ast.ast-node-pool-context-expr-push pools (Var row-index))
-                (ast.ast-node-pool-context-expr-push pools (Var row-start)))
+              (lower-context-expr-push-like
+                ctx
+                id
+                (Binary
+                  (Add)
+                  (lower-context-expr-push-like ctx id (Var row-index))
+                  (lower-context-expr-push-like ctx id (Var row-start))))
               id)]
           [_
             (let

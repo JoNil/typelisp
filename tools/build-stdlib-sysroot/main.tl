@@ -8,6 +8,7 @@
 (import compiler_object_archive as object)
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as archive_core)
+(import linker_coff_unwind_rows as unwind_rows)
 (import compiler_ast_types as ast)
 (import compiler_backend_program_data as be_data)
 (import compiler_backend_runtime_common as common)
@@ -27,6 +28,7 @@
 (import compiler_typecheck_api as api)
 (import compiler_typecheck_core as tc)
 (import compiler_x64_mir_entry as mir_entry)
+(import compiler_x64_mir_helpers as helpers)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_print as mir_print)
 (import compiler_x64_mir_shrink as mir_shrink)
@@ -121,7 +123,6 @@
             (or
               (source.starts-with? (& line) "    .globl ")
               (string.eq (& line) "    .data")
-              (string.eq (& line) ".Ltl_memcpy_small:")
               (string.eq (& line) ".L_tl_alloc8:")
               (string.eq (& line) ".L_tl_alloc_atomic_new_arena_entry:")))
           (text_buf.append! out "    .seh_endproc\n")
@@ -131,11 +132,7 @@
           (text_buf.append! out (string.slice body start (- size start)))
           (break))
         (when
-          (and
-            (not active)
-            (or
-              (source.starts-with? (& line) "    push")
-              (string.eq (& line) "    movq %rdi, %rax")))
+          (and (not active) (source.starts-with? (& line) "    push"))
           (let
             [name (str_cat.str-cat ".L_host_frame_" (string.int->string at))]
             (text_buf.append!
@@ -148,24 +145,13 @@
             (match line
               [(or "tl_arena_current:" "tl_arena_set:" "tl_region_mark:"
                    "tl_region_reset:" "tl_alloc:" "tl_alloc_tail:"
-                   "tl_alloc_aligned:" "tl_alloc_zeroed:" "tl_alloc_global:"
-                   "tl_array_zero:")
+                   "tl_alloc_aligned:" "tl_alloc_zeroed:" "tl_alloc_global:")
                 (let
                   [name (string.slice (& line) 0 (- n 1))]
                   (str_cat.str-cat (windows-host-entry (& name)) ".L_" line))]
               ["    call tl_alloc" "    call .L_tl_alloc"]
               ["    jmp tl_alloc" "    jmp .L_tl_alloc"]
               ["    call tl_array_zero" "    call .L_tl_array_zero"]
-              ["    movq %rdi, %rax" "    pushq %rdi\n    .seh_pushreg %rdi"]
-              ["    movq %rsi, %r10"
-                "    pushq %rsi\n    .seh_pushreg %rsi\n    subq $8, %rsp\n    .seh_stackalloc 8\n    .seh_endprologue"]
-              ["    movq %rax, %rdi" "    addq $8, %rsp\n    popq %rsi"]
-              ["    movq %r10, %rsi" "    popq %rdi"]
-              ["    jmp .Ltl_memcpy_fwd"
-                "    testq %rcx, %rcx\n    jnz .Ltl_memcpy_fwd\n    ud2"]
-              [(or "    jle .Ltl_mem_copy_fwd_done"
-                   "    jle .Ltl_mem_copy8_fwd_done")
-                "    jle .Ltl_memcpy_small_done"]
               ["tl_arena_make:"
                 (set! skip "    .globl tl_arena_make_small")
                 "tl_arena_make:
@@ -212,8 +198,6 @@
                   (string.slice (& line) (- n 4) 4))]
               ["    pushq %rcx"
                 "    pushq %rcx\n    .seh_stackalloc 8\n    .seh_endprologue"]
-              ["    pushq %rdi"
-                "    pushq %rdi\n    .seh_pushreg %rdi\n    .seh_endprologue"]
               ["    push %r14"
                 "    push %r14\n    .seh_pushreg %r14\n    subq $32, %rsp\n    .seh_stackalloc 32\n    .seh_endprologue"]
               [(or "    mov %rbp, %rsp" "    movq %rbp, %rsp")
@@ -432,6 +416,11 @@
             sink
             (& features)
             false
+            false)
+          (helpers.commit-runtime-helpers!
+            sink
+            (& features)
+            (& (helpers.HelperTarget true true false false))
             false)
           (windows-runtime-text (& features)))
         (begin
@@ -999,7 +988,30 @@
       shared)
     (when (= shared 0) (archive-failure "no crypto member in the archives"))))
 
+;; MSVC's linker refuses a member whose unwind rows do not ascend.
+(define (verify-unwind-rows! [path : (& str)]) : unit
+  (let
+    [bytes (read-owned-archive path)]
+    [decoded (decode-staged-archive (Windows) path (& bytes))]
+    (for [i (iterator.range 0 (array-length decoded.members))]
+      (let
+        [m (& (array-ref decoded.members i))]
+        [problem (unwind_rows.problem (archive.member-payload (& decoded) m))]
+        (unless
+          (string.eq (& problem) "")
+          (archive-failure
+            (str_cat.str-cat
+              (string.copy path)
+              ": "
+              (string.copy (archive.member-name (& decoded) m))
+              ": "
+              problem)))))))
+
 (define (main) : i64
+  (when
+    (and (= (io.arg-count) 3) (string.eq (io.arg 1) "--verify-unwind-rows"))
+    (verify-unwind-rows! (& (io.arg 2)))
+    (return 0))
   (when
     (and (= (io.arg-count) 5) (string.eq (io.arg 1) "--verify-archives"))
     (verify-archives!
