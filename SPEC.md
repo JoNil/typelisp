@@ -7948,17 +7948,18 @@ Type rules:
 
 Backend coverage: scalar lowering covers every supported operator/type
 combination above. SIMD backend modes vectorize eligible folds of contiguous
-elements and of checked gathers through an index array. A value with a lane
-identity form, an `spmd-broadcast` or an `spmd-shuffle`, such as a gather
-through `i + offsets[program-index]`, runs one lane at a time with the
-backend's gang width, and other values keep scalar semantics rather than
-changing source behavior. AVX2 and AVX-512 also vectorize a canonical
+elements and of checked gathers through an index array. A value may number its
+lanes and take elements of other lanes, as an `spmd-broadcast`, an
+`spmd-shuffle` or a gather through `i + offsets[program-index]` does. Such a
+value that is not vectorized runs one lane at a time with the backend's gang
+width, and other values keep scalar semantics rather than changing source
+behavior. AVX2 and AVX-512 also vectorize a canonical
 range-wide `spmd-scan` whose value is `input[i]` and whose body directly stores
 `prefix` to `output[i]`: full gangs use an inclusive carry-seeded vector prefix
 and an in-order scalar tail resumes from the final gang prefix. Other scan
 shapes retain the scalar reference lowering. Per-backend matrices are specified
 in section 8. Eligible `spmd-shuffle` expressions over the numeric types above
-use native AVX2/AVX-512 permutations in `foreach` maps.
+use native AVX2/AVX-512 permutations in `foreach` maps and in reductions.
 
 Purity and varying rules:
 
@@ -8020,7 +8021,8 @@ Cross-lane operations:
   uniform `value` varying. Only the element that the selected lane reads is
   bounds-checked.
 - A loop that runs its lanes one at a time evaluates `value` again for the selected
-  lane, so a varying `value` may not call a function or read a varying local. A
+  lane, so a varying `value` may not call a function or read a varying local, other
+  than a `let` that nothing assigns and that is such a value itself. A
   gang evaluates `value` once, before any lane's next statement. SIMD modes
   therefore also reject, in such a loop, a form whose `value` or `lane` has an
   effect or may read what the body changes, a form in an arm of a varying `match`,

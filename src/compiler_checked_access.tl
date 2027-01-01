@@ -34,10 +34,14 @@
 ;;   (`match`) and `lower-avx512-masked-while` narrow it with `And`, and a 64-bit piece
 ;;   (`lower-avx512-masked-i64-piece-bool-expr`) reads its own lanes of it.
 ;; - `check-lane!`: the caller has compared the index of every lane with the length of the
-;;   array at DATA and left the gang if one is not below it. Its one caller is
-;;   compiler_spmd_vectorize.tl.
+;;   array at DATA and left the gang if one is not below it. Or DATA is where a gang's
+;;   own elements are, which its guard holds, and the index is that of its first lane
+;;   plus the number of a lane, which the caller has compared with how many lanes run.
+;;   Its one caller is compiler_spmd_vectorize.tl.
 ;; - `access-part`: ACTIVE has no lane that the mask of ACCESS does not have.
 ;; - `buffer-access`: the buffer at DATA has COUNT elements. The range is not trusted.
+;;   `load-by-lane!` of compiler_spmd_vectorize.tl reads the array of a loop as one: the
+;;   loop's guard has compared the index COUNT - 1 with the array's length.
 ;; - `lane-access`: CONDITION is true only if the lane is active. It is the lane's bit of
 ;;   a mask that `match` narrowed from the access's own (`lower-avx2-enum-read-lane`).
 ;; - Whoever calls a raw load helper (`lower-emit-predicated-load-data` and the like)

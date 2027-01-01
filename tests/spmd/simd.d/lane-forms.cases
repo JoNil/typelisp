@@ -1,0 +1,80 @@
+# Loops that number their lanes or read elements of other lanes. A gang reads all of its
+# lanes before it stores, also where the element that it finds leads to a trap.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file first_element.tl
+(define (run [a : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i)
+      (+ (+ (array-ref a i) (- (program-index) (program-index))) (array-ref o 0)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [o (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref a k) (+ k 1)) (set! k (+ k 1)))
+    (set! (array-ref o 0) 10)
+    (run (& a) (&mut o) 16)
+    (+ (* 4 (array-ref o 1)) (array-ref o 15))))
+end-file
+
+case lane-forms
+source tests/spmd/lane_forms_gangs.tl
+do link-run
+exit 42
+in stderr
+empty
+
+# Each of the loops runs in gangs: 13 with stores or a sum, and groups of gangs for 3 sums.
+case lane-forms-gangs
+source tests/spmd/lane_forms_gangs.tl
+opt 1
+mode sse2 avx2 avx512
+in fn _tl_lane_forms_gangs_run
+count = 16 ^[.]L[^ ]*_foreach_(avx2|avx512_mask|group)_body[.][0-9]+:
+
+case lane-forms-kept
+source tests/spmd/lane_forms_trap.tl
+do link-run
+args --cfg kept
+exit 42
+in stderr
+empty
+
+case lane-forms-trap-shuffle
+source tests/spmd/lane_forms_trap.tl
+do link-run
+args --cfg shuffle
+exit 134
+in stderr
+contains tests/spmd/lane_forms_trap.tl:
+contains array index out of bounds: index=50 length=20
+
+case lane-forms-trap-{{each}}
+source tests/spmd/lane_forms_trap.tl
+each no-lane tail
+do link-run
+args --cfg {{each}}
+exit 134
+in stderr
+contains array index out of bounds
+
+# The first lane of each gang reads element 0 for all of them.
+case lane-forms-first-element
+source {{work}}/first_element.tl
+mode scalar avx2 avx512
+do link-run
+if-mode scalar
+exit 79
+end-if
+if-mode avx2 avx512
+exit 75
+end-if
+
+case lane-forms-first-element-reject
+source {{work}}/first_element.tl
+mode sse2
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains another lane of the SPMD gang may reach the element of this store
