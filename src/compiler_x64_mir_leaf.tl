@@ -1189,19 +1189,22 @@
         (ast.ast-type-list-new))
       0)))
 
-(define (closure-call-abi [bases : i64] [sig : (& ast.AstType)]) : CallAbi
+;; The placement of a call by the signature it carries: of a closure, or of a C
+;; function value.
+(define (signature-call-abi
+  [bases : i64]
+  [c-abi? : bool]
+  [sig : (& ast.AstType)]) : CallAbi
   (CallAbi
-    (Internal)
-    false
+    (if c-abi?
+      (Platform)
+      (Internal))
+    c-abi?
     (bc.compiler-backend-closure-call-param-types bases sig)
-    1))
+    (pick c-abi? 0 1)))
 
 (define (spmd-call-abi [p : (& ir.CompilerIrInstrSpmdCallPayload)]) : CallAbi
   (CallAbi (Internal) false (bc.compiler-backend-spmd-internal-arg-types p) 0))
-
-;; A call through a C function value, which carries no signature.
-(define (c-value-call-abi) : CallAbi
-  (CallAbi (Platform) true (ast.ast-type-list-new) 0))
 
 (define (call-arg-first [ca : (& CallAbi)]) : CallArg
   (CallArg 0 -1 0 0 0 (array ca.start-reg 0 0 0 0)))
@@ -1535,7 +1538,7 @@
               (and (var-ok? d vars) (!= (ty-of bases pi ty true) 0))])))]
     [(CallIndirectC p)
       (let
-        [rt : i64 (ty-of bases pi (& p.ty) true)]
+        [rt : i64 (ty-of bases pi (& (ir.compiler-ir-c-call-result p)) true)]
         (and
           (var-ok? p.dst vars)
           (!= rt 0)
@@ -2050,7 +2053,7 @@
     [(CallIndirectC p)
       (or
         (not last?)
-        (match (& p.ty)
+        (match (ir.compiler-ir-c-call-result p)
           [(Never) true]
           [_ false]))]
     [(SpmdCall p)
@@ -2881,7 +2884,7 @@
                     fa
                     pi
                     tys
-                    (& (closure-call-abi bases (& p.signature)))
+                    (& (signature-call-abi bases false (& p.signature)))
                     (& p.args)))]
               [(TailCallIndirect f args sig)
                 (and
@@ -2891,7 +2894,7 @@
                     fa
                     pi
                     tys
-                    (& (closure-call-abi bases (& (ir-ty sig))))
+                    (& (signature-call-abi bases false (& (ir-ty sig))))
                     args))]
               [(SpmdCall p)
                 (args-grp-ok?
@@ -2901,7 +2904,20 @@
                   tys
                   (& (spmd-call-abi p))
                   (& (bc.compiler-backend-spmd-internal-args p)))]
-              [(CallIndirectC p) (not (vgrp? tys (& p.callee)))]
+              [(CallIndirectC p)
+                (and
+                  (not (vgrp? tys (& p.callee)))
+                  (args-grp-ok?
+                    bases
+                    fa
+                    pi
+                    tys
+                    (&
+                      (signature-call-abi
+                        bases
+                        true
+                        (& (ir-ty (deref (& p.signature))))))
+                    (& p.args)))]
               [(CallCAbiStoreResult p)
                 (and
                   (not (vgrp? tys (& p.base)))
@@ -2915,7 +2931,18 @@
               [(CallIndirectCAbiStoreResult p)
                 (and
                   (not (vgrp? tys (& p.base)))
-                  (not (vgrp? tys (& p.callee))))]
+                  (not (vgrp? tys (& p.callee)))
+                  (args-grp-ok?
+                    bases
+                    fa
+                    pi
+                    tys
+                    (&
+                      (signature-call-abi
+                        bases
+                        true
+                        (& (ir-ty (deref (& p.signature))))))
+                    (& p.args)))]
               [(Syscall _ args) (no-grp-args? tys args)]
               [(CpuId _ l s _) (and (not (vgrp? tys l)) (not (vgrp? tys s)))]
               [(Xgetbv _ idx) (not (vgrp? tys idx))]
@@ -3370,11 +3397,13 @@
   [bases : i64]
   [fa : abi.CompilerRegTargetAbi]
   [pi : bs.CompilerBackendProgramIndex]
+  [sig : ir.CompilerIrType]
   [args : (& ir.CompilerIrCallArgs)]
   [tys : (& (__tl_dyn-array i64))]
   [extra : i64]) : i64
   (let
-    [st : i64 (call-stack bases fa pi (& (c-value-call-abi)) args tys)]
+    [ca : CallAbi (signature-call-abi bases true (& (ir-ty sig)))]
+    [st : i64 (call-stack bases fa pi (& ca) args tys)]
     (+ (call-out-bytes-from fa (Platform) st) extra)))
 
 (define (scan-fn-with-tail
@@ -3574,7 +3603,7 @@
                         bases
                         tp.abi
                         pi
-                        (& (closure-call-abi bases (& p.signature)))
+                        (& (signature-call-abi bases false (& p.signature)))
                         (& p.args)
                         (& tys))]
                     [ob : i64 (call-out-bytes-from tp.abi (Internal) st)]
@@ -3633,7 +3662,7 @@
                         bases
                         tp.abi
                         pi
-                        (& (closure-call-abi bases (& (ir-ty sig))))
+                        (& (signature-call-abi bases false (& (ir-ty sig))))
                         args
                         (& tys))]
                     [fr : bool
@@ -3656,6 +3685,7 @@
                         bases
                         tp.abi
                         pi
+                        (deref (& p.signature))
                         (& p.args)
                         (& tys)
                         0)]
@@ -3666,7 +3696,11 @@
                         (&mut written)
                         (&mut tys)
                         p.dst
-                        (ty-of bases pi (& p.ty) true))
+                        (ty-of
+                          bases
+                          pi
+                          (& (ir.compiler-ir-c-call-result p))
+                          true))
                       (set! ok false)))]
                 [(CallCAbiStoreResult p)
                   (set! has-calls true)
@@ -3697,6 +3731,7 @@
                         bases
                         tp.abi
                         pi
+                        (deref (& p.signature))
                         (& p.args)
                         (& tys)
                         16)]
@@ -6036,8 +6071,8 @@
     (par-flush! b ctx pi (&mut pm) (ctx-free-mask ctx))))
 
 (define (emit-epilogue! [b : (&mut mo.MirFnBuilder)] [ctx : (& LeafCtx)]) : unit
-  ;; Clean YMM upper halves before the (legacy-SSE) XMM restores and the
-  ;; return or tail jump.
+  ;; Clean the upper halves before the return or tail jump, and before the XMM
+  ;; restores: `vzeroupper` keeps only the low half.
   (when b.vzeroupper? (mo.mir-fn-builder-push-vzeroupper! b))
   (for [xi (it.range 0 ctx.saved-xmm-cnt)]
     (mem!
@@ -12119,7 +12154,7 @@
   [tail-at : i64]) : bool
   (let
     [tail? : bool (>= tail-at 0)]
-    [ca : CallAbi (closure-call-abi ctx.bases sig)]
+    [ca : CallAbi (signature-call-abi ctx.bases false sig)]
     [env-reg : i64 (abi.compiler-abi-gp-arg-register-id fa (Internal) 0)]
     [st : i64 (call-stack ctx.bases fa pi (& ca) args (& ctx.tys))]
     [reg-only? : bool
@@ -12271,12 +12306,12 @@
   [base : (& c ir.CompilerIrValue)]
   [callee : (& c ir.CompilerIrValue)]
   [args : (& c ir.CompilerIrCallArgs)]
-  [ty : (& ast.AstType)]
+  [sig : (& ast.AstType)]
   [slots : (& ir.CompilerIrCAbiReturnSlotSeq)]
   [store-result? : bool]) : bool
   (let
     [sh : i64 (abi.compiler-abi-outgoing-shadow-space fa (Platform))]
-    [ca : CallAbi (c-value-call-abi)]
+    [ca : CallAbi (signature-call-abi ctx.bases true sig)]
     [st : i64 (call-stack ctx.bases fa pi (& ca) args (& ctx.tys))]
     [save-off : i64 (call-out-bytes-from fa (Platform) st)]
     [direct-callee : i64 (callee-saved-var-reg ctx callee)]
@@ -12315,7 +12350,12 @@
         (store-c-result-slots! b ctx pi slots direct-base save-off)
         true)
       (let
-        [rt : i64 (ty-of ctx.bases pi ty true)]
+        [rt : i64
+          (ty-of
+            ctx.bases
+            pi
+            (& (ir.compiler-ir-signature-result (deref sig)))
+            true)]
         (when (ty-b? rt) (mov! b mo.mir-op-mov-zx 1 r-rax r-rax 0 0))
         (store-call-result! b ctx pi dst rt)))))
 
@@ -15414,9 +15454,10 @@
     (vec-row t -1 vf.vmovups-store vf.vmovups-z-store)
     (vec-row t -1 vf.vmovdqu-store vf.vmovdqu64-z-store)))
 
-;; `vmovq %gp, %xmm(d)`.
+;; `vmovq %gp, %xmm(d)`: a function with 256-bit vectors has every scalar move in
+;; its VEX form.
 (define (yg2x! [b : (&mut mo.MirFnBuilder)] [d : i64] [g : i64]) : unit
-  (fp-ins! b 8 mo.mir-fp-g2x d g 0 0 mo.mir-fp-vex-movq-flag 0))
+  (fp-ins! b 8 mo.mir-fp-g2x d g 0 0 0 0))
 
 ;; Which operand of the 256- or 512-bit binary op at `ii` is the single-use
 ;; vector load right before it, taken as its memory operand: 1 the right one,
@@ -16142,18 +16183,6 @@
             (fp-store-rsp! b 8 acc (array-ref ctx.slots d))
             true]
           [(not (gp-reg? (array-ref ctx.regs d))) false]
-          [(and (ty-vw? t) (= (elem-bytes e) 8))
-            (fp-ins!
-              b
-              8
-              mo.mir-fp-x2g
-              (array-ref ctx.regs d)
-              acc
-              0
-              0
-              mo.mir-fp-vex-movq-flag
-              0)
-            true]
           [else
             (fp-x2g! b (elem-bytes e) (array-ref ctx.regs d) acc)
             true]))]
@@ -17191,30 +17220,28 @@
             (& no-val)
             (& p.callee)
             (& p.args)
-            (& p.ty)
+            (& (ir-ty (deref (& p.signature))))
             (& empty-slots)
             false)
           ii))]
     [(CallCAbiStoreResult p)
       (ok-next (lower-c-store-result! b ctx fa plan pi clob p) ii)]
     [(CallIndirectCAbiStoreResult p)
-      (let
-        [u : ast.AstType (ast.AstType.Unit)]
-        (ok-next
-          (lower-call-indirect-c!
-            b
-            ctx
-            fa
-            pi
-            clob
-            -1
-            (& p.base)
-            (& p.callee)
-            (& p.args)
-            (& u)
-            (& p.slots)
-            true)
-          ii))]
+      (ok-next
+        (lower-call-indirect-c!
+          b
+          ctx
+          fa
+          pi
+          clob
+          -1
+          (& p.base)
+          (& p.callee)
+          (& p.args)
+          (& (ir-ty (deref (& p.signature))))
+          (& p.slots)
+          true)
+        ii)]
     [(Syscall dst args) (ok-next (lower-syscall! b ctx pi clob dst args) ii)]
     [(or (EntryArgc dst) (EntryArgv dst) (EntryEnvp dst))
       (let
@@ -23877,7 +23904,7 @@
                         (cond [(= vw 16) 2] [(= vw 32) 4] [else 0]))]
                     [b : mo.MirFnBuilder
                       (mo.mir-fn-builder-with-capacity (mir-capacity-hint seq))]
-                    [_vz : unit (set! b.vzeroupper? (= vw 32))]
+                    [_vz : unit (set! b.vzeroupper? (>= vw 32))]
                     [fsrc : ir.CompilerMaybeSourceLocation
                       (if dbg?
                         (bs.compiler-backend-source-span-index-lookup-location

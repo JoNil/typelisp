@@ -219,7 +219,9 @@
   ;; evaluated inner begin, and its row-origin array views by ordinal.
   (SpmdRowIndex)
   (SpmdRowStart)
-  (SpmdRowView i64))
+  (SpmdRowView i64)
+  ;; The labels of the innermost loop.
+  (LoopTarget))
 
 (defstruct InternLowerPrivateIdentity
   (value i64))
@@ -1246,7 +1248,12 @@
       (intern-structural-session-lower-private-component-identity
         handle
         21
-        ordinal)]))
+        ordinal)]
+    [(LoopTarget)
+      (intern-structural-session-lower-private-identity-for-components
+        handle
+        22
+        0)]))
 
 (define (intern-structural-session-lower-private-record
   [handle : InternStructuralSessionHandle]
@@ -1329,6 +1336,10 @@
                 (Some SpmdRowStart)
                 No)]
             [(= role 21) (Some (SpmdRowView component))]
+            [(= role 22)
+              (if (= component 0)
+                (Some LoopTarget)
+                No)]
             [else No])))]))
 
 ;; Render boundary for mixed source/syntax ids. Nonzero handles prove ownership

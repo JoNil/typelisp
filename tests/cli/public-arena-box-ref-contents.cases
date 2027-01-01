@@ -1,0 +1,637 @@
+do none
+target -
+opt -
+
+# An arena box whose contents hold references owns its contents rather than
+# viewing them (#13435): parts are projected directly on the contents place so
+# moves, overwrites, and replacements conflict with live borrows, while real
+# borrow views stored in an arena box remain read-only views.
+case arena-box-ref-contents
+file lib.tl
+(defstruct S
+  (n (Box i64)))
+
+(defenum V
+  (A S)
+  (B i64 i64))
+
+(defstruct R
+  (:lifetimes p)
+  (r (& p i64))
+  (v V))
+
+(defstruct R2
+  (:lifetimes p)
+  (r (& p i64))
+  (v S)
+  (v2 i64))
+
+(defstruct M
+  (:lifetimes p)
+  (r (&mut p i64))
+  (s S))
+
+(defenum ER
+  (:lifetimes p)
+  (Some (& p i64) S)
+  (None))
+
+(defstruct Outer
+  (:lifetimes p)
+  (inner (R p))
+  (other i64))
+
+(defstruct BoxWrap
+  (:lifetimes o p)
+  (b (in o (Box (R p))))
+  (other i64))
+
+(define (wr [m : (M p)]) : unit
+  (set! (deref m.r) 9))
+
+(define (eat-r [r : (R p)]) : i64
+  (deref r.r))
+end-file
+file reject.tl
+(import stdlib.arena)
+(import lib)
+
+;; #13435 repro 1: overwrite *h while part .v is borrowed.
+(define (repro1-set-while-v-borrowed) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h1 (in-arena (& o) (box (lib.R (& (deref j)) (lib.V.A (lib.S (box 7))))))]
+    (match (& (deref h1).v)
+      [(A s)
+        (begin
+          (set! (deref h1) (lib.R (& (deref j)) (lib.V.B 1234567 1)))
+          (deref s.n))]
+      [_ 90])))
+
+;; #13435 repro 2: move *h while &mut field referent is borrowed.
+(define (repro2-move-while-mut-r-borrowed) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h2 (in-arena (& o) (box (lib.M (&mut (deref j)) (lib.S (box 7)))))]
+    [z (& (deref (deref h2).r))]
+    [q (deref h2)]
+    (begin
+      (lib.wr q)
+      (deref z))))
+
+;; Move *h while .v is borrowed.
+(define (move-while-v-borrowed) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h3 (in-arena (& o) (box (lib.R (& (deref j)) (lib.V.A (lib.S (box 7))))))]
+    [z (& (deref h3).v)]
+    [q (deref h3)]
+    (+
+      (lib.eat-r q)
+      (match z
+        [(A s) (deref s.n)]
+        [_ 0]))))
+
+;; Overwrite *h while .r field itself is borrowed.
+(define (set-while-r-borrowed) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h4 (in-arena (& o) (box (lib.R (& (deref j)) (lib.V.A (lib.S (box 7))))))]
+    [z (& (deref h4).r)]
+    (set! (deref h4) (lib.R (& (deref j)) (lib.V.B 1 2)))
+    (deref z)))
+
+;; Move *h while .r field itself is borrowed.
+(define (move-while-r-borrowed) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h5 (in-arena (& o) (box (lib.R (& (deref j)) (lib.V.A (lib.S (box 7))))))]
+    [z (& (deref h5).r)]
+    [q (deref h5)]
+    (+ (lib.eat-r q) (deref z))))
+
+;; Replace *h while .v is borrowed.
+(define (replace-while-v-borrowed) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h6 (in-arena (& o) (box (lib.R (& (deref j)) (lib.V.A (lib.S (box 7))))))]
+    [z (& (deref h6).v)]
+    [_old (replace! (deref h6) (lib.R (& (deref j)) (lib.V.B 1 2)))]
+    (match z
+      [(A s) (deref s.n)]
+      [_ 0])))
+
+;; Replace *h while &mut field referent is borrowed.
+(define (replace-while-mut-r-borrowed) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [j2 (in-arena (& o) (box (cast 4 : i64)))]
+    [h7 (in-arena (& o) (box (lib.M (&mut (deref j)) (lib.S (box 7)))))]
+    [z (& (deref (deref h7).r))]
+    [old (replace! (deref h7) (lib.M (&mut (deref j2)) (lib.S (box 8))))]
+    (begin
+      (lib.wr old)
+      (deref z))))
+
+;; Overwrite *h while whole *h is borrowed.
+(define (set-while-whole-borrowed) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h8 (in-arena (& o) (box (lib.R (& (deref j)) (lib.V.A (lib.S (box 7))))))]
+    [z (& (deref h8))]
+    (set! (deref h8) (lib.R (& (deref j)) (lib.V.B 1 2)))
+    (deref z.r)))
+
+;; Move box binder h while .v is borrowed.
+(define (move-box-while-v-borrowed) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h9 (in-arena (& o) (box (lib.R (& (deref j)) (lib.V.A (lib.S (box 7))))))]
+    [z (& (deref h9).v)]
+    [q h9]
+    (set! (deref q) (lib.R (& (deref j)) (lib.V.B 1 2)))
+    (match z
+      [(A s) (deref s.n)]
+      [_ 0])))
+
+;; Move box binder h while &mut field referent is borrowed.
+(define (move-box-while-mut-r-borrowed) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h10 (in-arena (& o) (box (lib.M (&mut (deref j)) (lib.S (box 7)))))]
+    [z (& (deref (deref h10).r))]
+    [q h10]
+    (set! (deref (deref q).r) 9)
+    (deref z)))
+
+;; Nested arena box via wrapper struct: overwrite inner box contents while .v is borrowed.
+(define (nested-arena-box-set-inner) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h11
+      (in-arena
+        (& o)
+        (box
+          (lib.BoxWrap
+            (in-arena
+              (& o)
+              (box (lib.R (& (deref j)) (lib.V.A (lib.S (box 7))))))
+            1)))]
+    [z (& (deref (deref h11).b).v)]
+    (set! (deref (deref h11).b) (lib.R (& (deref j)) (lib.V.B 1 2)))
+    (match z
+      [(A s) (deref s.n)]
+      [_ 0])))
+
+;; Nested arena box via wrapper struct: move outer box contents while inner .v is borrowed.
+(define (nested-arena-box-move-outer) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h12
+      (in-arena
+        (& o)
+        (box
+          (lib.BoxWrap
+            (in-arena
+              (& o)
+              (box (lib.R (& (deref j)) (lib.V.A (lib.S (box 7))))))
+            1)))]
+    [z (& (deref (deref h12).b).v)]
+    [q (deref h12)]
+    (set! (deref q.b) (lib.R (& (deref j)) (lib.V.B 1 2)))
+    (match z
+      [(A s) (deref s.n)]
+      [_ 0])))
+
+;; Tuple holding a reference inside an arena box.
+(define (tuple-in-box-set) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h13
+      (in-arena
+        (& o)
+        (box (tuple (& (deref j)) (lib.V.A (lib.S (box 7))))))]
+    [z (& (tuple-ref (deref h13) 1))]
+    (set! (deref h13) (tuple (& (deref j)) (lib.V.B 1 2)))
+    (match z
+      [(A s) (deref s.n)]
+      [_ 0])))
+
+;; Fixed array holding &mut inside an arena box.
+(define (array-in-box-move) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h14 (in-arena (& o) (box (array (&mut (deref j)))))]
+    [z (& (deref (array-ref (deref h14) 0)))]
+    [q (deref h14)]
+    (set! (deref (array-ref q 0)) 9)
+    (deref z)))
+
+;; Enum holding a reference inside an arena box.
+(define (enum-in-box-set) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h15 (in-arena (& o) (box (lib.ER.Some (& (deref j)) (lib.S (box 7)))))]
+    (match (& (deref h15))
+      [(Some _ s)
+        (begin
+          (set! (deref h15) (lib.ER.None))
+          (deref s.n))]
+      [(None) 0])))
+
+;; Outer struct holding R inside an arena box.
+(define (outer-struct-in-box-set) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h16
+      (in-arena
+        (& o)
+        (box (lib.Outer (lib.R (& (deref j)) (lib.V.A (lib.S (box 7)))) 1)))]
+    [z (& (deref h16).inner.v)]
+    (set!
+      (deref h16)
+      (lib.Outer (lib.R (& (deref j)) (lib.V.B 1 2)) 2))
+    (match z
+      [(A s) (deref s.n)]
+      [_ 0])))
+
+;; Arena box inside a struct: overwrite box contents while .v is borrowed.
+(define (box-in-struct-set) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h17
+      (lib.BoxWrap
+        (in-arena
+          (& o)
+          (box (lib.R (& (deref j)) (lib.V.A (lib.S (box 7))))))
+        1)]
+    [z (& (deref h17.b).v)]
+    (set! (deref h17.b) (lib.R (& (deref j)) (lib.V.B 1 2)))
+    (match z
+      [(A s) (deref s.n)]
+      [_ 0])))
+
+;; Arena box inside a struct: move outer struct while .v is borrowed.
+(define (box-in-struct-move) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h18
+      (lib.BoxWrap
+        (in-arena
+          (& o)
+          (box (lib.R (& (deref j)) (lib.V.A (lib.S (box 7))))))
+        1)]
+    [z (& (deref h18.b).v)]
+    [q h18]
+    (set! (deref q.b) (lib.R (& (deref j)) (lib.V.B 1 2)))
+    (match z
+      [(A s) (deref s.n)]
+      [_ 0])))
+
+;; Arena box inside a tuple: overwrite box contents while .v is borrowed.
+(define (box-in-tuple-set) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h19
+      (tuple
+        (in-arena
+          (& o)
+          (box (lib.R (& (deref j)) (lib.V.A (lib.S (box 7))))))
+        1)]
+    [z (& (deref (tuple-ref h19 0)).v)]
+    (set! (deref (tuple-ref h19 0)) (lib.R (& (deref j)) (lib.V.B 1 2)))
+    (match z
+      [(A s) (deref s.n)]
+      [_ 0])))
+
+;; Direct &mut inside an arena box: move *h while referent is borrowed.
+(define (direct-mut-ref-in-box-move) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h20 (in-arena (& o) (box (&mut (deref j))))]
+    [z (& (deref (deref h20)))]
+    [q (deref h20)]
+    (set! (deref q) 9)
+    (deref z)))
+
+;; Shaped real borrow view `(in y S)` inside an arena box: mutate through view.
+(define (shaped-view-in-box-mutate
+  [_o : (& (arena.Arena o))]
+  [_y : (& y lib.S)]
+  [h21 : (in o (Box (in y lib.S)))]) : i64
+  (begin
+    (set! (deref (deref h21).n) 9)
+    1))
+
+;; Shaped real borrow view `(in y S)` inside an arena box: move out of view.
+(define (shaped-view-in-box-move-out
+  [_o : (& (arena.Arena o))]
+  [_y : (& y lib.S)]
+  [h22 : (in o (Box (in y lib.S)))]) : i64
+  (let
+    [q (deref h22).n]
+    (deref q)))
+
+;; Unshaped real borrow view `(in y (M p))` under an arena tag: mutate through view.
+(define (unshaped-view-mutate
+  [_y : (& y (lib.M p))]
+  [_o : (& (arena.Arena o))]
+  [h23 : (in o (in y (lib.M p)))]) : i64
+  (begin
+    (set! (deref h23.r) 9)
+    1))
+
+;; Unshaped real borrow view `(in y (M p))` inside an arena box: fails closed.
+(define (unshaped-view-in-box-mutate
+  [_o : (& (arena.Arena o))]
+  [_y : (& y (lib.M p))]
+  [h24 : (in o (Box (in y (lib.M p))))]) : i64
+  (begin
+    (set! (deref (deref h24).r) 9)
+    1))
+
+(define (main) : i64
+  0)
+end-file
+file repro2.tl
+(import stdlib.arena)
+(import lib)
+
+(define (main) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h2 (in-arena (& o) (box (lib.M (&mut (deref j)) (lib.S (box 7)))))]
+    [z (& (deref (deref h2).r))]
+    [q (deref h2)]
+    (begin
+      (lib.wr q)
+      (deref z))))
+end-file
+file ok.tl
+(import stdlib.arena)
+(import lib)
+
+;; Disjoint fields: borrow .v while mutating .v2 and reading .r: 3 + 32 + 7 = 42.
+(define (disjoint-fields) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h (in-arena (& o) (box (lib.R2 (& (deref j)) (lib.S (box 7)) 10)))]
+    [b (& (deref h).v)]
+    (set! (deref h).v2 32)
+    (+ (deref (deref h).r) (+ (deref h).v2 (deref b.n)))))
+
+;; Move *h and set! *h after borrow of .v ends (NLL): 7 + 3 + 32 = 42.
+(define (after-borrow-ends) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h (in-arena (& o) (box (lib.R (& (deref j)) (lib.V.A (lib.S (box 7))))))]
+    [a : i64
+      (match (& (deref h).v)
+        [(A s) (deref s.n)]
+        [_ 0])]
+    (set! (deref h) (lib.R (& (deref j)) (lib.V.B 32 0)))
+    (let
+      [q (deref h)]
+      (+
+        a
+        (+
+          (deref q.r)
+          (match q.v
+            [(B x _) x]
+            [_ 0]))))))
+
+;; Mutable borrow of *h and (*h).v: 3 + 30 + 9 = 42.
+(define (mut-borrow-contents) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h (in-arena (& o) (box (lib.R2 (& (deref j)) (lib.S (box 7)) 10)))]
+    [pv (&mut (deref h).v)]
+    (set! (deref pv.n) 30)
+    (let
+      [ph (&mut (deref h))]
+      (set! ph.v2 9)
+      (+ (deref (deref h).r) (+ (deref (deref h).v.n) (deref h).v2)))))
+
+;; Shared & reborrow out of *h allows moving *h: 3 + 39 = 42.
+(define (shared-ref-reborrow-then-move) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h (in-arena (& o) (box (lib.R2 (& (deref j)) (lib.S (box 39)) 0)))]
+    [z (& (deref (deref h).r))]
+    [q (deref h)]
+    (+ (deref z) (deref q.v.n))))
+
+;; Overwriting *h with a fresh &mut while reborrow of old &mut lives (NLL): 3 + 39 = 42.
+(define (mut-ref-reborrow-then-set-new) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [j2 (in-arena (& o) (box (cast 39 : i64)))]
+    [h (in-arena (& o) (box (lib.M (&mut (deref j)) (lib.S (box 7)))))]
+    [z (& (deref (deref h).r))]
+    (set! (deref h) (lib.M (&mut (deref j2)) (lib.S (box 8))))
+    (+ (deref z) (deref (deref h).r))))
+
+;; Disjoint sibling field of a struct holding an arena box: 35 + 7 = 42.
+(define (disjoint-struct-holding-box) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [w
+      (lib.BoxWrap
+        (in-arena
+          (& o)
+          (box (lib.R (& (deref j)) (lib.V.A (lib.S (box 7))))))
+        1)]
+    [z (& (deref w.b).v)]
+    (set! w.other 35)
+    (+
+      w.other
+      (match z
+        [(A s) (deref s.n)]
+        [_ 0]))))
+
+;; Shaped real borrow view `(in y S)` inside an arena box: read directly and via borrow.
+(define (shaped-view-in-box-read
+  [_o : (& (arena.Arena o))]
+  [_y : (& y lib.S)]
+  [h : (in o (Box (in y lib.S)))]) : i64
+  (let
+    [z (& (deref h).n)]
+    (+ (deref (deref h).n) (deref (deref z)))))
+
+;; Unshaped real borrow view `(in y (M p))` under an arena tag: read through view.
+(define (unshaped-view-read
+  [_y : (& y (lib.M p))]
+  [_o : (& (arena.Arena o))]
+  [v : (in o (in y (lib.M p)))]) : i64
+  (deref v.r))
+
+(define (main) : i64
+  (cond
+    [(!= (disjoint-fields) 42) 1]
+    [(!= (after-borrow-ends) 42) 2]
+    [(!= (mut-borrow-contents) 42) 3]
+    [(!= (shared-ref-reborrow-then-move) 42) 4]
+    [(!= (mut-ref-reborrow-then-set-new) 42) 5]
+    [(!= (disjoint-struct-holding-box) 42) 6]
+    [else 42]))
+end-file
+cwd {{dir}}
+step source-reject-check
+run check reject.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --max-errors 100
+exit nonzero
+stderr contains error[E0207]
+stderr contains cannot assign to borrowed place `h1`
+stderr contains cannot move borrowed place `h2`
+stderr contains cannot move borrowed place `h3`
+stderr contains cannot assign to borrowed place `h4`
+stderr contains cannot move borrowed place `h5`
+stderr contains cannot move borrowed place `h6`
+stderr contains cannot move borrowed place `h7`
+stderr contains cannot assign to borrowed place `h8`
+stderr contains cannot move borrowed place `h9`
+stderr contains cannot move borrowed place `h10`
+stderr contains cannot assign to borrowed place `h11.b`
+stderr contains cannot move borrowed place `h12`
+stderr contains cannot assign to borrowed place `h13`
+stderr contains cannot move borrowed place `h14`
+stderr contains cannot assign to borrowed place `h15`
+stderr contains cannot assign to borrowed place `h16`
+stderr contains cannot assign to borrowed place `h17.b`
+stderr contains cannot move borrowed place `h18`
+stderr contains cannot assign to borrowed place `h19.0`
+stderr contains cannot move borrowed place `h20`
+stderr contains cannot mutably borrow `h21.n` behind a shared reference
+stderr contains cannot move a `(Box i64)` out of a shared reference
+stderr contains mutable borrow through a shared reference
+stderr contains error[E0211]
+step source-reject-build-O0
+run build reject.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 0 -o "{{dir}}/reject-source0{{exe}}"
+exit nonzero
+stderr contains error[E0207]
+stderr contains cannot assign to borrowed place `h1`
+step source-reject-build-O2
+run build reject.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 2 -o "{{dir}}/reject-source2{{exe}}"
+exit nonzero
+stderr contains error[E0207]
+stderr contains cannot assign to borrowed place `h1`
+step source-repro2-build-O0
+run build repro2.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 0 -o "{{dir}}/repro2-source0{{exe}}"
+exit nonzero
+stderr contains error[E0207]
+stderr contains cannot move borrowed place `h2`
+step source-repro2-build-O2
+run build repro2.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 2 -o "{{dir}}/repro2-source2{{exe}}"
+exit nonzero
+stderr contains error[E0207]
+stderr contains cannot move borrowed place `h2`
+step source-verify-O0
+run compile ok.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 0 --verify-ir -o "{{dir}}/ok-source0.s"
+exit 0
+step source-build-O0
+run build ok.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 0 -o "{{dir}}/ok-source0{{exe}}"
+exit 0
+step source-run-O0
+exec "{{dir}}/ok-source0{{exe}}"
+exit 42
+step source-verify-O2
+run compile ok.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 2 --verify-ir -o "{{dir}}/ok-source2.s"
+exit 0
+step source-build-O2
+run build ok.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 2 -o "{{dir}}/ok-source2{{exe}}"
+exit 0
+step source-run-O2
+exec "{{dir}}/ok-source2{{exe}}"
+exit 42
+step prebuilt-reject-check
+run check reject.tl --target {{host-target}} --max-errors 100
+exit nonzero
+stderr contains error[E0207]
+stderr contains cannot assign to borrowed place `h1`
+stderr contains cannot move borrowed place `h2`
+stderr contains cannot move borrowed place `h3`
+stderr contains cannot assign to borrowed place `h4`
+stderr contains cannot move borrowed place `h5`
+stderr contains cannot move borrowed place `h6`
+stderr contains cannot move borrowed place `h7`
+stderr contains cannot assign to borrowed place `h8`
+stderr contains cannot move borrowed place `h9`
+stderr contains cannot move borrowed place `h10`
+stderr contains cannot assign to borrowed place `h11.b`
+stderr contains cannot move borrowed place `h12`
+stderr contains cannot assign to borrowed place `h13`
+stderr contains cannot move borrowed place `h14`
+stderr contains cannot assign to borrowed place `h15`
+stderr contains cannot assign to borrowed place `h16`
+stderr contains cannot assign to borrowed place `h17.b`
+stderr contains cannot move borrowed place `h18`
+stderr contains cannot assign to borrowed place `h19.0`
+stderr contains cannot move borrowed place `h20`
+stderr contains cannot mutably borrow `h21.n` behind a shared reference
+stderr contains cannot move a `(Box i64)` out of a shared reference
+stderr contains mutable borrow through a shared reference
+stderr contains error[E0211]
+step prebuilt-reject-build-O0
+run build reject.tl --target {{host-target}} --opt-level 0 -o "{{dir}}/reject-prebuilt0{{exe}}"
+exit nonzero
+stderr contains error[E0207]
+stderr contains cannot assign to borrowed place `h1`
+step prebuilt-reject-build-O2
+run build reject.tl --target {{host-target}} --opt-level 2 -o "{{dir}}/reject-prebuilt2{{exe}}"
+exit nonzero
+stderr contains error[E0207]
+stderr contains cannot assign to borrowed place `h1`
+step prebuilt-repro2-build-O0
+run build repro2.tl --target {{host-target}} --opt-level 0 -o "{{dir}}/repro2-prebuilt0{{exe}}"
+exit nonzero
+stderr contains error[E0207]
+stderr contains cannot move borrowed place `h2`
+step prebuilt-repro2-build-O2
+run build repro2.tl --target {{host-target}} --opt-level 2 -o "{{dir}}/repro2-prebuilt2{{exe}}"
+exit nonzero
+stderr contains error[E0207]
+stderr contains cannot move borrowed place `h2`
+step prebuilt-verify-O0
+run compile ok.tl --target {{host-target}} --opt-level 0 --verify-ir -o "{{dir}}/ok-prebuilt0.s"
+exit 0
+step prebuilt-build-O0
+run build ok.tl --target {{host-target}} --opt-level 0 -o "{{dir}}/ok-prebuilt0{{exe}}"
+exit 0
+step prebuilt-run-O0
+exec "{{dir}}/ok-prebuilt0{{exe}}"
+exit 42
+step prebuilt-verify-O2
+run compile ok.tl --target {{host-target}} --opt-level 2 --verify-ir -o "{{dir}}/ok-prebuilt2.s"
+exit 0
+step prebuilt-build-O2
+run build ok.tl --target {{host-target}} --opt-level 2 -o "{{dir}}/ok-prebuilt2{{exe}}"
+exit 0
+step prebuilt-run-O2
+exec "{{dir}}/ok-prebuilt2{{exe}}"
+exit 42

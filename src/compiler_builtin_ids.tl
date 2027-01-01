@@ -580,16 +580,10 @@
             compiler-builtin-id-tc-atomic-arena-owner
             238
             "\n__typelisp_atomic_arena_owner")
-          (id compiler-builtin-id-tc-return-type 239 "\n__typelisp_return_type")
-          (id compiler-builtin-id-tc-loop-target 240 "\n__typelisp_loop_target")
           (id
             compiler-builtin-id-tc-hygiene-global-boundary
             241
             "\n__typelisp_hygiene_global_boundary")
-          (id
-            compiler-builtin-id-tc-unsafe-context
-            242
-            "\n__typelisp_unsafe_context")
           (id compiler-builtin-id-fix-body 243 "body")
           (id compiler-builtin-id-comptime-expr-begin-variant 244 "Begin")
           (id compiler-builtin-id-comptime-expr-bool-variant 245 "Bool")

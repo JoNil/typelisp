@@ -1685,7 +1685,9 @@
                       [(CallIndirectC payload)
                         (compiler-backend-abi-memory-size-ref
                           type-segment-bases
-                          (& payload.ty))]
+                          (&
+                            (compiler_ir_types.compiler-ir-c-call-result
+                              payload)))]
                       [_ 0])]
                   (when (> mem-size max-size) (set! max-size mem-size)))))])))
     max-size))

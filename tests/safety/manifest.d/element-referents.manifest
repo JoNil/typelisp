@@ -1,0 +1,28 @@
+# An unnamed array element may be any element: what a `&mut` or arena box in `v[i]` refers to overlaps named elements of the same array (#13323).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+element_referents_issue_repro_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:66:24|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_referents_dynamic_then_literal_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:74:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_referents_two_dynamic_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:81:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_referents_nested_crossed_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:88:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_referents_arr_behind_rev_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:95:18|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_referents_behind_two_references_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:105:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_referents_skip_store_only_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:114:24|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_referents_move_element_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:122:8|error[E0207]: typecheck: cannot move borrowed place `v`
+element_referents_element_held_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:130:18|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_referents_element_part_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:137:18|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_referents_element_stored_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:144:18|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_referents_element_borrowed_by_loop_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:155:20|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_referents_arena_box_literal_then_dynamic_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:168:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_referents_arena_box_mut_write_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:184:24|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_referents_arena_box_held_write_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:202:24|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_referents_arena_box_held_mut_read_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:217:12|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_referents_pin_ji_dyn_then_named_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:238:18|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_referents_pin_ji_named_then_dyn_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:247:18|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_referents_pin_ji_same_index_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:253:18|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_referents_pin_jsis_dyn_then_named_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:262:5|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_referents_pin_jsis_named_then_dyn_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:271:5|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_referents_pin_jsis_same_index_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:277:5|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_referents_pin_ja_dyn_then_named_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:286:22|error[E0207]: typecheck: cannot mutably borrow borrowed place `w`
+element_referents_pin_ja_named_then_dyn_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:295:22|error[E0207]: typecheck: cannot mutably borrow borrowed place `w`
+element_referents_pin_ja_same_index_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:301:22|error[E0207]: typecheck: cannot assign to borrowed place `w[0]`
