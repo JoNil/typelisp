@@ -14442,7 +14442,7 @@
   (let
     [markers : svec.Vec (compiler-typecheck-hidden-marker-names)]
     [names : svec.Vec (svec.new)]
-    [former : (Array String 10)
+    [former : (Array String 13)
       (array
         "__tl_default_boundary"
         "__tl_active_region"
@@ -14453,8 +14453,11 @@
         "__tl_cleanup_owner"
         "__tl_ordinary_arena_owner"
         "__tl_atomic_arena_owner"
+        "__typelisp_return_type"
+        "__typelisp_loop_target"
+        "__typelisp_unsafe_context"
         "<temporary>")]
-    [ok? : bool (= (svec.len (& markers)) 17)]
+    [ok? : bool (= (svec.len (& markers)) 14)]
     (for [index (iterator.range 0 (array-length former))]
       (svec.push-ref! (&mut names) (string.copy (& (array-ref former index)))))
     (for [index (iterator.range 0 (svec.len (& markers)))]

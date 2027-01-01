@@ -249,6 +249,7 @@
     source
     decls
     paths
+    (& (cli_svec.new))
     (& (tltest.tltest-invocation)))
     [(Harness program harness-paths count _)
       (match program
@@ -1226,6 +1227,7 @@
               (& source)
               (& decls)
               (& paths)
+              (& roots)
               (& (tltest.tltest-invocation)))
               [(Collect runtime-decls runtime-paths tests)
                 (and
@@ -1935,6 +1937,7 @@
       (& display)
       (& decls)
       (& paths)
+      (& (cli_svec.new))
       (& (tltest.tltest-invocation)))
       [(Collect runtime-decls runtime-paths tests)
         (and

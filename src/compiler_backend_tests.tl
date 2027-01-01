@@ -9609,12 +9609,12 @@ entry:
       "i64"
       "    vmovdqu64 "
       "    vpaddq "
-      "    pmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
+      "    vpmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "i32"
       "    vmovups "
       "    vpaddd "
-      "    pmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
+      "    vpmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "i16"
       "    vmovdqu16 "
@@ -9629,12 +9629,12 @@ entry:
       "f64"
       "    vmovdqu64 "
       "    vaddpd "
-      "    pmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
+      "    vpmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "f32"
       "    vmovups "
       "    vaddps "
-      "    pmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
+      "    vpmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "i8"
       "    vmovdqu8 "
@@ -9954,35 +9954,35 @@ entry:
       "    vpaddd "
       "    vextracti128 $1, "
       "    vpsrldq $8, "
-      "    movd %xmm0, %")
+      "    vmovd %xmm0, %")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpminsd "
       "    vextracti128 $1, "
       "    vpsrldq $8, "
-      "    movd %xmm0, %")
+      "    vmovd %xmm0, %")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce max ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpmaxsd "
       "    vextracti128 $1, "
       "    vpsrldq $8, "
-      "    movd %xmm0, %")
+      "    vmovd %xmm0, %")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array f64)] [n : i64]) : f64 (spmd-reduce sum ([i : i64 0 n]) 0.0 (array-ref xs i)))"
       "    vaddpd "
       "    vextracti128 $1, "
       "    vpsrldq $8, "
-      "    addsd %xmm3, %xmm2\n")
+      "    vaddsd %xmm3, %xmm2, %xmm2\n")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array f32)] [n : i64]) : f32 (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs i)))"
       "    vaddps "
       "    vextracti128 $1, "
       "    vpsrldq $4, "
-      "    addss %xmm3, %xmm2\n")
+      "    vaddss %xmm3, %xmm2, %xmm2\n")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i64)] [n : i64] [seed : i64]) : i64 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
@@ -10082,35 +10082,35 @@ entry:
       "    vpaddd "
       "    vextracti64x4 $1, "
       "    vpsrldq $8, "
-      "    movd %xmm1, %")
+      "    vmovd %xmm1, %")
     (compiler-backend-avx512-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpminsd "
       "    vextracti64x4 $1, "
       "    vpsrldq $8, "
-      "    movd %xmm1, %")
+      "    vmovd %xmm1, %")
     (compiler-backend-avx512-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce max ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpmaxsd "
       "    vextracti64x4 $1, "
       "    vpsrldq $8, "
-      "    movd %xmm1, %")
+      "    vmovd %xmm1, %")
     (compiler-backend-avx512-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array f64)] [n : i64]) : f64 (spmd-reduce sum ([i : i64 0 n]) 0.0 (array-ref xs i)))"
       "    vaddpd "
       "    vextracti64x4 $1, "
       "    vpsrldq $8, "
-      "    addsd %xmm3, %xmm2\n")
+      "    vaddsd %xmm3, %xmm2, %xmm2\n")
     (compiler-backend-avx512-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array f32)] [n : i64]) : f32 (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs i)))"
       "    vaddps "
       "    vextracti64x4 $1, "
       "    vpsrldq $4, "
-      "    addss %xmm3, %xmm2\n")
+      "    vaddss %xmm3, %xmm2, %xmm2\n")
     (compiler-backend-avx512-vector-reduce-i64-minmax-ok?)))
 
 (define (compiler-backend-avx512-bool-vector-reduce-ok?) : bool
@@ -19567,7 +19567,7 @@ entry:
          }"
         "function @conv_cfp(fp=%0:i64, x=%1:i64) -> i64 vars 3 {
          entry:
-           %2 = call_c* %0(%1, 11, 12, 13, 14, 15) : i64
+           %2 = call_c* %0(%1, 11, 12, 13, 14, 15) : (-> i64 i64 i64 i64 i64 i64 i64)
            return %2
          }"
         "function @conv_va(x=%0:i64) -> i64 vars 2 {
@@ -21971,7 +21971,7 @@ entry:
         "entry:
            switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0 : i64
          c0:
-           %1 = call_c* %0(%0, 16384, unit) : i64
+           %1 = call_c* %0(%0, 16384, unit) : (-> __tl_internal_abi_mem_s16384__Wide i64)
            return %1
          c1:
            return 1

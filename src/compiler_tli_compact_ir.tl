@@ -777,7 +777,10 @@
         payload.dst
         (tli-ir-enc-value! tables interns st whole-externs (& payload.callee))
         (tli-ir-enc-call-args! tables interns st whole-externs (& payload.args))
-        (tli-compact-type-from-ast pools interns (& payload.ty)))]
+        (tli-compact-type-from-ast
+          pools
+          interns
+          (& (ir.ir-type-unpack (deref (& payload.signature))))))]
     [(ir.CompilerIrInstr.TailCall callee args ty)
       (set! st.has-call? true)
       (tli.TliCompactInstr.TailCall
@@ -2131,7 +2134,7 @@
         d
         (tli-compact-dec-value c)
         (tli-compact-dec-call-args a)
-        (tli-compact-type-to-ast pools t))]
+        (ir.ir-type-pack (tli-compact-type-to-ast pools t)))]
     [(tli.TliCompactInstr.TailCall s a t)
       (ir.CompilerIrInstr.TailCall
         (tli-compact-dec-symbol s)

@@ -16474,18 +16474,18 @@ entry:
 }
 function @call_c_bool(f=%0:(Ptr u8), a=%1:i64, b=%2:i64, c=%3:i64, d=%4:i64, e=%5:i64) -> bool vars 8 {
 entry:
-  %6 = call_c* %0(%1, %2, %3, %4, %5) : bool
+  %6 = call_c* %0(%1, %2, %3, %4, %5) : (-> i64 i64 i64 i64 i64 bool)
   return %6
 }
 function @call_c_store(f=%0:(Ptr u8), dst=%1:(MutPtr i64), a=%2:i64, b=%3:i64) -> i64 vars 8 {
 entry:
-  call_c_store* %0(%2, %3) -> %1 [i64 @ 0, i64 @ 8]
+  call_c_store* %0(%2, %3) -> %1 [i64 @ 0, i64 @ 8] abi (-> i64 i64 unit)
   %4 = load %1 : i64
   return %4
 }
 function @call_c_float(f=%0:(Ptr u8), dst=%1:(MutPtr i64), a=%2:i64) -> i64 vars 6 {
 entry:
-  call_c_store* %0(%2) -> %1 [f64 @ 0]
+  call_c_store* %0(%2) -> %1 [f64 @ 0] abi (-> i64 unit)
   %3 = load %1 : i64
   return %3
 }"]
@@ -23275,7 +23275,7 @@ c392_exit:
 ")
 
 ;; Whether every non-abort `call` in function `name` of `printed` directly
-;; follows a `vzeroupper` and every `ret` follows one with no YMM register
+;; follows a `vzeroupper` and every `ret` follows one with no YMM or ZMM register
 ;; named since, with at least one of each.
 (define (vzeroupper-duty-ok? [printed : (& str)] [name : (& str)]) : bool
   (let
@@ -23308,7 +23308,11 @@ c392_exit:
             (set! prev-vz true)
             (set! clean true)]
           [else
-            (when (string.contains (& line) "%ymm") (set! clean false))
+            (when
+              (or
+                (string.contains (& line) "%ymm")
+                (string.contains (& line) "%zmm"))
+              (set! clean false))
             (when
               (and
                 (string.contains (& line) "    call ")
@@ -23383,10 +23387,10 @@ c392_exit:
         (when
           (be_state.compiler-backend-target-coff? target)
           (test.assert-true
-            (string.contains (& printed) "movups %xmm6, ")
+            (string.contains (& printed) "vmovups %xmm6, ")
             "Win64 AVX2 kernel saves XMM6")
           (test.assert-true
-            (string.contains (& printed) "vzeroupper\n    movups ")
+            (string.contains (& printed) "vzeroupper\n    vmovups ")
             "Win64 AVX2 kernel restores XMM6+ after vzeroupper"))
         (match (mir_print.mir-object-unit-verify-print-parity
           (& u)
@@ -23404,7 +23408,7 @@ c392_exit:
 ;; EVEX ops, `vpmullq`, reduce-sum, the opmask tail mask with masked moves, a
 ;; lane prefix scan with its carry) and of the masked kernels (`vpcmpq` into
 ;; an opmask, `kandq`, opmask-merged selects) lower through typed MIR on Linux
-;; and Win64 with zero fallbacks, no new MIR opcode and no `vzeroupper`; Win64
+;; and Win64 with zero fallbacks and no new MIR opcode; Win64
 ;; saves the low halves of the XMM6+ homes. A Linux host with AVX-512 (F, BW,
 ;; DQ, OS zmm state) runs them against their scalar loops; the lowering, shape
 ;; and print-parity checks run on every host.
@@ -23445,7 +23449,7 @@ c392_exit:
               "vpcmpq $0, %zmm"
               "kandq %k"
               "{%k1}{z}"
-              "pmovmskb %xmm0"
+              "vpmovmskb %xmm0"
               "kmovw %"
               "vpandq"
               "vmovdqu64 %zmm"
@@ -23470,13 +23474,15 @@ c392_exit:
           (test.assert-true
             (string.contains (& printed) m)
             (str_cat.str-cat "AVX-512 vector MIR prints " m)))
-        (test.assert-false
-          (string.contains (& printed) "vzeroupper")
-          "AVX-512 MIR clears no upper state")
+        (when
+          (not masked?)
+          (test.assert-true
+            (vzeroupper-duty-ok? (& printed) "vk_call")
+            "vk_call clears the ZMM upper halves before its call and its ret"))
         (when
           (and (be_state.compiler-backend-target-coff? target) (not masked?))
           (test.assert-true
-            (string.contains (& printed) "movups %xmm6, ")
+            (string.contains (& printed) "vmovups %xmm6, ")
             "Win64 AVX-512 kernel saves the low half of XMM6"))
         (match (mir_print.mir-object-unit-verify-print-parity
           (& u)

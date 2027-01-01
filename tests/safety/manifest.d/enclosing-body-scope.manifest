@@ -1,0 +1,19 @@
+# Safety corpus cases: what `unsafe`, `return`, `break` and `continue` refer to in nested bodies.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+unsafe_block_lambda_inherits_reject|check-fail|tests/safety/unsafe_block_lambda_inherits_reject.tl|-|ptr-read requires unsafe context
+unsafe_block_lambda_own_block_ok|run-exit|tests/safety/unsafe_block_lambda_own_block_ok.tl|42|-
+unsafe_block_ends_reject|check-fail|tests/safety/unsafe_block_ends_reject.tl|-|ptr-read requires unsafe context
+unsafe_block_nested_ends_ok|run-exit|tests/safety/unsafe_block_nested_ends_ok.tl|42|-
+loop_target_in_lambda_ok|run-exit|tests/safety/loop_target_in_lambda_ok.tl|42|-
+loop_target_after_loop_reject|check-fail|tests/safety/loop_target_after_loop_reject.tl|-|break requires enclosing scalar while
+loop_target_module_scope_reject|check-fail|tests/safety/loop_target_module_scope_reject.tl|-|break requires enclosing scalar while
+arena_end_with_break_in_unsafe_reject|check-fail|tests/safety/arena_end_with_break_in_unsafe_reject.tl|-|use of moved value `text`
+arena_end_with_break_in_unsafe_ok|run-exit|tests/safety/arena_end_with_break_in_unsafe_ok.tl|42|-
+return_with_arena_value_reject|check-fail|tests/safety/return_with_arena_value_reject.tl|-|region-tagged value cannot escape with-arena
+return_with_arena_param_value_reject|check-fail|tests/safety/return_with_arena_param_value_reject.tl|-|region-tagged value cannot escape with-arena
+return_caller_region_value_ok|run-exit|tests/safety/return_caller_region_value_ok.tl|42|-
+return_lambda_type_reject|check-fail|tests/safety/return_lambda_type_reject.tl|-|return type mismatch: expected bool, found i32
+return_after_lambda_type_ok|run-exit|tests/safety/return_after_lambda_type_ok.tl|42|-
+return_lambda_arena_value_reject|check-fail|tests/safety/return_lambda_arena_value_reject.tl|-|region-tagged value cannot escape with-arena
+return_lambda_in_arena_ok|run-exit|tests/safety/return_lambda_in_arena_ok.tl|42|-

@@ -10964,7 +10964,7 @@
     [_ false]))
 
 ;; A resuming-form call that never returns: a direct call to a runtime abort,
-;; the IR effect model's ControlFlow builtins (tl_oob_abort, tl_div_abort,
+;; the runtime's control-flow helpers (tl_oob_abort, tl_div_abort,
 ;; tl_shift_abort, the abort label; compiler-ir-runtime-control-flow-id?). Nothing
 ;; after the call is reachable: the call's clobbers can never be
 ;; observed. Its arguments are read by the
@@ -13032,15 +13032,11 @@
 (define (compiler-reg-cell-read-passes?
   [instr : (& ir.CompilerIrInstr)]
   [frozen? : bool]) : bool
-  (match instr
-    [(Call _ _ _ _) false]
-    [(BoundsCheck _ _ _) true]
-    [_
-      (match (ir.compiler-ir-instr-effect instr)
-        [(or (Pure) (MemoryRead)) true]
-        ;; No store of the program reaches a cell that nothing writes.
-        [(MemoryWrite) frozen?]
-        [(or (ControlFlow) (CpuProbe) (Unknown)) false])]))
+  (match (ir.compiler-ir-instr-mem-access instr)
+    [(or (None) (Read) (Exit)) true]
+    ;; No store of the program reaches a cell that nothing writes.
+    [(Write _) frozen?]
+    [(or (Call) (Barrier)) false]))
 
 ;; Whether a value of type `to` is read from a cell of type `ty` as the load reads it.
 (define (compiler-reg-cell-read-same-width?
@@ -13427,10 +13423,7 @@
   [instr : (& ir.CompilerIrInstr)]) : bool
   (and
     (not (compiler-reg-tail-call-instr? instr))
-    (not (ir.compiler-ir-instr-never-returns? instr))
-    (match (ir.compiler-ir-instr-effect instr)
-      [(or (MemoryWrite) (Unknown)) true]
-      [_ false])))
+    (ir.compiler-ir-instr-may-write? instr)))
 
 (define (compiler-reg-remat-instrs-mutates-memory?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
@@ -28293,7 +28286,7 @@
           record?
           log))]
     [(CallIndirectC payload)
-      (if (compiler-reg-float-type? (& payload.ty))
+      (if (compiler-reg-float-type? (& (ir.compiler-ir-c-call-result payload)))
         unit
         (compiler-reg-result-pref-var!
           payload.dst

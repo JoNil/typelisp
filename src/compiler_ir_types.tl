@@ -1264,7 +1264,9 @@
   (dst i64)
   (callee CompilerIrValue)
   (args CompilerIrCallArgs)
-  (ty ast.AstType))
+  ;; The physical C signature: its parameters place the arguments, and its result
+  ;; is what the call defines.
+  (signature CompilerIrType))
 
 (defstruct CompilerIrInstrCallCAbiStoreResultPayload
   (base CompilerIrValue)
@@ -1276,7 +1278,8 @@
   (base CompilerIrValue)
   (callee CompilerIrValue)
   (args CompilerIrCallArgs)
-  (slots CompilerIrCAbiReturnSlotSeq))
+  (slots CompilerIrCAbiReturnSlotSeq)
+  (signature CompilerIrType))
 
 ;; The imported descriptor owns a snapshot of the selected, checked TLCI row;
 ;; none of its fields is a mapped-image address or loader registry handle.
@@ -1797,8 +1800,13 @@
   [dst : i64]
   [callee : CompilerIrValue]
   [args : CompilerIrCallArgs]
-  [ty : ast.AstType]) : CompilerIrInstr
-  (CallIndirectC (box (CompilerIrInstrCallIndirectCPayload dst callee args ty))))
+  [signature : CompilerIrType]) : CompilerIrInstr
+  (CallIndirectC
+    (box (CompilerIrInstrCallIndirectCPayload dst callee args signature))))
+
+(define (compiler-ir-c-call-result
+  [payload : (& CompilerIrInstrCallIndirectCPayload)]) : ast.AstType
+  (compiler-ir-signature-result (ir-type-unpack (deref (& payload.signature)))))
 
 (define (compiler-ir-descriptor-pair-handle-type
   [kind : CompilerIrDescriptorPairKind]) : ast.AstType
@@ -1968,10 +1976,16 @@
   [base : CompilerIrValue]
   [callee : CompilerIrValue]
   [args : CompilerIrCallArgs]
-  [slots : CompilerIrCAbiReturnSlotSeq]) : CompilerIrInstr
+  [slots : CompilerIrCAbiReturnSlotSeq]
+  [signature : CompilerIrType]) : CompilerIrInstr
   (CallIndirectCAbiStoreResult
     (box
-      (CompilerIrInstrCallIndirectCAbiStoreResultPayload base callee args slots))))
+      (CompilerIrInstrCallIndirectCAbiStoreResultPayload
+        base
+        callee
+        args
+        slots
+        signature))))
 
 (define (compiler-ir-spmd-call-arg-seq-empty) : CompilerIrSpmdCallArgSeq
   (CompilerIrSpmdCallArgSeq (__tl_make-array CompilerIrSpmdCallArg 0) 0))
@@ -2352,7 +2366,7 @@
          (Call _ _ _ ty))
       (Some (ir-type-unpack ty))]
     [(CallIndirect payload) (Some (deref (& payload.ty)))]
-    [(CallIndirectC payload) (Some (deref (& payload.ty)))]
+    [(CallIndirectC payload) (Some (compiler-ir-c-call-result payload))]
     [(BinOp _ op _ _ ty)
       (Some (compiler-ir-binop-result-type (& op) (ir-type-unpack ty)))]
     [(MaskReduce _ _ _ _) (Some (Bool))]
@@ -3000,12 +3014,12 @@
           (compiler-ir-map-field ty ,@type-tail)
           (compiler-ir-map-field signature ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.CallIndirectC
-          (box (fields dst callee args ty)))
+          (box (fields dst callee args signature)))
         (ir-instr-call-indirect-c
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,address callee ,@use-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
-          (compiler-ir-map-field ty ,@type-tail))]
+          (compiler-ir-map-ir-type signature ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult
           (box (fields base name args slots)))
         (ir-instr-call-cabi-store-result
@@ -3014,12 +3028,13 @@
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-c-abi-slots slots ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.CallIndirectCAbiStoreResult
-          (box (fields base callee args slots)))
+          (box (fields base callee args slots signature)))
         (ir-instr-call-indirect-cabi-store-result
           (compiler-ir-map-use value ,address base ,@use-tail)
           (compiler-ir-map-use value ,address callee ,@use-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
-          (compiler-ir-map-c-abi-slots slots ,@type-tail))]
+          (compiler-ir-map-c-abi-slots slots ,@type-tail)
+          (compiler-ir-map-ir-type signature ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.SpmdCall
           (box (fields callee backend lanes active-mask args result origin)))
         (ir-instr-spmd-call-with-origin
@@ -8279,7 +8294,7 @@
         payload.dst
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+        (compiler-ir-clone-packed-type pools (deref (& payload.signature))))]
     [(CallCAbiStoreResult payload)
       (ir-instr-call-cabi-store-result
         (deref (& payload.base))
@@ -8291,7 +8306,8 @@
         (deref (& payload.base))
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (compiler-ir-clone-c-abi-slot-seq pools (& payload.slots)))]
+        (compiler-ir-clone-c-abi-slot-seq pools (& payload.slots))
+        (compiler-ir-clone-packed-type pools (deref (& payload.signature))))]
     [(SpmdCall payload)
       (match payload
         [(fields callee backend lanes active-mask args result origin)
@@ -8889,7 +8905,7 @@
         payload.dst
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (deref (& payload.ty)))]
+        (clone-compiler-ir-type (deref (& payload.signature))))]
     [(CallCAbiStoreResult payload)
       (ir-instr-call-cabi-store-result
         (deref (& payload.base))
@@ -8901,7 +8917,8 @@
         (deref (& payload.base))
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (clone-compiler-ir-c-abi-return-slot-seq (& payload.slots)))]
+        (clone-compiler-ir-c-abi-return-slot-seq (& payload.slots))
+        (clone-compiler-ir-type (deref (& payload.signature))))]
     [(SpmdCall payload)
       (ir-instr-spmd-call-with-origin
         payload.callee
@@ -10297,7 +10314,10 @@
         "("
         (compiler-ir-call-args-render (& p.args))
         ") : "
-        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
+        (ir-type-render
+          structural-session
+          type-segment-bases
+          (deref (& p.signature))))]
     [(CallCAbiStoreResult p)
       (str_cat.str-cat
         "  call_c_store "
@@ -10325,7 +10345,11 @@
           structural-session
           type-segment-bases
           (& p.slots))
-        "]")]
+        "] abi "
+        (ir-type-render
+          structural-session
+          type-segment-bases
+          (deref (& p.signature))))]
     [(TailCall name args ty)
       (compiler-ir-tail-call-render
         structural-session
@@ -10814,45 +10838,33 @@
             externs-sep-buf
             functions)))]))
 
-(defenum CompilerIrEffect
-  (Pure)
-  (MemoryRead)
-  (CpuProbe)
-  (MemoryWrite)
-  (ControlFlow)
-  (Unknown))
+;; Where a write lands.
+(defenum CompilerIrMemLoc
+  ;; The cell of the named global, and nothing else.
+  (Cell i64)
+  ;; The storage a pointer names. A cell only if the program took its address.
+  (Pointer))
 
-(define (compiler-ir-effect-eq? [a : CompilerIrEffect] [b : CompilerIrEffect]) : bool
-  (match a
-    [(Pure)
-      (match b
-        [(Pure) true]
-        [_ false])]
-    [(MemoryRead)
-      (match b
-        [(MemoryRead) true]
-        [_ false])]
-    [(CpuProbe)
-      (match b
-        [(CpuProbe) true]
-        [_ false])]
-    [(MemoryWrite)
-      (match b
-        [(MemoryWrite) true]
-        [_ false])]
-    [(ControlFlow)
-      (match b
-        [(ControlFlow) true]
-        [_ false])]
-    [(Unknown)
-      (match b
-        [(Unknown) true]
-        [_ false])]))
-
-(define (compiler-ir-effect-has-side-effect? [effect : CompilerIrEffect]) : bool
-  (match effect
-    [(or (Pure) (MemoryRead)) false]
-    [(or (CpuProbe) (MemoryWrite) (ControlFlow) (Unknown)) true]))
+;; What one instruction, or one callee, does to memory. This is the only list of
+;; instructions that write: a pass that moves or keeps a read asks here, and adds
+;; only what it knows about the location or the callee.
+(defenum CompilerIrMemAccess
+  ;; Neither reads nor writes, and the next instruction runs. `AddrOf` is one: it
+  ;; writes nothing, but it ends what its object held, so a pass that moves a read
+  ;; of an object down has to stop at it.
+  (None)
+  (Read)
+  (Write CompilerIrMemLoc)
+  ;; Runs code that is not here, which may read and write anything. Who knows the
+  ;; callee can say more.
+  (Call)
+  ;; No access of this thread moves over it, as it may order what other threads see.
+  ;; `cpuid` serializes; a system call may also read and write.
+  (Barrier)
+  ;; Control may leave for good: a check, a jump, a return, a call that never comes
+  ;; back. No later instruction of this activation sees a write, but what runs
+  ;; instead may read all that was written before.
+  (Exit))
 
 ;; Runtime call semantics are keyed by the source-symbol identities installed
 ;; alongside the active interner. Generated or hygienic symbols with identical
@@ -10890,17 +10902,18 @@
       (= name cbi.compiler-builtin-id-tl-div-abort)
       (= name cbi.compiler-builtin-id-tl-shift-abort))))
 
-(define (compiler-ir-direct-call-effect-id [name : i64]) : CompilerIrEffect
+;; What the runtime helper `name` does; `Call` for any other callee.
+(define (compiler-ir-runtime-mem-access [name : i64]) : CompilerIrMemAccess
   (cond
-    [(compiler-ir-runtime-memory-read-id? name) MemoryRead]
-    [(compiler-ir-runtime-memory-write-id? name) MemoryWrite]
-    [(compiler-ir-runtime-control-flow-id? name) ControlFlow]
-    [else Unknown]))
+    [(compiler-ir-runtime-memory-read-id? name) Read]
+    [(compiler-ir-runtime-memory-write-id? name) (Write (Pointer))]
+    [(compiler-ir-runtime-control-flow-id? name) Exit]
+    [else Call]))
 
-;; What an instruction does to memory. A tail call has the effect of its call: the
-;; callee's writes are this function's to its callers. A question about the rest of
-;; this activation has to leave it out itself, because nothing follows it here.
-(define (compiler-ir-instr-effect [instr : (& CompilerIrInstr)]) : CompilerIrEffect
+;; A tail call is a call: the callee's writes are this function's to its callers. A
+;; question about the rest of this activation has to leave it out itself, because
+;; nothing follows it here.
+(define (compiler-ir-instr-mem-access [instr : (& CompilerIrInstr)]) : CompilerIrMemAccess
   (match instr
     [(or (Mov _ _ _) (AddrOf _ _ _ _) (Lend _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _)
@@ -10909,30 +10922,44 @@
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _)
          (FloatMulAdd _) (TailMask _ _ _ _) (VectorConvert _) (Pack _ _ _)
          (Word _ _ _ _))
-      Pure]
+      None]
     [(or (Load _ _ _) (VectorLoad _ _ _ _ _) (PredicatedLoad _) (GatherLoad _)
          (EntryArgc _) (EntryArgv _) (EntryEnvp _))
-      MemoryRead]
-    [(or (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _) (Store _ _ _)
-         (VectorStore _) (PredicatedStore _))
-      MemoryWrite]
-    ;; Selector validation may call the standard nonreturning OOB abort path,
-    ;; but the valid path falls through like an ordinary instruction. Unknown
-    ;; keeps it effectful without classifying it as a CFG terminator.
-    [(or (VectorShuffle _) (Syscall _ _) (CallIndirect _) (CallIndirectC _)
-         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
-         (TailCallIndirect _ _ _))
-      Unknown]
-    [(or (CpuId _ _ _ _) (Xgetbv _ _)) CpuProbe]
+      Read]
+    [(Store name _ _) (Write (Cell name))]
+    [(or (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _) (VectorStore _)
+         (PredicatedStore _))
+      (Write (Pointer))]
     [(or (Call _ name _ _) (TailCall name _ _))
-      (compiler-ir-direct-call-effect-id name)]
-    [(or (BoundsCheck _ _ _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
-         (Return _) (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
-      ControlFlow]))
+      (if (or
+        (compiler-ir-runtime-control-flow-id? name)
+        (compiler-ir-instr-never-returns? instr))
+        Exit
+        Call)]
+    [(or (CallIndirect _) (CallIndirectC _))
+      (if (compiler-ir-instr-never-returns? instr)
+        Exit
+        Call)]
+    [(or (CpuId _ _ _ _) (Xgetbv _ _) (Syscall _ _)) Barrier]
+    [(or (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
+         (TailCallIndirect _ _ _))
+      Call]
+    ;; A shuffle by a selector checks it first.
+    [(or (VectorShuffle _) (BoundsCheck _ _ _) (Jump _) (Branch _ _ _)
+         (TotalEnumBranch _ _ _) (Return _) (Switch _ _ _ _ _)
+         (TotalEnumSwitch _ _ _ _ _))
+      Exit]))
+
+;; Whether memory may differ after `instr` for the rest of this activation, by its own
+;; write or by what it lets this thread see.
+(define (compiler-ir-instr-may-write? [instr : (& CompilerIrInstr)]) : bool
+  (match (compiler-ir-instr-mem-access instr)
+    [(or (Write _) (Call) (Barrier)) true]
+    [(or (None) (Read) (Exit)) false]))
 
 ;; Safe-language faults an instruction can raise. A pass that deletes, skips,
 ;; duplicates, reorders or runs an instruction once has to preserve them. This
-;; is orthogonal to `CompilerIrEffect`: a division is effect-free but can fault.
+;; is orthogonal to `CompilerIrMemAccess`: a division touches no memory but can fault.
 ;; Running out of stack is not a preserved fault, so `AddrOf` is `None` and an
 ;; unused object may be deleted. Both matches below are exhaustive on purpose: a
 ;; new instruction or operator does not compile until it has a fault row.
@@ -13397,7 +13424,7 @@
         type-segment-bases
         false
         index
-        (& payload.ty))]
+        (& (compiler-ir-c-call-result payload)))]
     [(FloatMulAdd payload)
       (compiler-ir-representation-collect-one-type!
         type-segment-bases
@@ -14197,7 +14224,7 @@
         [(ast.AstType.Never) true]
         [_ false])]
     [(CallIndirectC payload)
-      (match (& payload.ty)
+      (match (compiler-ir-c-call-result payload)
         [(ast.AstType.Never) true]
         [_ false])]
     [_ false]))

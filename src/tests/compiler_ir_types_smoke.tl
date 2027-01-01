@@ -30,66 +30,99 @@
 (define (compiler-ir-smoke-symbol-id [name : String]) : i64
   (ci.intern-generated-canonical-name name))
 
-(define (compiler-ir-smoke-call-effect-id-is?
+(define (compiler-ir-smoke-access-eq?
+  [a : compiler_ir_types.CompilerIrMemAccess]
+  [b : compiler_ir_types.CompilerIrMemAccess]) : bool
+  (match a
+    [(None)
+      (match b
+        [(None) true]
+        [_ false])]
+    [(Read)
+      (match b
+        [(Read) true]
+        [_ false])]
+    [(Write (Cell name))
+      (match b
+        [(Write (Cell other)) (= name other)]
+        [_ false])]
+    [(Write (Pointer))
+      (match b
+        [(Write (Pointer)) true]
+        [_ false])]
+    [(Call)
+      (match b
+        [(Call) true]
+        [_ false])]
+    [(Barrier)
+      (match b
+        [(Barrier) true]
+        [_ false])]
+    [(Exit)
+      (match b
+        [(Exit) true]
+        [_ false])]))
+
+(define (compiler-ir-smoke-runtime-access-is?
   [name : i64]
-  [effect : compiler_ir_types.CompilerIrEffect]) : bool
-  (compiler_ir_types.compiler-ir-effect-eq?
-    (compiler_ir_types.compiler-ir-direct-call-effect-id name)
+  [effect : compiler_ir_types.CompilerIrMemAccess]) : bool
+  (compiler-ir-smoke-access-eq?
+    (compiler_ir_types.compiler-ir-runtime-mem-access name)
     effect))
 
 (define (compiler-ir-smoke-runtime-effect-ids-ok?) : bool
   (and
-    (compiler-ir-smoke-call-effect-id-is?
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-region-mark
-      MemoryRead)
-    (compiler-ir-smoke-call-effect-id-is?
+      Read)
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-stdin-eof-label
-      MemoryRead)
-    (compiler-ir-smoke-call-effect-id-is?
+      Read)
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-alloc
-      MemoryWrite)
-    (compiler-ir-smoke-call-effect-id-is?
+      (Write (Pointer)))
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-int-to-string
-      MemoryWrite)
-    (compiler-ir-smoke-call-effect-id-is?
+      (Write (Pointer)))
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-substring
-      MemoryWrite)
-    (compiler-ir-smoke-call-effect-id-is?
+      (Write (Pointer)))
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-string-concat
-      MemoryWrite)
-    (compiler-ir-smoke-call-effect-id-is?
+      (Write (Pointer)))
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-string-concat3
-      MemoryWrite)
-    (compiler-ir-smoke-call-effect-id-is?
+      (Write (Pointer)))
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-string-concat4
-      MemoryWrite)
-    (compiler-ir-smoke-call-effect-id-is?
+      (Write (Pointer)))
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-string-concat5
-      MemoryWrite)
-    (compiler-ir-smoke-call-effect-id-is?
+      (Write (Pointer)))
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-region-reset
-      MemoryWrite)
-    (compiler-ir-smoke-call-effect-id-is?
+      (Write (Pointer)))
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-array-zero
-      MemoryWrite)
-    (compiler-ir-smoke-call-effect-id-is?
+      (Write (Pointer)))
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-mem-fill8
-      MemoryWrite)
-    (compiler-ir-smoke-call-effect-id-is?
+      (Write (Pointer)))
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-flush-stdout-label
-      MemoryWrite)
-    (compiler-ir-smoke-call-effect-id-is?
+      (Write (Pointer)))
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-abort-label
-      ControlFlow)
-    (compiler-ir-smoke-call-effect-id-is?
+      Exit)
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-oob-abort
-      ControlFlow)
-    (compiler-ir-smoke-call-effect-id-is?
+      Exit)
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-div-abort
-      ControlFlow)
-    (compiler-ir-smoke-call-effect-id-is?
+      Exit)
+    (compiler-ir-smoke-runtime-access-is?
       cbi.compiler-builtin-id-tl-shift-abort
-      ControlFlow)))
+      Exit)))
 
 (define (compiler-ir-smoke-runtime-effect-identity-ok?) : bool
   (let
@@ -109,9 +142,9 @@
         (compiler_ir_types.compiler-ir-symbol-eq?
           generated-alloc
           cbi.compiler-builtin-id-tl-alloc))
-      (compiler-ir-smoke-call-effect-id-is? generated-alloc Unknown)
-      (compiler-ir-smoke-call-effect-id-is? generated-abort Unknown)
-      (compiler-ir-smoke-call-effect-id-is? unknown-extern Unknown))))
+      (compiler-ir-smoke-runtime-access-is? generated-alloc Call)
+      (compiler-ir-smoke-runtime-access-is? generated-abort Call)
+      (compiler-ir-smoke-runtime-access-is? unknown-extern Call))))
 
 (define (compiler-ir-smoke-runtime-effect-reset-ok?) : bool
   (let
@@ -746,9 +779,9 @@
             [stored-args (& (deref payload-box).args)]
             (and (= stored-args.len 2) (= (array-length stored-args.slots) 2)))]
         [_ false])
-      (compiler-ir-effect-is?
+      (compiler-ir-access-is?
         (compiler_ir_types.clone-compiler-ir-instr (& instr))
-        Unknown)
+        Call)
       (= (compiler_ir_types.compiler-ir-instr-call-arg-count (& instr)) 2)
       (string.eq
         (compiler_ir_types.compiler-ir-instr-render
@@ -991,9 +1024,9 @@
       (string.eq
         (compiler_ir_types.compiler-ir-instr-render session bases (& store))
         "  store_owned %3 -> %4 : String")
-      (compiler-ir-effect-is?
+      (compiler-ir-access-is?
         (compiler_ir_types.clone-compiler-ir-instr (& store))
-        MemoryWrite)
+        (Write (Pointer)))
       (string.eq
         (compiler_ir_types.compiler-ir-instr-render
           session
@@ -3457,7 +3490,7 @@
         (compiler_ir_types.compiler-ir-call-args-two
           (operand-var 11)
           (operand-var 12))
-        (I64))]
+        (compiler_ir_types.ir-type-pack (I64)))]
     [(= index 40)
       (compiler_ir_types.ir-instr-call-cabi-store-result
         (operand-var 10)
@@ -3473,7 +3506,8 @@
         (compiler_ir_types.compiler-ir-call-args-two
           (operand-var 12)
           (operand-var 13))
-        (compiler-ir-smoke-operand-slots))]
+        (compiler-ir-smoke-operand-slots)
+        (compiler_ir_types.ir-type-pack (Unit)))]
     [(= index 42)
       (SpmdCall
         (box
@@ -4534,29 +4568,29 @@
     [(Var id) (= id want)]
     [_ false]))
 
-(define (compiler-ir-effect-is?
+(define (compiler-ir-access-is?
   [instr : compiler_ir_types.CompilerIrInstr]
-  [effect : compiler_ir_types.CompilerIrEffect]) : bool
-  (compiler_ir_types.compiler-ir-effect-eq?
-    (compiler_ir_types.compiler-ir-instr-effect (& instr))
+  [effect : compiler_ir_types.CompilerIrMemAccess]) : bool
+  (compiler-ir-smoke-access-eq?
+    (compiler_ir_types.compiler-ir-instr-mem-access (& instr))
     effect))
 
 (define (compiler-ir-instruction-effects-ok?) : bool
   (and
-    (compiler-ir-effect-is? (Mov 0 (I64 1) (I64)) Pure)
-    (compiler-ir-effect-is? (AddrOf 1 0 1 (I64)) Pure)
-    (compiler-ir-effect-is? (Lend 1 (Var 0) (I64)) Pure)
-    (compiler-ir-effect-is?
+    (compiler-ir-access-is? (Mov 0 (I64 1) (I64)) None)
+    (compiler-ir-access-is? (AddrOf 1 0 1 (I64)) None)
+    (compiler-ir-access-is? (Lend 1 (Var 0) (I64)) None)
+    (compiler-ir-access-is?
       (compiler_ir_types.ir-gep 2 (Var 1) (I64 0) (I64))
-      Pure)
-    (compiler-ir-effect-is?
+      None)
+    (compiler-ir-access-is?
       (compiler_ir_types.ir-cast 3 (Var 2) (I64) (I32))
-      Pure)
-    (compiler-ir-effect-is?
+      None)
+    (compiler-ir-access-is?
       (compiler_ir_types.ir-binop 4 (Add) (Var 2) (I64 1) (I64))
-      Pure)
-    (compiler-ir-effect-is? (UnOp 5 (Neg) (Var 4) (I64)) Pure)
-    (compiler-ir-effect-is?
+      None)
+    (compiler-ir-access-is? (UnOp 5 (Neg) (Var 4) (I64)) None)
+    (compiler-ir-access-is?
       (Phi
         6
         (compiler_ir_types.compiler-ir-phi-input-seq-prepend
@@ -4564,50 +4598,64 @@
           (compiler_ir_types.compiler-ir-label "entry")
           (& (compiler_ir_types.compiler-ir-phi-input-seq-empty)))
         (I64))
-      Pure)
-    (compiler-ir-effect-is? (Load 7 (Var 1) (I64)) MemoryRead)
-    (compiler-ir-effect-is? (StorePtr (Var 1) (I64 2) (I64)) MemoryWrite)
-    (compiler-ir-effect-is? (CopyBytes (Var 1) (Var 2) 16) MemoryWrite)
-    (compiler-ir-effect-is?
+      None)
+    (compiler-ir-access-is? (Load 7 (Var 1) (I64)) Read)
+    (compiler-ir-access-is? (StorePtr (Var 1) (I64 2) (I64)) (Write (Pointer)))
+    (compiler-ir-access-is? (CopyBytes (Var 1) (Var 2) 16) (Write (Pointer)))
+    (compiler-ir-access-is?
       (Store (compiler_ir_types.compiler-ir-test-symbol "global") (I64 3) (I64))
-      MemoryWrite)
-    (compiler-ir-effect-is?
+      (Write (Cell (compiler_ir_types.compiler-ir-test-symbol "global"))))
+    (compiler-ir-access-is?
       (compiler_ir_types.ir-call
         9
         cbi.compiler-builtin-id-tl-region-mark
         (Nil)
         (I64))
-      MemoryRead)
-    (compiler-ir-effect-is? (CpuId 10 (I64 1) (I64 0) 0) CpuProbe)
-    (compiler-ir-effect-is? (Xgetbv 11 (I64 0)) CpuProbe)
-    (compiler-ir-effect-is?
+      Call)
+    (compiler-ir-access-is?
+      (compiler_ir_types.ir-call
+        9
+        cbi.compiler-builtin-id-tl-oob-abort
+        (Nil)
+        (Unit))
+      Exit)
+    (compiler-ir-access-is?
+      (compiler_ir_types.ir-call
+        9
+        (compiler_ir_types.compiler-ir-test-symbol "die")
+        (Nil)
+        (Never))
+      Exit)
+    (compiler-ir-access-is? (CpuId 10 (I64 1) (I64 0) 0) Barrier)
+    (compiler-ir-access-is? (Xgetbv 11 (I64 0)) Barrier)
+    (compiler-ir-access-is?
       (BoundsCheck
         (Var 0)
         (Var 1)
         (compiler_ir_types.compiler-ir-label "bounds_ok"))
-      ControlFlow)
-    (compiler-ir-effect-is?
+      Exit)
+    (compiler-ir-access-is?
       (TailCall
         (compiler_ir_types.compiler-ir-test-symbol "fact_loop")
         (compiler_ir_types.compiler-ir-call-args-two (Var 3) (I64 1))
         (I64))
-      Unknown)
-    (compiler-ir-effect-is?
+      Call)
+    (compiler-ir-access-is?
       (TailCallIndirect
         (Var 2)
         (compiler_ir_types.compiler-ir-call-args-two (Var 3) (I64 1))
         (compiler_ir_types.ir-type-pack (ast.AstType.Func 11 22)))
-      Unknown)
-    (compiler-ir-effect-is?
+      Call)
+    (compiler-ir-access-is?
       (Jump (compiler_ir_types.compiler-ir-label "done"))
-      ControlFlow)
-    (compiler-ir-effect-is?
+      Exit)
+    (compiler-ir-access-is?
       (Branch
         (Bool true)
         (compiler_ir_types.compiler-ir-label "then")
         (compiler_ir_types.compiler-ir-label "else"))
-      ControlFlow)
-    (compiler-ir-effect-is?
+      Exit)
+    (compiler-ir-access-is?
       (Switch
         (Var 0)
         1
@@ -4616,14 +4664,14 @@
           (Case 2 (compiler_ir_types.compiler-ir-label "two")))
         (compiler_ir_types.compiler-ir-label "default")
         (compiler_ir_types.ir-type-pack (I64)))
-      ControlFlow)
-    (compiler-ir-effect-is? (Return (Some (I64 0))) ControlFlow)))
+      Exit)
+    (compiler-ir-access-is? (Return (Some (I64 0))) Exit)))
 
 (define (compiler-ir-vector-mask-effects-ok?) : bool
   (and
-    (compiler-ir-effect-is? (LaneId 20 4 (I64)) Pure)
-    (compiler-ir-effect-is? (Splat 21 (Var 0) 4 (I64)) Pure)
-    (compiler-ir-effect-is?
+    (compiler-ir-access-is? (LaneId 20 4 (I64)) None)
+    (compiler-ir-access-is? (Splat 21 (Var 0) 4 (I64)) None)
+    (compiler-ir-access-is?
       (compiler_ir_types.ir-instr-vector-bin-op
         22
         (Add)
@@ -4631,8 +4679,8 @@
         (Var 21)
         4
         (I64))
-      Pure)
-    (compiler-ir-effect-is?
+      None)
+    (compiler-ir-access-is?
       (compiler_ir_types.ir-instr-vector-prefix
         32
         (Sum)
@@ -4640,11 +4688,11 @@
         (I64 0)
         4
         (I64))
-      Pure)
-    (compiler-ir-effect-is?
+      None)
+    (compiler-ir-access-is?
       (compiler_ir_types.ir-vector-reduce 23 (Sum) (Var 22) 4 (I64))
-      Pure)
-    (compiler-ir-effect-is?
+      None)
+    (compiler-ir-access-is?
       (compiler_ir_types.ir-instr-vector-compare
         24
         (Lt)
@@ -4652,18 +4700,18 @@
         (Var 21)
         4
         (I64))
-      Pure)
-    (compiler-ir-effect-is? (MaskBinOp 25 (And) (Var 24) (Var 24) 4) Pure)
-    (compiler-ir-effect-is? (MaskNot 26 (Var 25) 4) Pure)
-    (compiler-ir-effect-is? (MaskReduce 27 (Any) (Var 26) 4) Pure)
-    (compiler-ir-effect-is?
+      None)
+    (compiler-ir-access-is? (MaskBinOp 25 (And) (Var 24) (Var 24) 4) None)
+    (compiler-ir-access-is? (MaskNot 26 (Var 25) 4) None)
+    (compiler-ir-access-is? (MaskReduce 27 (Any) (Var 26) 4) None)
+    (compiler-ir-access-is?
       (compiler_ir_types.ir-instr-select 28 (Var 24) (Var 20) (Var 21) 4 (I64))
-      Pure)
-    (compiler-ir-effect-is? (TailMask 29 (Var 0) (Var 1) 4) Pure)
-    (compiler-ir-effect-is?
+      None)
+    (compiler-ir-access-is? (TailMask 29 (Var 0) (Var 1) 4) None)
+    (compiler-ir-access-is?
       (compiler_ir_types.ir-vector-load 30 (Var 2) (Var 0) 4 (I64))
-      MemoryRead)
-    (compiler-ir-effect-is?
+      Read)
+    (compiler-ir-access-is?
       (compiler_ir_types.ir-instr-predicated-load
         31
         (Var 2)
@@ -4671,11 +4719,11 @@
         (Var 29)
         4
         (I64))
-      MemoryRead)
-    (compiler-ir-effect-is?
+      Read)
+    (compiler-ir-access-is?
       (compiler_ir_types.ir-instr-vector-store (Var 2) (Var 0) (Var 22) 4 (I64))
-      MemoryWrite)
-    (compiler-ir-effect-is?
+      (Write (Pointer)))
+    (compiler-ir-access-is?
       (compiler_ir_types.ir-instr-predicated-store
         (Var 2)
         (Var 0)
@@ -4683,7 +4731,7 @@
         (Var 29)
         4
         (I64))
-      MemoryWrite)))
+      (Write (Pointer)))))
 
 ;; Fault rows (#7274). The exhaustive matches already force a row for a new
 ;; instruction or operator; these tables pin what each row says, one letter per
@@ -4774,12 +4822,22 @@
 
 (define (compiler-ir-effect-predicates-ok?) : bool
   (and
-    (not (compiler_ir_types.compiler-ir-effect-has-side-effect? Pure))
-    (not (compiler_ir_types.compiler-ir-effect-has-side-effect? MemoryRead))
-    (compiler_ir_types.compiler-ir-effect-has-side-effect? CpuProbe)
-    (compiler_ir_types.compiler-ir-effect-has-side-effect? MemoryWrite)
-    (compiler_ir_types.compiler-ir-effect-has-side-effect? ControlFlow)
-    (compiler_ir_types.compiler-ir-effect-has-side-effect? Unknown)))
+    (not
+      (compiler_ir_types.compiler-ir-instr-may-write? (& (Mov 0 (I64 1) (I64)))))
+    (not
+      (compiler_ir_types.compiler-ir-instr-may-write?
+        (& (Load 7 (Var 1) (I64)))))
+    (compiler_ir_types.compiler-ir-instr-may-write? (& (Xgetbv 11 (I64 0))))
+    (not (compiler_ir_types.compiler-ir-instr-may-write? (& (Return (No)))))
+    (compiler_ir_types.compiler-ir-instr-may-write?
+      (& (StorePtr (Var 1) (I64 2) (I64))))
+    (compiler_ir_types.compiler-ir-instr-may-write?
+      (&
+        (compiler_ir_types.ir-call
+          9
+          (compiler_ir_types.compiler-ir-test-symbol "f")
+          (Nil)
+          (I64))))))
 
 (define (compiler-ir-renders-as?
   [instr : compiler_ir_types.CompilerIrInstr]
@@ -4930,7 +4988,7 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (& instr))
         "  %42 = vector_prefix_min %7, carry %9 lanes 4 : i64")
-      (compiler-ir-effect-is? instr Pure)
+      (compiler-ir-access-is? instr None)
       (match cloned
         [(VectorPrefix payload-box)
           (let
@@ -4960,9 +5018,9 @@
       (compiler-ir-renders-as?
         (compiler_ir_types.clone-compiler-ir-instr (& instr))
         "  %9 = tail_mask %1, %2 lanes 8")
-      (compiler-ir-effect-is?
+      (compiler-ir-access-is?
         (compiler_ir_types.clone-compiler-ir-instr (& instr))
-        Pure)
+        None)
       (match instr
         [(TailMask dst index len lanes)
           (and
@@ -6269,7 +6327,7 @@
         (compiler_ir_types.CompilerIrCallArgs.One
           (compiler_ir_types.CompilerIrValue.String
             (compiler_ir_types.compiler-ir-payload "ok")))
-        (ast.AstType.I64))]
+        (compiler_ir_types.ir-type-pack (ast.AstType.I64)))]
     [binop : compiler_ir_types.CompilerIrInstr
       (compiler_ir_types.ir-binop
         19
@@ -6843,7 +6901,8 @@
           v0
           v0
           (compiler_ir_types.CompilerIrCallArgs.Nil)
-          (compiler-ir-smoke-empty-cabi))
+          (compiler-ir-smoke-empty-cabi)
+          (compiler_ir_types.ir-type-pack (Unit)))
         -1
         -777)
       (compiler-ir-smoke-dst-or-check
@@ -7016,7 +7075,7 @@
           154
           v0
           (compiler_ir_types.CompilerIrCallArgs.Nil)
-          t0)
+          (compiler_ir_types.ir-type-pack t0))
         154
         154)
       (compiler-ir-smoke-dst-or-check
