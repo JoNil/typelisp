@@ -282,6 +282,8 @@
   (color (__tl_dyn-array i64))
   (params ir.CompilerIrParamSeq)
   (gep-disp (__tl_dyn-array i64))
+  ;; The source variable of each one the register plan minted.
+  (origins regalloc.CompilerRegColorOrigins)
   ;; Loop depth of each planned block; empty when unknown (a SIMD plan).
   (loop-depths (__tl_dyn-array i64))
   ;; The function's vector width in bytes, or 0.
@@ -12462,6 +12464,22 @@
         (ast.ast-source-span-start-col (deref span))))
     -1))
 
+;; The site of INS. The register plan renames a result to the variable that
+;; carries it inside a loop, while the site keeps the IR's name for it.
+(define (abort-instr-site
+  [entries : (& ir.CompilerSourceSpansInstrEntryList)]
+  [fname : i64]
+  [origins : (& regalloc.CompilerRegColorOrigins)]
+  [ins : (& ir.CompilerIrInstr)]) : ir.CompilerInstrSite
+  (let
+    [function : ir.CompilerIrSymbolId (ir.compiler-ir-symbol-typed-id fname)]
+    [at : i64 (- (ir.compiler-ir-instr-dst ins) origins.first)]
+    (if (and (>= at 0) (< at (array-length origins.sources)))
+      (ir.compiler-source-spans-instr-entry-list-lookup
+        entries
+        (Value function (- (array-ref origins.sources at) 1)))
+      (ir.compiler-source-spans-instr-entries-lookup-site entries function ins))))
+
 (define (abort-site-val!
   [sites : (&mut lmap.Map)]
   [key : i64]
@@ -12469,16 +12487,12 @@
   [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
   [linked? : bool]
   [fname : i64]
+  [origins : (& regalloc.CompilerRegColorOrigins)]
   [ins : (& ir.CompilerIrInstr)]) : i64
   (match (if linked?
-    (ir.compiler-source-spans-instr-entries-lookup-site
-      ispans
-      (ir.compiler-ir-symbol-typed-id fname)
-      ins)
-    (ir.compiler-source-spans-lookup-instr-site
-      spans
-      (ir.compiler-ir-symbol-typed-id fname)
-      ins))
+    (abort-instr-site ispans fname origins ins)
+    (match spans
+      [(Spans _ entries _ _) (abort-instr-site entries fname origins ins)]))
     [(Some loc) (abort-location-val loc.path-id (& loc.span))]
     [(UnsignedIndex loc)
       (lmap.insert-ref! sites (bit-not key) 1)
@@ -12522,6 +12536,7 @@
   [ispan-head : i64]
   [fname : i64]
   [seq : (& ir.CompilerIrBlockSeq)]
+  [origins : (& regalloc.CompilerRegColorOrigins)]
   [scan : (&mut ScanInfo)]
   [sb : (& (__tl_dyn-array i64))]
   [win? : bool]
@@ -12596,6 +12611,7 @@
                           ispans
                           linked?
                           fname
+                          origins
                           ins)
                         (abort-site-val!
                           (&mut m)
@@ -12604,6 +12620,7 @@
                           (& lazy-ispans)
                           linked?
                           fname
+                          origins
                           ins))))]
                 (match ins
                   [(BoundsCheck _ _ label)
@@ -18532,6 +18549,7 @@
             (for [i (it.range 0 n)]
               (set! (array-ref out i) (array-ref gep-disp i)))
             out)
+          no-orig
           (__tl_make-array i64 0)
           vw))]))
 
@@ -18610,6 +18628,7 @@
           color
           (empty-params)
           (remap-gep-disp gep-disp (& origins) out-vars)
+          origins
           ps.loop-depths
           0)])))
 
@@ -23595,6 +23614,7 @@
   [ipra-ctx : i64]
   [cur-scc : i64]
   [gep-disp : (& (__tl_dyn-array i64))]
+  [origins : (& regalloc.CompilerRegColorOrigins)]
   [fail-reason : (&mut i64)]) : opt64.Option
   (match use-blocks
     [(Array seq)
@@ -23994,6 +24014,7 @@
                         ispan-head
                         fname
                         seq
+                        origins
                         (&mut scan)
                         (& sb)
                         win?
@@ -24740,10 +24761,19 @@
                     (let
                       [col (__tl_make-array i64 (array-length o2p.color))]
                       [gd (__tl_make-array i64 (array-length o2p.gep-disp))]
+                      [minted : i64 (array-length o2p.origins.sources)]
+                      [origins
+                        (regalloc.compiler-reg-color-origins
+                          o2p.origins.first
+                          minted)]
                       (for [i (it.range 0 (array-length col))]
                         (set! (array-ref col i) (array-ref o2p.color i)))
                       (for [i (it.range 0 (array-length gd))]
                         (set! (array-ref gd i) (array-ref o2p.gep-disp i)))
+                      (for [i (it.range 0 minted)]
+                        (set!
+                          (array-ref origins.sources i)
+                          (array-ref o2p.origins.sources i)))
                       (unsafe
                         (ptr-write!
                           (int->ptr dst-slot : (MutPtr O2Plan))
@@ -24770,6 +24800,7 @@
                               (ir.clone-compiler-ir-param-seq params)
                               (empty-params))
                             gd
+                            origins
                             (__tl_make-array i64 0)
                             o2p.vec-bytes)))))))
               o2p)]))]))
@@ -25067,6 +25098,7 @@
               (__tl_make-array i64 0)
               (empty-params)
               (__tl_make-array i64 0)
+              (regalloc.compiler-reg-color-origins 0 0)
               (__tl_make-array i64 0)
               0)]
           [taken : O2Plan
@@ -25256,6 +25288,7 @@
                           ipra-ctx
                           cur-scc
                           (& wp.gep-disp)
+                          (& wp.origins)
                           (&mut fail-reason))])))))
               [(Some v) (Some v)]
               [(None) (None)])))])))
