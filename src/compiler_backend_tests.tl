@@ -12022,8 +12022,8 @@ entry:
         asm
         ;; A new segment links to the one before it and names the root, the root
         ;; gets it as its current one, and the thread keeps the root.
-        "    movq 56(%r15), %rsi\n    movq %rsi, (%rax)\n    movq %r15, 40(%rax)\n"
-        "    movq %rax, 56(%r15)\n    leaq 48(%r15), %rdi\n"
+        "    movq 56(%r15), %rax\n    movq %rax, (%rsi)\n    movq %r15, 40(%rsi)\n"
+        "    leaq 56(%r15), %rdi\n    xchgq %rsi, (%rdi)\n    leaq 48(%r15), %rdi\n"
         "    xchgq %rsi, (%rdi)\n    movq %r15, %fs:tl_current_arena@tpoff\n"
         ;; A reset finds the segment in the chain and makes it the current one.
         "    movq %fs:tl_current_arena@tpoff, %r12\n    movq 56(%r12), %r15\n"
@@ -17720,7 +17720,7 @@ entry:
       "    cmpq $33554432, "
       "    andq $-4096, "
       "    call .L_rt_map_pages\n"
-      "    movq $-1, %rsi\n"
+      "    movq $-1, %rax\n"
       ;; A lock holder releases the lock after the segment is in place.
       ;; The thread's arena stays the root, not the segment.
       "    andq $-3, %rsi\n    xchgq %rsi, (%rdi)\n    movq %r15, %fs:tl_current_arena@tpoff\n")
@@ -17744,7 +17744,7 @@ entry:
         (and
           (asm-has? asm "    lock cmpxchgq %rdx, (%rdi)\n")
           (asm-has? asm "    movl $1, %esi\n    movl $3, %edx\n")
-          (asm-has? asm "    movq %rax, 56(%r15)\n"))
+          (asm-has? asm "    leaq 56(%r15), %rdi\n    xchgq %rsi, (%rdi)\n"))
         (asm-has? asm "    call tl_oom_abort\n"))]
     [(Err _) false]))
 

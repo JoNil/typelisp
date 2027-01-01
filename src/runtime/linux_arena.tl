@@ -359,7 +359,8 @@
             (+ address length)
             -1))
         (set! (deref s).cursor (+ start size))
-        (set! (deref r).current address)
+        ;; Other threads read it without the lock, and then the segment's words.
+        (atomic-store! (word (+ owner 56)) address)
         (atomic-store! (flags-of owner) (bit-and (deref r).flags -3))
         (set! rt_current_arena owner)
         (charge! size (- (+ start size) (+ address (header))))
