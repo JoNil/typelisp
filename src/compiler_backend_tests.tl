@@ -9784,7 +9784,7 @@ entry:
                   (asm-has? asm store)
                   (asm-has? asm "%ymm")
                   (asm-has? asm "foreach_avx2_body")
-                  (asm-has? asm "foreach_gang_fold"))
+                  (asm-has? asm "foreach_tail_header"))
                 (asm-lacks? asm "vector/mask IR emission is not implemented"))]
             [(Err _) false])]
         (lower.compiler-lower-arena-state-release!
@@ -10003,7 +10003,7 @@ entry:
       (lower.CompilerLowerMode.Avx2)
       (Avx2)
       "    vpmovmskb "
-      "    sete %al\n"
+      "    cmpl $-1, %"
       "%ymm")
     (compiler-backend-bool-reduce-asm-contains?
       "(define (main) : i64 0)
@@ -10011,7 +10011,7 @@ entry:
       (lower.CompilerLowerMode.Avx2)
       (Avx2)
       "    vpmovmskb "
-      "    setne %al\n"
+      "    testl %"
       "%ymm")))
 
 (define (compiler-backend-avx512-reduce-asm-contains?
@@ -10121,7 +10121,7 @@ entry:
       (lower.CompilerLowerMode.Avx512)
       (Avx512)
       "    kortestq "
-      "    setb %al\n"
+      "    jb "
       "%k")
     (compiler-backend-bool-reduce-asm-contains?
       "(define (main) : i64 0)
@@ -10129,7 +10129,7 @@ entry:
       (lower.CompilerLowerMode.Avx512)
       (Avx512)
       "    kortestq "
-      "    setne %al\n"
+      "    je "
       "%k")))
 
 (define (compiler-backend-vector-home-program [func : ir.CompilerIrFunction]) : ir.CompilerIrProgram

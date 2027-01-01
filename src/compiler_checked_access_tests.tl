@@ -2,7 +2,6 @@
 ;; check of their own. And which fields of a lane an access gives.
 (import compiler_checked_access as checked)
 (import compiler_ir_types as ir)
-(import stdlib.iterator)
 (import stdlib.test)
 
 ;; A gang of 16 lanes from %5 over array %1 up to offset 2, and array %2 at offset 0.

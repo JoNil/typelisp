@@ -29,7 +29,7 @@
       (return
         (if (any-equal (& wide) 200 false 1)
           1
-          1)))
+          2)))
     (when
       (= (cfg trap-all 1 0) 1)
       (return

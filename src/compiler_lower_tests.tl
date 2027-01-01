@@ -13562,15 +13562,15 @@
     (compiler-lower-avx512-masked-if-nested-shape-ok?)
     (compiler-lower-avx2-masked-if-shape-ok?)))
 
-(define (compiler-lower-avx2-spmd-reduce-shape-ok?
+(define (compiler-lower-spmd-reduce-shape-ok?
   [src : String]
+  [mode : lower.CompilerLowerMode]
   [elem-ty : ast.AstType]
   [lanes : i64]
   [vector-loads : i64]
   [vector-shapes : i64]
   [vector-binops : i64]) : bool
-  (match (lower-test-functions
-    (lower.lower-compiler-source-with-mode src (lower.CompilerLowerMode.Avx2)))
+  (match (lower-test-functions (lower.lower-compiler-source-with-mode src mode))
     [(Some functions)
       (and
         (= (lower-test-count functions "f" (VectorLoad)) vector-loads)
@@ -13582,6 +13582,8 @@
         (> (lower-test-count functions "f" (Bounds)) 0))]
     [_ false]))
 
+;; `all` and `any` load a gang of flags and end at the one that decides them. The
+;; scalar loop has the last flags.
 (define (compiler-lower-spmd-bool-reduce-shape-ok?
   [src : String]
   [mode : lower.CompilerLowerMode]
@@ -13589,91 +13591,37 @@
   (match (lower-test-functions (lower.lower-compiler-source-with-mode src mode))
     [(Some functions)
       (and
+        (= (lower-test-count functions "f" (VectorLoad)) 1)
+        (= (lower-test-count functions "f" (VectorReduce)) 0)
+        (= (lower-test-count functions "f" (PredicatedLoad)) 0)
+        (= (lower-test-count functions "f" (TailMask)) 0)
+        ;; The load and the zero it is compared with.
+        (= (lower-test-function-vector-shape-count functions "f" lanes (U8)) 3)
+        (> (lower-test-count functions "f" (Bounds)) 0))]
+    [_ false]))
+
+;; A value that depends on its lane of the gang runs one lane at a time.
+(define (compiler-lower-spmd-reduce-by-lane-ok?
+  [src : String]
+  [mode : lower.CompilerLowerMode]) : bool
+  (match (lower-test-functions (lower.lower-compiler-source-with-mode src mode))
+    [(Some functions)
+      (and
         (= (lower-test-count functions "f" (VectorLoad)) 0)
         (= (lower-test-count functions "f" (VectorReduce)) 0)
-        (= (lower-test-count functions "f" (PredicatedLoad)) 1)
-        (= (lower-test-count functions "f" (TailMask)) 1)
-        (=
-          (lower-test-function-vector-shape-count functions "f" lanes (Bool))
-          1)
-        (> (lower-test-count functions "f" (Bounds)) 0))]
+        (= (lower-test-count functions "f" (VectorBinop)) 0))]
     [_ false]))
 
-(define (compiler-lower-spmd-reduce-map-fused-shape-ok?
-  [mode : lower.CompilerLowerMode]
-  [lanes : i64]
-  [vector-loads : i64]
-  [vector-binops : i64]
-  [vector-shapes : i64]) : bool
-  (match (lower-test-functions
-    (lower.lower-compiler-source-with-mode
-      "(define (f [xs : (__tl_dyn-array i64)] [n : i64] [r : i64]) : i64
-  (spmd-reduce sum ([i : i64 0 n]) 0
-    (+ (+ (array-ref xs i) r) (bit-and (program-index) 0))))"
-      mode))
-    [(Some functions)
-      (and
-        (= (lower-test-count functions "f" (VectorLoad)) vector-loads)
-        (= (lower-test-count functions "f" (VectorReduce)) 1)
-        (= (lower-test-count functions "f" (VectorBinop)) vector-binops)
-        (=
-          (lower-test-function-vector-shape-count functions "f" lanes (I64))
-          vector-shapes)
-        (> (lower-test-count functions "f" (Bounds)) 0))]
-    [_ false]))
-
-(define (compiler-lower-avx512-spmd-reduce-shape-ok?
-  [src : String]
-  [elem-ty : ast.AstType]
-  [lanes : i64]
-  [vector-shapes : i64]
-  [vector-binops : i64]) : bool
-  (match (lower-test-functions
-    (lower.lower-compiler-source-with-mode src (lower.CompilerLowerMode.Avx512)))
-    [(Some functions)
-      (and
-        (= (lower-test-count functions "f" (VectorLoad)) 1)
-        (= (lower-test-count functions "f" (VectorReduce)) 1)
-        (= (lower-test-count functions "f" (VectorBinop)) vector-binops)
-        (=
-          (lower-test-function-vector-shape-count functions "f" lanes elem-ty)
-          vector-shapes)
-        (> (lower-test-count functions "f" (Bounds)) 0))]
-    [_ false]))
-
-(define (compiler-lower-spmd-reduce-lane-identity-source) : String
-  "(define (f [n : i64]) : i64
-  (spmd-reduce sum ([i : i64 0 n]) 0 (+ (program-count) (program-index))))")
-
-(define (compiler-lower-spmd-reduce-lane-identity-shape-ok?
-  [mode : lower.CompilerLowerMode]
-  [lanes : i64]
-  [vector-binops : i64]
-  [vector-shapes : i64]) : bool
-  (match (lower-test-functions
-    (lower.lower-compiler-source-with-mode
-      (compiler-lower-spmd-reduce-lane-identity-source)
-      mode))
-    [(Some functions)
-      (and
-        (= (lower-test-count functions "f" (VectorLoad)) 0)
-        (= (lower-test-count functions "f" (VectorReduce)) 1)
-        (= (lower-test-count functions "f" (VectorBinop)) vector-binops)
-        (=
-          (lower-test-function-vector-shape-count functions "f" lanes (I64))
-          vector-shapes)
-        (= (lower-test-count functions "f" (Bounds)) 0))]
-    [_ false]))
-
-(define (compiler-lower-spmd-reduce-gather-source-shape-ok?
-  [source : String]
+(define (compiler-lower-spmd-reduce-gather-shape-ok?
   [mode : lower.CompilerLowerMode]
   [lanes : i64]) : bool
   (match (lower-test-functions
-    (lower.lower-compiler-source-with-mode source mode))
+    (lower.lower-compiler-source-with-mode
+      "(define (f [xs : (__tl_dyn-array f32)] [ix : (__tl_dyn-array i64)] [n : i64]) : f32
+  (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs (array-ref ix i))))"
+      mode))
     [(Some functions)
       (and
-        (= (lower-test-count functions "f" (VectorLoad)) 0)
         (= (lower-test-count functions "f" (VectorReduce)) 1)
         ;; One gather load for each lane, and the reduction.
         (=
@@ -13682,172 +13630,113 @@
         (> (lower-test-count functions "f" (Bounds)) 0))]
     [_ false]))
 
-(define (compiler-lower-spmd-reduce-gather-shape-ok?
+;; WIDE, NARROW and FLAGS are the lanes of i64, of i32 and of bool.
+(define (compiler-lower-simd-spmd-reduce-tests-ok?
   [mode : lower.CompilerLowerMode]
-  [lanes : i64]) : bool
+  [wide : i64]
+  [narrow : i64]
+  [flags : i64]) : bool
   (and
-    (compiler-lower-spmd-reduce-gather-source-shape-ok?
-      "(define (f [xs : (__tl_dyn-array f32)] [ix : (__tl_dyn-array i64)] [n : i64]) : f32
-  (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs (array-ref ix i))))"
-      mode
-      lanes)
-    (compiler-lower-spmd-reduce-gather-source-shape-ok?
-      "(define (f [xs : (__tl_dyn-array f32)] [offsets : (__tl_dyn-array i64)] [n : i64]) : f32
-  (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs (+ i (array-ref offsets (program-index))))))"
-      mode
-      lanes)))
-
-;; Each integer fold loads five gangs, seeds four accumulators, merges
-;; three pairs and reduces horizontally once. Min/max fold with selects.
-(define (compiler-lower-avx2-spmd-reduce-tests-ok?) : bool
-  (and
-    (compiler-lower-and8
-      (compiler-lower-avx2-spmd-reduce-shape-ok?
-        "(define (f [xs : (__tl_dyn-array i64)] [n : i64]) : i64 (spmd-reduce sum ([i : i64 0 n]) 0 (array-ref xs i)))"
-        (I64)
-        4
-        5
-        18
-        8)
-      (compiler-lower-avx2-spmd-reduce-shape-ok?
-        "(define (f [xs : (__tl_dyn-array i32)] [n : i64]) : i32 (spmd-reduce sum ([i : i64 0 n]) (cast 0 : i32) (array-ref xs i)))"
-        (I32)
-        8
-        5
-        18
-        8)
-      (compiler-lower-avx2-spmd-reduce-shape-ok?
-        "(define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
-        (I32)
-        8
-        5
-        18
-        0)
-      (compiler-lower-avx2-spmd-reduce-shape-ok?
-        "(define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce max ([i : i64 0 n]) seed (array-ref xs i)))"
-        (I32)
-        8
-        5
-        18
-        0)
-      (compiler-lower-avx2-spmd-reduce-shape-ok?
-        "(define (f [xs : (__tl_dyn-array f64)] [n : i64]) : f64 (spmd-reduce sum ([i : i64 0 n]) 0.0 (array-ref xs i)))"
-        (F64)
-        4
-        1
-        2
-        0)
-      (compiler-lower-avx2-spmd-reduce-shape-ok?
-        "(define (f [xs : (__tl_dyn-array i64)] [n : i64] [seed : i64]) : i64 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
-        (I64)
-        4
-        5
-        18
-        0)
-      (compiler-lower-avx2-spmd-reduce-shape-ok?
-        "(define (f [xs : (__tl_dyn-array i64)] [n : i64] [seed : i64]) : i64 (spmd-reduce max ([i : i64 0 n]) seed (array-ref xs i)))"
-        (I64)
-        4
-        5
-        18
-        0)
-      (compiler-lower-spmd-reduce-lane-identity-shape-ok?
-        (lower.CompilerLowerMode.Avx2)
-        4
-        13
-        19))
-    (compiler-lower-avx2-spmd-reduce-shape-ok?
-      "(define (f [xs : (__tl_dyn-array f32)] [n : i64]) : f32 (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs i)))"
-      (F32)
-      8
+    ;; Each integer fold loads five gangs, seeds four accumulators, merges three
+    ;; pairs and reduces horizontally once. Min/max fold with selects.
+    (compiler-lower-spmd-reduce-shape-ok?
+      "(define (f [xs : (__tl_dyn-array i64)] [n : i64]) : i64 (spmd-reduce sum ([i : i64 0 n]) 0 (array-ref xs i)))"
+      (deref (& mode))
+      (I64)
+      wide
+      5
+      18
+      8)
+    (compiler-lower-spmd-reduce-shape-ok?
+      "(define (f [xs : (__tl_dyn-array i64)] [n : i64] [seed : i64]) : i64 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
+      (deref (& mode))
+      (I64)
+      wide
+      5
+      18
+      0)
+    (compiler-lower-spmd-reduce-shape-ok?
+      "(define (f [xs : (__tl_dyn-array i64)] [n : i64] [seed : i64]) : i64 (spmd-reduce max ([i : i64 0 n]) seed (array-ref xs i)))"
+      (deref (& mode))
+      (I64)
+      wide
+      5
+      18
+      0)
+    (compiler-lower-spmd-reduce-shape-ok?
+      "(define (f [xs : (__tl_dyn-array i32)] [n : i64]) : i32 (spmd-reduce sum ([i : i64 0 n]) (cast 0 : i32) (array-ref xs i)))"
+      (deref (& mode))
+      (I32)
+      narrow
+      5
+      18
+      8)
+    (compiler-lower-spmd-reduce-shape-ok?
+      "(define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
+      (deref (& mode))
+      (I32)
+      narrow
+      5
+      18
+      0)
+    (compiler-lower-spmd-reduce-shape-ok?
+      "(define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce max ([i : i64 0 n]) seed (array-ref xs i)))"
+      (deref (& mode))
+      (I32)
+      narrow
+      5
+      18
+      0)
+    ;; A float sum adds each gang to the accumulator in order.
+    (compiler-lower-spmd-reduce-shape-ok?
+      "(define (f [xs : (__tl_dyn-array f64)] [n : i64]) : f64 (spmd-reduce sum ([i : i64 0 n]) 0.0 (array-ref xs i)))"
+      (deref (& mode))
+      (F64)
+      wide
       1
       2
       0)
-    (compiler-lower-spmd-reduce-map-fused-shape-ok?
-      (lower.CompilerLowerMode.Avx2)
-      4
-      5
-      23
-      35)
-    (compiler-lower-spmd-reduce-gather-shape-ok?
-      (lower.CompilerLowerMode.Avx2)
-      8)
-    (compiler-lower-spmd-bool-reduce-shape-ok?
-      "(define (f [xs : (__tl_dyn-array bool)] [n : i64]) : bool (spmd-reduce all ([i : i64 0 n]) true (array-ref xs i)))"
-      (lower.CompilerLowerMode.Avx2)
-      32)
-    (compiler-lower-spmd-bool-reduce-shape-ok?
-      "(define (f [xs : (__tl_dyn-array bool)] [n : i64]) : bool (spmd-reduce any ([i : i64 0 n]) false (array-ref xs i)))"
-      (lower.CompilerLowerMode.Avx2)
-      32)))
-
-(define (compiler-lower-avx512-spmd-reduce-tests-ok?) : bool
-  (and
-    (compiler-lower-and8
-      (compiler-lower-avx512-spmd-reduce-shape-ok?
-        "(define (f [xs : (__tl_dyn-array i64)] [n : i64]) : i64 (spmd-reduce sum ([i : i64 0 n]) 0 (array-ref xs i)))"
-        (I64)
-        8
-        4
-        1)
-      (compiler-lower-avx512-spmd-reduce-shape-ok?
-        "(define (f [xs : (__tl_dyn-array i64)] [n : i64] [seed : i64]) : i64 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
-        (I64)
-        8
-        4
-        0)
-      (compiler-lower-avx512-spmd-reduce-shape-ok?
-        "(define (f [xs : (__tl_dyn-array i64)] [n : i64] [seed : i64]) : i64 (spmd-reduce max ([i : i64 0 n]) seed (array-ref xs i)))"
-        (I64)
-        8
-        4
-        0)
-      (compiler-lower-avx512-spmd-reduce-shape-ok?
-        "(define (f [xs : (__tl_dyn-array f64)] [n : i64]) : f64 (spmd-reduce sum ([i : i64 0 n]) 0.0 (array-ref xs i)))"
-        (F64)
-        8
-        2
-        0)
-      (compiler-lower-avx512-spmd-reduce-shape-ok?
-        "(define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
-        (I32)
-        16
-        4
-        0)
-      (compiler-lower-avx512-spmd-reduce-shape-ok?
-        "(define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce max ([i : i64 0 n]) seed (array-ref xs i)))"
-        (I32)
-        16
-        4
-        0)
-      (compiler-lower-spmd-reduce-lane-identity-shape-ok?
-        (lower.CompilerLowerMode.Avx512)
-        8
-        2
-        5)
-      (compiler-lower-avx512-spmd-reduce-shape-ok?
-        "(define (f [xs : (__tl_dyn-array f32)] [n : i64]) : f32 (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs i)))"
-        (F32)
-        16
-        2
-        0))
-    (compiler-lower-spmd-reduce-map-fused-shape-ok?
-      (lower.CompilerLowerMode.Avx512)
-      8
+    (compiler-lower-spmd-reduce-shape-ok?
+      "(define (f [xs : (__tl_dyn-array f32)] [n : i64]) : f32 (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs i)))"
+      (deref (& mode))
+      (F32)
+      narrow
       1
-      4
-      9)
-    (compiler-lower-spmd-reduce-gather-shape-ok?
-      (lower.CompilerLowerMode.Avx512)
-      16)
+      2
+      0)
+    ;; Five more operations, and the gang of the value that is the same in each lane.
+    (compiler-lower-spmd-reduce-shape-ok?
+      "(define (f [xs : (__tl_dyn-array i64)] [n : i64] [r : i64]) : i64 (spmd-reduce sum ([i : i64 0 n]) 0 (bit-xor (array-ref xs i) r)))"
+      (deref (& mode))
+      (I64)
+      wide
+      5
+      24
+      13)
+    ;; An addend from outside the loop is not in the gangs.
+    (compiler-lower-spmd-reduce-shape-ok?
+      "(define (f [xs : (__tl_dyn-array i64)] [n : i64] [r : i64]) : i64 (spmd-reduce sum ([i : i64 0 n]) 0 (+ (array-ref xs i) r)))"
+      (deref (& mode))
+      (I64)
+      wide
+      5
+      18
+      8)
+    (compiler-lower-spmd-reduce-by-lane-ok?
+      "(define (f [n : i64]) : i64 (spmd-reduce sum ([i : i64 0 n]) 0 (+ (program-count) (program-index))))"
+      (deref (& mode)))
+    (compiler-lower-spmd-reduce-by-lane-ok?
+      "(define (f [xs : (__tl_dyn-array f32)] [offsets : (__tl_dyn-array i64)] [n : i64]) : f32 (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs (+ i (array-ref offsets (program-index))))))"
+      (deref (& mode)))
+    (compiler-lower-spmd-reduce-gather-shape-ok? (deref (& mode)) narrow)
     (compiler-lower-spmd-bool-reduce-shape-ok?
       "(define (f [xs : (__tl_dyn-array bool)] [n : i64]) : bool (spmd-reduce all ([i : i64 0 n]) true (array-ref xs i)))"
-      (lower.CompilerLowerMode.Avx512)
-      64)
+      (deref (& mode))
+      flags)
     (compiler-lower-spmd-bool-reduce-shape-ok?
       "(define (f [xs : (__tl_dyn-array bool)] [n : i64]) : bool (spmd-reduce any ([i : i64 0 n]) false (array-ref xs i)))"
-      (lower.CompilerLowerMode.Avx512)
-      64)))
+      (deref (& mode))
+      flags)))
 
 ;; `spmd-reduce` lowering: integer, f32, and f64 sum reductions lower (to
 ;; an accumulator loop, so `main` holds the guard branch + fold/increment
@@ -13870,8 +13759,16 @@
       "(define (f [xs : (__tl_dyn-array bool)] [n : i64]) : bool (spmd-reduce all ([i : i64 0 n]) true (array-ref xs i)))")
     (compiler-lower-ok?
       "(define (f [xs : (__tl_dyn-array bool)] [n : i64]) : bool (spmd-reduce any ([i : i64 0 n]) false (array-ref xs i)))")
-    (compiler-lower-avx2-spmd-reduce-tests-ok?)
-    (compiler-lower-avx512-spmd-reduce-tests-ok?)))
+    (compiler-lower-simd-spmd-reduce-tests-ok?
+      (lower.CompilerLowerMode.Avx2)
+      4
+      8
+      32)
+    (compiler-lower-simd-spmd-reduce-tests-ok?
+      (lower.CompilerLowerMode.Avx512)
+      8
+      16
+      64)))
 
 ;; Comptime folding of the remaining scalar operators: each `(comptime ...)`
 ;; must collapse to a single constant `mov` with no residual runtime binop,
@@ -16117,7 +16014,7 @@
               session
               definition
               index
-              3))))
+              2))))
       (set!
         last
         (cis.intern-macro-local-identity-raw

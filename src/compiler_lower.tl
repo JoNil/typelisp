@@ -50785,89 +50785,78 @@
   [end-id : i64]
   [init-id : i64]
   [value-id : i64]) : ResultLowerExpr
-  (let
-    [value : ast.AstExpr (lower-context-expr-get ctx value-id)]
-    (match (lower-query-with-visible-lifetimes
+  (match (lower-query-with-visible-lifetimes
+    (tc_core.tc-bind-id type-env index-id (deref (& index-ty)))
+    (tc_core.tc-expr-id
+      ctx
       (tc_core.tc-bind-id type-env index-id (deref (& index-ty)))
-      (tc_core.tc-expr-id
-        ctx
-        (tc_core.tc-bind-id type-env index-id (deref (& index-ty)))
-        value-id))
-      [(Ok value-ty)
-        (let
-          [acc-ty : ast.AstType (tc_core.tc-type-without-regions value-ty)]
-          [simd? : bool (lower-mode-simd? (lower-state-mode state))]
-          [scope : LowerSpmdScope (LowerSpmdScope ctx env type-env)]
-          [lanes : i64 1]
-          (when
-            simd?
-            (let
-              [acc : i64
-                (lower-reduce-gangs!
-                  (LowerSpmdForeachBinding scope index-id)
-                  state
-                  op
-                  index
-                  index-ty
-                  (deref (& acc-ty))
-                  start-id
-                  end-id
-                  init-id
-                  value-id)]
-              [log : LowerSpmdAccessLog
-                (lower-spmd-access-log (& scope) state index value-id)]
-              (when (>= acc 0) (return (Ok (Expr state (Var acc) acc-ty))))
-              (when
-                (>= log.computed-broadcast 0)
-                (return
-                  (Err
-                    (box
-                      (lower-spmd-broadcast-diagnostic
-                        ctx
-                        log.computed-broadcast)))))
-              (when
-                (and (> log.lanes 1) (>= log.one-gang 0))
-                (return
-                  (Err (box (lower-spmd-one-gang-diagnostic ctx log.one-gang)))))
-              (set! lanes log.lanes)
-              (when
-                (> lanes 1)
-                (let
-                  [own : i64
-                    (lower-simd-lanes-for-elem-type
-                      (lower-state-mode state)
-                      (& acc-ty))]
-                  (when (> own 0) (set! lanes own))))))
-          (lower-spmd-select! state (CompilerFallback) (ReductionValueShape) 1)
+      value-id))
+    [(Ok value-ty)
+      (let
+        [acc-ty : ast.AstType (tc_core.tc-type-without-regions value-ty)]
+        [simd? : bool (lower-mode-simd? (lower-state-mode state))]
+        [scope : LowerSpmdScope (LowerSpmdScope ctx env type-env)]
+        [lanes : i64 1]
+        (when
+          simd?
           (let
-            [range
-              (try
-                (lower-spmd-range
-                  scope
-                  state
-                  (& acc-ty)
-                  start-id
-                  end-id
-                  init-id))]
             [acc : i64
-              (lower-spmd-hold-value range.state range.init (& acc-ty))]
-            [value-var : i64 (lower-fresh-var-id range.state)]
-            (match (try
-              (lower-scalar-foreach-loop
+              (lower-reduce-gangs!
                 (LowerSpmdForeachBinding scope index-id)
-                range.state
+                state
+                op
                 index
                 index-ty
-                range.start
-                range.end
-                lanes
-                value-id
-                false
-                (&
-                  (vectorize.MaybeFold.Some
-                    (vectorize.Fold op acc value-var (deref (& acc-ty)))))))
-              [(Expr s _ _) (Ok (Expr s (Var acc) acc-ty))])))]
-      [(Err message) (Err (lower-err-at-id (& ctx) value-id message))])))
+                (deref (& acc-ty))
+                start-id
+                end-id
+                init-id
+                value-id)]
+            [log : LowerSpmdAccessLog
+              (lower-spmd-access-log (& scope) state index value-id)]
+            (when (>= acc 0) (return (Ok (Expr state (Var acc) acc-ty))))
+            (when
+              (>= log.computed-broadcast 0)
+              (return
+                (Err
+                  (box
+                    (lower-spmd-broadcast-diagnostic ctx log.computed-broadcast)))))
+            (when
+              (and (> log.lanes 1) (>= log.one-gang 0))
+              (return
+                (Err (box (lower-spmd-one-gang-diagnostic ctx log.one-gang)))))
+            (set! lanes log.lanes)
+            (when
+              (> lanes 1)
+              (let
+                [own : i64
+                  (lower-simd-lanes-for-elem-type
+                    (lower-state-mode state)
+                    (& acc-ty))]
+                (when (> own 0) (set! lanes own))))))
+        (lower-spmd-select! state (CompilerFallback) (ReductionValueShape) 1)
+        (let
+          [range
+            (try
+              (lower-spmd-range scope state (& acc-ty) start-id end-id init-id))]
+          [acc : i64 (lower-spmd-hold-value range.state range.init (& acc-ty))]
+          [value-var : i64 (lower-fresh-var-id range.state)]
+          (match (try
+            (lower-scalar-foreach-loop
+              (LowerSpmdForeachBinding scope index-id)
+              range.state
+              index
+              index-ty
+              range.start
+              range.end
+              lanes
+              value-id
+              false
+              (&
+                (vectorize.MaybeFold.Some
+                  (vectorize.Fold op acc value-var (deref (& acc-ty)))))))
+            [(Expr s _ _) (Ok (Expr s (Var acc) acc-ty))])))]
+    [(Err message) (Err (lower-err-at-id (& ctx) value-id message))]))
 
 (define (lower-spmd-scan-scaffold
   [ctx : tc_core.TcContext]

@@ -19,8 +19,9 @@ contains vinserti64x4
 end-if
 
 case gather-reduce-opcodes
-source benchmarks/ispc/perfbench_gathers/bench.tl
+source tests/spmd/reduce_offsets_gathers.tl
 mode avx2 avx512
+in fn _tl_reduce_offsets_gathers_sum_gathered
 match ^[[:space:]]+vpbroadcastd [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,4\), %ymm
 contains vaddps
 not-match vp?gather

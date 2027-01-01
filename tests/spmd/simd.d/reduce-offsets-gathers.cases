@@ -1,0 +1,20 @@
+# Sums with an offset from outside the loop, sums through an index array, and the trap
+# of a shift count that only one lane has out of range.
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+
+case reduce-offsets-gathers
+source tests/spmd/reduce_offsets_gathers.tl
+do link-run
+exit 42
+in stderr
+empty
+
+case reduce-shift-count-traps
+source tests/spmd/reduce_offsets_gathers.tl
+do link-run
+args --cfg trap-shift
+exit 129
+in stderr
+contains tests/spmd/reduce_offsets_gathers.tl:35:40: shift count out of range: count=64 width=64

@@ -79,7 +79,8 @@ contains vpaddq
 in fn _tl_map_fused_reduce_i64_reduce_map_shift
 contains vpsllvq
 contains vpaddq
-match call (\.L_tl_abort_)?tl_shift_abort
+# The literal count is in range, so nothing checks it.
+not-contains tl_shift_abort
 
 # -------------------------------------------------------------------- scans
 

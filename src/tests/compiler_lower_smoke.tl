@@ -228,18 +228,18 @@
 
 ;; Scalar `spmd-reduce` addend split: a `sum` over `(+ X U)` with
 ;; reduction-invariant `U` lowers to a loop that accumulates only `X` plus one
-;; exit `(* trip-count U)` (visible as a single `Mul` in the lowered IR), while
-;; the guarded-away shapes keep the per-iteration add (no `Mul`).
+;; exit `(* trip-count U)` (visible as a single `Mul` in the lowered IR). Of a value with
+;; two addends that is the outer one, and an index stays in the loop (no `Mul`).
 (define (compiler-lower-smoke-spmd-reduce-split-source) : String
   "(define (reduce_split_pos [a : (__tl_dyn-array i64)] [n : i64] [r : i64]) : i64
   (spmd-reduce sum ([i : i64 0 n]) 0 (+ (array-ref a i) r)))
 (define (reduce_split_pos_swapped [a : (__tl_dyn-array i64)] [n : i64] [r : i64]) : i64
   (spmd-reduce sum ([i : i64 0 n]) 0 (+ r (array-ref a i))))
-(define (reduce_split_neg_i32 [g : (__tl_dyn-array i32)] [n : i64] [r : i32]) : i32
+(define (reduce_split_pos_i32 [g : (__tl_dyn-array i32)] [n : i64] [r : i32]) : i32
   (spmd-reduce sum ([i : i64 0 n]) (cast 0 : i32) (+ (array-ref g i) r)))
 (define (reduce_split_neg_index [a : (__tl_dyn-array i64)] [n : i64]) : i64
   (spmd-reduce sum ([i : i64 0 n]) 0 (+ (array-ref a i) i)))
-(define (reduce_split_neg_rebind [a : (__tl_dyn-array i64)] [n : i64] [r : i64]) : i64
+(define (reduce_split_pos_rebind [a : (__tl_dyn-array i64)] [n : i64] [r : i64]) : i64
   (spmd-reduce sum ([i : i64 0 n]) 0 (+ (let [r : i64 9] (+ (array-ref a i) r)) r)))")
 
 (define (compiler-lower-smoke-spmd-reduce-split-ok?) : bool
@@ -267,9 +267,9 @@
                 (=
                   (lower_tests.lower-test-function-binop-op-count
                     functions
-                    "reduce_split_neg_i32"
+                    "reduce_split_pos_i32"
                     Mul)
-                  0)
+                  1)
                 (=
                   (lower_tests.lower-test-function-binop-op-count
                     functions
@@ -279,9 +279,9 @@
                 (=
                   (lower_tests.lower-test-function-binop-op-count
                     functions
-                    "reduce_split_neg_rebind"
+                    "reduce_split_pos_rebind"
                     Mul)
-                  0))])]
+                  1))])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
         ok)]
