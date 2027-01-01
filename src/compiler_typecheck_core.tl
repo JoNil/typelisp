@@ -15616,7 +15616,10 @@
                         aslot.generation)
                         [(TcSelectedBinder.Unrepresented)
                           (when
-                            (tc-env-key-has-name-id? aslot.name-id)
+                            (tc-env-value-binder-key?
+                              (tc-context-structural-session ctx)
+                              aslot.name-id
+                              (& aslot.ty))
                             (match (tc-selected-push-thread-owner-ops!
                               ctx
                               arm-env
@@ -18670,13 +18673,14 @@
   [env : TcTypeEnv]
   [input : (& input TcLambdaInput)]) : bool
   (let
-    [params : ast.AstParamList input.params]
     [body : ast.AstExpr (tc-lambda-current-body ctx input)]
     (tc-lambda-capture-scan?
       ctx
       (tc-context-expr-bases ctx)
       (tc-type-env-marker-start env)
-      (tc-param-bound-names params)
+      (tc-param-bound-key-ids
+        (tc-context-structural-session ctx)
+        (& input.params))
       body
       false
       Nil)))
@@ -73404,53 +73408,54 @@
               (& (tc-context-expr-get ctx func-box)))]
           (if (>= nid 0)
             (let
+              [session : cis.InternStructuralSessionHandle
+                (tc-context-structural-session ctx)]
               [source-id : i64
-                (macro-hygiene-global-source-name-id-or
-                  (tc-context-structural-session ctx)
-                  nid
-                  nid)]
+                (macro-hygiene-global-source-name-id-or session nid nid)]
               [lookup-id : i64
-                (if (or
-                  (< source-id 0)
-                  (tc-name-qualified-id?
-                    (tc-context-structural-session ctx)
-                    source-id))
-                  source-id
+                (if (macro-hygiene-global-id? session nid)
                   (let
-                    [first-dot : i64
-                      (tc-name-first-dot-id
-                        (tc-context-structural-session ctx)
-                        source-id)]
-                    (if (or
-                      (< first-dot 0)
-                      (tc-dotted-name-local-root? env source-id first-dot))
-                      source-id
-                      (let
-                        [current-module-id : i64 (tc-context-module-id ctx)]
-                        [alias-id : i64 (ci.intern-leading-dot-id source-id)]
-                        [module-id : i64 (ci.intern-dotted-prefix-id source-id)]
-                        [base-id : i64 (ci.intern-dotted-final-id source-id)]
-                        [alias-target-id : i64
-                          (match (tc-context-program ctx)
-                            [(Program decls-box)
-                              (match (tc-source-dotted-alias-target-id-in-context
-                                ctx
-                                (deref decls-box)
-                                current-module-id
-                                alias-id)
-                                [(Some target-id) target-id]
-                                [(No) -1])])]
-                        (if (=
-                          alias-target-id
-                          cbi.compiler-builtin-id-arena-module)
-                          (tc-qualified-name-key-id alias-target-id base-id)
-                          (if (and
-                            (= module-id cbi.compiler-builtin-id-arena-module)
-                            (or
-                              (= current-module-id module-id)
-                              (tc-imported-module-identity-id? ctx module-id)))
-                            (tc-qualified-name-key-id module-id base-id)
-                            source-id))))))]
+                    [resolved-key : i64 (tc-call-head-key ctx env nid)]
+                    (if (>= resolved-key 0)
+                      resolved-key
+                      source-id))
+                  (if (or
+                    (< source-id 0)
+                    (tc-name-qualified-id? session source-id))
+                    source-id
+                    (let
+                      [first-dot : i64 (tc-name-first-dot-id session source-id)]
+                      (if (or
+                        (< first-dot 0)
+                        (tc-dotted-name-local-root? env source-id first-dot))
+                        source-id
+                        (let
+                          [current-module-id : i64 (tc-context-module-id ctx)]
+                          [alias-id : i64 (ci.intern-leading-dot-id source-id)]
+                          [module-id : i64
+                            (ci.intern-dotted-prefix-id source-id)]
+                          [base-id : i64 (ci.intern-dotted-final-id source-id)]
+                          [alias-target-id : i64
+                            (match (tc-context-program ctx)
+                              [(Program decls-box)
+                                (match (tc-source-dotted-alias-target-id-in-context
+                                  ctx
+                                  (deref decls-box)
+                                  current-module-id
+                                  alias-id)
+                                  [(Some target-id) target-id]
+                                  [(No) -1])])]
+                          (if (=
+                            alias-target-id
+                            cbi.compiler-builtin-id-arena-module)
+                            (tc-qualified-name-key-id alias-target-id base-id)
+                            (if (and
+                              (= module-id cbi.compiler-builtin-id-arena-module)
+                              (or
+                                (= current-module-id module-id)
+                                (tc-imported-module-identity-id? ctx module-id)))
+                              (tc-qualified-name-key-id module-id base-id)
+                              source-id)))))))]
               (tc-arena-owner-call-kind-ids
                 ctx
                 env
@@ -74422,9 +74427,28 @@
   (or
     (= key (tc-region-marker-id))
     (= key (tc-default-boundary-id))
+    (= key (tc-signature-lifetime-marker-id))
+    (= key (tc-lambda-level-marker-id))
+    (= key (tc-spawn-task-marker-id))
+    (= key (tc-binder-lifetime-active-marker-id))
+    (= key (tc-invalidate-marker-id))
+    (and tc-shadowed-binder-seen? (tc-binder-lifetime-id? key))
     (tc-cleanup-owner-marker-entry? key ty)
     (tc-ordinary-arena-owner-marker-entry? key ty)
     (tc-atomic-arena-owner-marker-entry? key ty)))
+
+;; Whether `key` in a local type environment names an actual value binder
+;; (ordinary source name or hygienic macro/fresh local), excluding capture,
+;; region, owner, shadow, and arena-phase markers.
+(define (tc-env-value-binder-key?
+  [session : cis.InternStructuralSessionHandle]
+  [key : i64]
+  [ty : (& ty ast.AstType)]) : bool
+  (and
+    (or
+      (tc-env-key-has-name-id? key)
+      (tc-structural-local-name-id? session key))
+    (not (tc-env-capture-marker-key? key ty))))
 
 (define (tc-check-thread-safe-spawn-captures-scan-root
   [expr-bases : i64]
@@ -74432,10 +74456,13 @@
   [ctx : TcContext]
   [root : TcTypeEnv]
   [env : TcTypeEnv]
-  [bound : TcStringList]
+  [bound : TcNameIdList]
   [body : ast.AstExpr]) : ResultTcUnit
   (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
     [cur : TcTypeEnv env]
+    [seen : TcNameIdList Nil]
     (while true
       (match (tc-type-env-marker-step cur)
         [(Done) (return Ok)]
@@ -74443,75 +74470,65 @@
         [(Bind key ty rest-env)
           (set! cur rest-env)
           (when
-            (and
-              (tc-env-key-has-name-id? key)
-              (not (tc-env-capture-marker-key? key (& ty))))
+            (tc-env-value-binder-key? session key (& ty))
             (let
-              [name : String (ci.intern-str key)]
-              (when
-                (tc-expr-uses-free-name-ref?
-                  expr-bases
-                  (& body)
-                  (& name)
-                  (& bound)
-                  false)
-                (cond
-                  [(tc-expr-uses-free-name-ref?
-                      expr-bases
-                      (& body)
-                      (& name)
-                      (& bound)
-                      true)
-                    (return
-                      (Err
-                        (str_cat.str-cat
-                          (cdiag.compiler-diagnostic-typecheck-tag
-                            (ThreadSafety))
-                          "typecheck: "
-                          spawn-name
-                          " lambda cannot assign captured binding")))]
-                  [(tc-ordinary-arena-owner-active-id? root key)
-                    (return
-                      (Err
-                        (str_cat.str-cat
-                          (cdiag.compiler-diagnostic-typecheck-tag
-                            (ThreadSafety))
-                          "typecheck: "
-                          spawn-name
-                          " cannot capture ordinary arena handle `"
-                          name
-                          "`; use arena-make-atomic for a spanning owner")))]
-                  [(tc-cleanup-owner-active-id? root key)
-                    (return
-                      (Err
-                        (str_cat.str-cat
-                          (cdiag.compiler-diagnostic-typecheck-tag
-                            (ThreadSafety))
-                          "typecheck: "
-                          spawn-name
-                          " cannot capture cleanup-required resource")))]
-                  ;; A bare-annotated atomic owner is its own proof.
-                  [(and
-                      (tc-atomic-arena-owner-active-id? root key)
-                      (tc-arena-type? ctx (& ty)))
-                    unit]
-                  [(tc-type-signature-lifetime? root (& ty))
-                    (return
-                      (Err
-                        (tc-thread-safe-spawn-capture-message
-                          spawn-name
-                          ctx
-                          name
-                          ty
-                          "scoped-region and lifetime-parameterized values cannot cross thread boundaries")))]
-                  [else
-                    (match (tc-thread-transfer-type-class
-                      ctx
-                      root
-                      (& ty)
-                      (& (Nil))
-                      false)
-                      [(Rejected reason)
+              [norm-key : i64 (tc-env-name-key-id session key)]
+              (unless
+                (tc-name-id-list-contains seen norm-key)
+                (set! seen (tc-name-id-list-add seen norm-key))
+                (when
+                  (tc-expr-uses-free-key-bound?
+                    session
+                    expr-bases
+                    (& body)
+                    norm-key
+                    bound
+                    false)
+                  (let
+                    [name : String
+                      (tc-env-key-name-text-for-session session key)]
+                    (cond
+                      [(tc-expr-uses-free-key-bound?
+                          session
+                          expr-bases
+                          (& body)
+                          norm-key
+                          bound
+                          true)
+                        (return
+                          (Err
+                            (str_cat.str-cat
+                              (cdiag.compiler-diagnostic-typecheck-tag
+                                (ThreadSafety))
+                              "typecheck: "
+                              spawn-name
+                              " lambda cannot assign captured binding")))]
+                      [(tc-ordinary-arena-owner-active-id? root key)
+                        (return
+                          (Err
+                            (str_cat.str-cat
+                              (cdiag.compiler-diagnostic-typecheck-tag
+                                (ThreadSafety))
+                              "typecheck: "
+                              spawn-name
+                              " cannot capture ordinary arena handle `"
+                              name
+                              "`; use arena-make-atomic for a spanning owner")))]
+                      [(tc-cleanup-owner-active-id? root key)
+                        (return
+                          (Err
+                            (str_cat.str-cat
+                              (cdiag.compiler-diagnostic-typecheck-tag
+                                (ThreadSafety))
+                              "typecheck: "
+                              spawn-name
+                              " cannot capture cleanup-required resource")))]
+                      ;; A bare-annotated atomic owner is its own proof.
+                      [(and
+                          (tc-atomic-arena-owner-active-id? root key)
+                          (tc-arena-type? ctx (& ty)))
+                        unit]
+                      [(tc-type-signature-lifetime? root (& ty))
                         (return
                           (Err
                             (tc-thread-safe-spawn-capture-message
@@ -74519,19 +74536,38 @@
                               ctx
                               name
                               ty
-                              reason)))]
-                      [_ unit])]))))])))
+                              "scoped-region and lifetime-parameterized values cannot cross thread boundaries")))]
+                      [else
+                        (match (tc-thread-transfer-type-class
+                          ctx
+                          root
+                          (& ty)
+                          (& (Nil))
+                          false)
+                          [(Rejected reason)
+                            (return
+                              (Err
+                                (tc-thread-safe-spawn-capture-message
+                                  spawn-name
+                                  ctx
+                                  name
+                                  ty
+                                  reason)))]
+                          [_ unit])]))))))])))
   Ok)
 
 (define (tc-thread-safe-spawn-captured-owner-regions-scan-root
   [expr-bases : i64]
   [root : TcTypeEnv]
   [env : TcTypeEnv]
-  [bound : TcStringList]
+  [bound : TcNameIdList]
   [body : ast.AstExpr]
   [owners : TcNameIdList]) : TcNameIdList
   (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-type-env-structural-session root)]
     [cur : TcTypeEnv env]
+    [seen : TcNameIdList Nil]
     [acc : TcNameIdList owners]
     (while true
       (match (tc-type-env-marker-step cur)
@@ -74540,22 +74576,27 @@
         [(Bind key ty rest-env)
           (set! cur rest-env)
           (when
-            (and
-              (tc-env-key-has-name-id? key)
-              (not (tc-env-capture-marker-key? key (& ty)))
-              (tc-expr-uses-free-name-ref?
-                expr-bases
-                (& body)
-                (& (ci.intern-str key))
-                (& bound)
-                false))
-            (set!
-              acc
-              (tc-name-id-list-add-all
-                (if (tc-atomic-arena-owner-active-id? root key)
-                  (tc-name-id-list-add acc key)
-                  acc)
-                (tc-type-atomic-arena-owner-regions root ty))))]))
+            (tc-env-value-binder-key? session key (& ty))
+            (let
+              [norm-key : i64 (tc-env-name-key-id session key)]
+              (unless
+                (tc-name-id-list-contains seen norm-key)
+                (set! seen (tc-name-id-list-add seen norm-key))
+                (when
+                  (tc-expr-uses-free-key-bound?
+                    session
+                    expr-bases
+                    (& body)
+                    norm-key
+                    bound
+                    false)
+                  (set!
+                    acc
+                    (tc-name-id-list-add-all
+                      (if (tc-atomic-arena-owner-active-id? root key)
+                        (tc-name-id-list-add acc key)
+                        acc)
+                      (tc-type-atomic-arena-owner-regions root ty)))))))]))
     acc))
 
 (define (tc-check-thread-safe-spawn-direct-lambda-arg
@@ -74581,7 +74622,9 @@
                   ctx
                   env
                   (tc-type-env-marker-start env)
-                  (tc-param-bound-names params)
+                  (tc-param-bound-key-ids
+                    (tc-context-structural-session ctx)
+                    params)
                   body))
               (Err
                 (str_cat.str-cat
@@ -74663,7 +74706,9 @@
                             expr-bases
                             env
                             (tc-type-env-marker-start env)
-                            (tc-param-bound-names params)
+                            (tc-param-bound-key-ids
+                              (tc-context-structural-session ctx)
+                              (& params))
                             body
                             Nil)))
                       Nil)])]
@@ -79156,7 +79201,16 @@
           declared
           head
           arena-arm
-          (tc-arena-owner-kind-none)
+          (if (>= key 0)
+            (tc-arena-owner-call-kind-ids
+              ctx
+              env
+              key
+              key
+              (if (< arg-count 0)
+                0
+                arg-count))
+            (tc-arena-owner-kind-none))
           TcSliceViewCallKind.None))
       (let
         [arena-owner-kind : i64
@@ -79801,35 +79855,52 @@
     body))
 
 (define (tc-type-env-scoped-lambda-captures-reference-scan
+  [session : cis.InternStructuralSessionHandle]
   [expr-bases : i64]
   [cursor : TcTypeEnvScopedMarkerCursor]
-  [bound : TcStringList]
-  [body : ast.AstExpr]) : bool
+  [bound : TcNameIdList]
+  [body : ast.AstExpr]
+  [seen : TcNameIdList]) : bool
   (match (tc-type-env-scoped-marker-step cursor)
     [(Done) false]
     [(Bind key ty rest-cursor)
-      (if (tc-env-capture-marker-key? key (& ty))
+      (if (not (tc-env-value-binder-key? session key (& ty)))
         (tc-type-env-scoped-lambda-captures-reference-scan
+          session
           expr-bases
           rest-cursor
           bound
-          body)
-        ;; The type first: walking the body for every binder would make
-        ;; classifying nested lambdas cubic in their depth (#10271).
-        (if (and
-          (tc-type-contains-reference? (& ty))
-          (tc-expr-uses-free-name-ref?
-            expr-bases
-            (& body)
-            (& (tc-env-key-name-text key))
-            (& bound)
-            false))
-          true
-          (tc-type-env-scoped-lambda-captures-reference-scan
-            expr-bases
-            rest-cursor
-            bound
-            body)))]))
+          body
+          seen)
+        (let
+          [norm-key : i64 (tc-env-name-key-id session key)]
+          (if (tc-name-id-list-contains seen norm-key)
+            (tc-type-env-scoped-lambda-captures-reference-scan
+              session
+              expr-bases
+              rest-cursor
+              bound
+              body
+              seen)
+            ;; The type first: walking the body for every binder would make
+            ;; classifying nested lambdas cubic in their depth (#10271).
+            (if (and
+              (tc-type-contains-reference? (& ty))
+              (tc-expr-uses-free-key-bound?
+                session
+                expr-bases
+                (& body)
+                norm-key
+                bound
+                false))
+              true
+              (tc-type-env-scoped-lambda-captures-reference-scan
+                session
+                expr-bases
+                rest-cursor
+                bound
+                body
+                (tc-name-id-list-add seen norm-key))))))]))
 
 (define (tc-type-env-scoped-carrier-lambda-captures-reference?
   [expr-bases : i64]
@@ -79838,11 +79909,17 @@
   [body : ast.AstExpr]) : bool
   (begin
     (cfg compile-profile (counters.bump! tc-profile-env-marker-scans))
-    (tc-type-env-scoped-lambda-captures-reference-scan
-      expr-bases
-      (tc-type-env-scoped-carrier-marker-cursor carrier)
-      (tc-param-bound-names params)
-      body)))
+    (let
+      [session : cis.InternStructuralSessionHandle
+        (tc-type-env-structural-session
+          (tc-type-env-scoped-carrier-env (& carrier)))]
+      (tc-type-env-scoped-lambda-captures-reference-scan
+        session
+        expr-bases
+        (tc-type-env-scoped-carrier-marker-cursor carrier)
+        (tc-param-bound-key-ids session params)
+        body
+        Nil))))
 
 (define (tc-ref-capturing-lambda-init?
   [expr-bases : i64]
@@ -80687,7 +80764,9 @@
                     ctx
                     expr-bases
                     (tc-type-env-marker-start env)
-                    (tc-param-bound-names params)
+                    (tc-param-bound-key-ids
+                      (tc-context-structural-session ctx)
+                      (& params))
                     body
                     true
                     Nil))])]
@@ -88083,9 +88162,10 @@
   ;; A spelling query that records the newest free runtime binder.
   (Captures spec.SpecLocalScope (MutPtr i64))
   (SourceIds cis.InternStructuralSessionHandle i64 i64)
-  ;; One environment key (`tc-env-name-key-id`): a binder is told apart from
-  ;; a same-spelled one by its hygiene identity, as scope lookup does.
-  (Keys cis.InternStructuralSessionHandle i64))
+  ;; One environment key (`tc-env-name-key-id`) and `sets-only?`: a binder is
+  ;; told apart from a same-spelled one by its hygiene identity, as scope
+  ;; lookup does.
+  (Keys cis.InternStructuralSessionHandle i64 bool))
 
 (defenum TcFreeVarBound
   (Names TcStringList)
@@ -88121,7 +88201,7 @@
               items
               (tc-env-key-source-id-or-neg session name-id)))]
         [_ bound])]
-    [(Keys session _)
+    [(Keys session _ _)
       (match bound
         [(Keys items)
           (Keys
@@ -88279,7 +88359,7 @@
       (tc-free-var-text-matches? query bound var-name false)]
     [(SourceIds session target-1 target-2)
       (tc-free-var-source-id-matches? session target-1 target-2 bound var-name)]
-    [(Keys session target)
+    [(Keys session target _)
       (tc-free-var-key-matches?
         target
         bound
@@ -88459,7 +88539,7 @@
   (match expr
     [(Var var-name)
       (match query
-        [(Names _ true) false]
+        [(or (Names _ true) (Keys _ _ true)) false]
         [(or (Names _ false) (Captures _ _))
           (tc-free-var-text-matches? query bound var-name true)]
         [(SourceIds session target-1 target-2)
@@ -88469,7 +88549,7 @@
             target-2
             bound
             var-name)]
-        [(Keys session target)
+        [(Keys session target false)
           (tc-free-var-key-matches?
             target
             bound
@@ -88601,6 +88681,18 @@
                 (& (ast.ast-expr-segment-bases-get expr-bases place-box)))
                 [(Some root-id)
                   (tc-free-var-exact-matches? query bound root-id)]
+                [(No) false]))]
+          [(Keys session target sets-only?)
+            (and
+              sets-only?
+              (match (tc-move-root-projection-var-id
+                expr-bases
+                (& (ast.ast-expr-segment-bases-get expr-bases place-box)))
+                [(Some root-id)
+                  (tc-free-var-key-matches?
+                    target
+                    bound
+                    (tc-free-var-root-key session root-id))]
                 [(No) false]))]
           [_ false])
         (tc-expr-children-use-free-var? expr-bases expr query bound child-ids))]
@@ -88821,26 +88913,24 @@
     [bound-set : TcFreeVarBound (Names bound)]
     (tc-expr-uses-free-var? expr-bases expr (& query) (& bound-set))))
 
-;; Single-name entry points over the name-set walkers above.
-(define (tc-expr-uses-free-name-ref?
-  [expr-bases : i64]
-  [expr : (& ast.AstExpr)]
-  [name : (& str)]
-  [bound : (& bound TcStringList)]
-  [sets-only? : bool]) : bool
-  (tc-expr-uses-free-names?
-    expr-bases
-    expr
-    (One (string.copy name))
-    (tc-string-list-copy-ref bound)
-    sets-only?))
-
+;; Single-name entry point over the name-set walkers above.
 (define (tc-expr-uses-free-name?
   [expr-bases : i64]
   [expr : (& ast.AstExpr)]
   [name : String]
   [bound : TcStringList]) : bool
   (tc-expr-uses-free-names? expr-bases expr (One name) bound false))
+
+(define (tc-param-bound-key-ids
+  [session : cis.InternStructuralSessionHandle]
+  [params : (& ast.AstParamList)]) : TcNameIdList
+  (let
+    [out : TcNameIdList TcNameIdList.Nil]
+    (for [index (iterator.range 0 (ast.ast-param-list-len params))]
+      (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
+        [(Param name _ _)
+          (set! out (tc-name-id-list-add out (tc-env-name-key-id session name)))]))
+    out))
 
 ;; The id rule for a dot-free target text: the source-name id of an env key,
 ;; or -1 when the key's display can never equal the target. Pool ids render
@@ -88861,24 +88951,37 @@
         -1)]
     [else -1]))
 
-;; Same shadowing rules as `tc-expr-uses-free-name?`, but the target is one or
-;; two source-name ids matched in a single walk and the bound set is keyed by
-;; source-name id (the exact id form of the string-keyed set for the dot-free
-;; target texts the compat prescan uses).
+;; Whether `expr` uses (or, with `sets-only?`, assigns/mutably borrows) the
+;; binder whose environment key is `key` where `bound` does not shadow it.
+;; Unlike the spelling walks, a macro's hygienic binder and a caller's binder
+;; of the same spelling stay distinct.
+(define (tc-expr-uses-free-key-bound?
+  [session : cis.InternStructuralSessionHandle]
+  [expr-bases : i64]
+  [expr : (& ast.AstExpr)]
+  [key : i64]
+  [bound : TcNameIdList]
+  [sets-only? : bool]) : bool
+  (let
+    [query : TcFreeVarQuery (Keys session key sets-only?)]
+    [bound-set : TcFreeVarBound (Keys bound)]
+    (tc-expr-uses-free-var? expr-bases expr (& query) (& bound-set))))
+
 ;; Whether `expr` reads the binder whose environment key is `key` where
-;; `params` does not shadow it. Unlike the spelling walks, a macro's hygienic
-;; binder and a caller's binder of the same spelling stay distinct.
+;; `params` does not shadow it.
 (define (tc-expr-uses-free-key?
   [session : cis.InternStructuralSessionHandle]
   [expr-bases : i64]
   [expr : (& ast.AstExpr)]
   [key : i64]
   [params : (& params ast.AstParamList)]) : bool
-  (let
-    [query : TcFreeVarQuery (Keys session key)]
-    [bound-set : TcFreeVarBound
-      (tc-free-var-bound-add-params (& query) params (Keys TcNameIdList.Nil))]
-    (tc-expr-uses-free-var? expr-bases expr (& query) (& bound-set))))
+  (tc-expr-uses-free-key-bound?
+    session
+    expr-bases
+    expr
+    key
+    (tc-param-bound-key-ids session params)
+    false))
 
 (define (tc-expr-uses-free-source-id?
   [session : cis.InternStructuralSessionHandle]
@@ -89193,10 +89296,14 @@
 (define (tc-type-env-scoped-carrier-check-lambda-region-captures-scan
   [expr-bases : i64]
   [carrier : (& TcTypeEnvScopedCarrier)]
-  [bound : TcStringList]
+  [bound : TcNameIdList]
   [body : ast.AstExpr]
   [allow-immutable-reference-captures : bool]) : ResultTcUnit
   (let
+    [env : TcTypeEnv (tc-type-env-scoped-carrier-env carrier)]
+    [session : cis.InternStructuralSessionHandle
+      (tc-type-env-structural-session env)]
+    [seen : TcNameIdList Nil]
     [index : i64 (- (tc-type-env-scoped-stack-len (& carrier.sidecar.stack)) 1)]
     (while (>= index 0)
       (let
@@ -89205,59 +89312,57 @@
         [key : i64 slot.name-id]
         [ty : ast.AstType slot.ty]
         (-= index 1)
-        (unless
-          (tc-env-capture-marker-key? key (& ty))
+        (when
+          (tc-env-value-binder-key? session key (& ty))
           (let
-            [name : String (tc-env-key-name-text key)]
-            (when
-              (tc-expr-uses-free-name-ref?
-                expr-bases
-                (& body)
-                (& name)
-                (& bound)
-                false)
-              (cond
-                [(tc-cleanup-owner-active-id?
-                    (tc-type-env-scoped-carrier-env carrier)
-                    key)
-                  (return
-                    (tc-err-unit
-                      (ResourceOwnership)
-                      "typecheck: lambda cannot capture cleanup-required resource; resource value would escape"))]
-                [(and
-                    (not allow-immutable-reference-captures)
-                    (tc-type-pred-any? (& ty) 3 0))
-                  (return
-                    (tc-err-unit
-                      (RegionEscape)
-                      "typecheck: lambda cannot capture mutable reference; reference value would escape lexical scope"))]
-                [(tc-type-contains-reference? (& ty))
-                  (unless
-                    (or
-                      allow-immutable-reference-captures
-                      (tc-type-regions-all-atomic-arena-owners?
-                        (tc-type-env-scoped-carrier-env carrier)
-                        ty))
+            [norm-key : i64 (tc-env-name-key-id session key)]
+            (unless
+              (tc-name-id-list-contains seen norm-key)
+              (set! seen (tc-name-id-list-add seen norm-key))
+              (when
+                (tc-expr-uses-free-key-bound?
+                  session
+                  expr-bases
+                  (& body)
+                  norm-key
+                  bound
+                  false)
+                (cond
+                  [(tc-cleanup-owner-active-id? env key)
+                    (return
+                      (tc-err-unit
+                        (ResourceOwnership)
+                        "typecheck: lambda cannot capture cleanup-required resource; resource value would escape"))]
+                  [(and
+                      (not allow-immutable-reference-captures)
+                      (tc-type-pred-any? (& ty) 3 0))
                     (return
                       (tc-err-unit
                         (RegionEscape)
-                        "typecheck: lambda cannot capture immutable reference; reference value would escape lexical scope")))]
-                [(tc-type-contains-any-region (& ty))
-                  (unless
-                    (tc-type-regions-all-atomic-arena-owners?
-                      (tc-type-env-scoped-carrier-env carrier)
-                      ty)
-                    (return
-                      (tc-err-unit
-                        (RegionEscape)
-                        "typecheck: lambda cannot capture region-tagged value; region value would escape")))]
-                [else unit])))))))
+                        "typecheck: lambda cannot capture mutable reference; reference value would escape lexical scope"))]
+                  [(tc-type-contains-reference? (& ty))
+                    (unless
+                      (or
+                        allow-immutable-reference-captures
+                        (tc-type-regions-all-atomic-arena-owners? env ty))
+                      (return
+                        (tc-err-unit
+                          (RegionEscape)
+                          "typecheck: lambda cannot capture immutable reference; reference value would escape lexical scope")))]
+                  [(tc-type-contains-any-region (& ty))
+                    (unless
+                      (tc-type-regions-all-atomic-arena-owners? env ty)
+                      (return
+                        (tc-err-unit
+                          (RegionEscape)
+                          "typecheck: lambda cannot capture region-tagged value; region value would escape")))]
+                  [else unit]))))))))
   Ok)
 
 (define (tc-type-env-scoped-carrier-check-lambda-region-captures
   [expr-bases : i64]
   [carrier : TcTypeEnvScopedCarrier]
-  [bound : TcStringList]
+  [bound : TcNameIdList]
   [body : ast.AstExpr]
   [allow-immutable-reference-captures : bool]) : ResultTcUnit
   (begin
@@ -89272,7 +89377,7 @@
 (define (tc-check-lambda-region-captures-scan
   [expr-bases : i64]
   [env : TcTypeEnv]
-  [bound : TcStringList]
+  [bound : TcNameIdList]
   [body : ast.AstExpr]
   [allow-immutable-reference-captures : bool]) : ResultTcUnit
   (tc-type-env-scoped-carrier-check-lambda-region-captures
@@ -89290,7 +89395,7 @@
   (tc-check-lambda-region-captures-scan
     expr-bases
     env
-    (tc-param-bound-names params)
+    (tc-param-bound-key-ids (tc-type-env-structural-session env) params)
     body
     false))
 
@@ -89302,7 +89407,7 @@
   (tc-check-lambda-region-captures-scan
     expr-bases
     env
-    (tc-param-bound-names params)
+    (tc-param-bound-key-ids (tc-type-env-structural-session env) params)
     body
     true))
 
@@ -109020,10 +109125,10 @@
   [ctx : TcContext]
   [expr-bases : i64]
   [env : TcTypeEnv]
-  [bound : TcStringList]
+  [bound : TcNameIdList]
   [body : ast.AstExpr]
   [move-only? : bool]
-  [seen : TcStringList]) : bool
+  [seen : TcNameIdList]) : bool
   (match (tc-type-env-marker-step env)
     [(Done) false]
     [(Cache rest-env)
@@ -109037,12 +109142,11 @@
         seen)]
     [(Bind key ty rest-env)
       (let
-        [name : String (tc-env-key-name-text key)]
+        [session : cis.InternStructuralSessionHandle
+          (tc-context-structural-session ctx)]
         (cond
           [(= key (tc-default-boundary-id)) false]
-          [(or
-              (tc-env-capture-marker-key? key (& ty))
-              (tc-string-list-contains-ref (& seen) (& name)))
+          [(not (tc-env-value-binder-key? session key (& ty)))
             (tc-lambda-capture-scan?
               ctx
               expr-bases
@@ -109051,26 +109155,40 @@
               body
               move-only?
               seen)]
-          ;; The type first, as in
-          ;; `tc-type-env-scoped-lambda-captures-reference-scan`.
-          [(and
-              (or (not move-only?) (tc-type-move-only? ctx ty))
-              (tc-expr-uses-free-name-ref?
-                expr-bases
-                (& body)
-                (& name)
-                (& bound)
-                false))
-            true]
           [else
-            (tc-lambda-capture-scan?
-              ctx
-              expr-bases
-              rest-env
-              bound
-              body
-              move-only?
-              (tc-string-list-add seen name))]))]))
+            (let
+              [norm-key : i64 (tc-env-name-key-id session key)]
+              (cond
+                [(tc-name-id-list-contains seen norm-key)
+                  (tc-lambda-capture-scan?
+                    ctx
+                    expr-bases
+                    rest-env
+                    bound
+                    body
+                    move-only?
+                    seen)]
+                ;; The type first, as in
+                ;; `tc-type-env-scoped-lambda-captures-reference-scan`.
+                [(and
+                    (or (not move-only?) (tc-type-move-only? ctx ty))
+                    (tc-expr-uses-free-key-bound?
+                      session
+                      expr-bases
+                      (& body)
+                      norm-key
+                      bound
+                      false))
+                  true]
+                [else
+                  (tc-lambda-capture-scan?
+                    ctx
+                    expr-bases
+                    rest-env
+                    bound
+                    body
+                    move-only?
+                    (tc-name-id-list-add seen norm-key))]))]))]))
 
 (define (tc-borrow-check-move-message [path : (& str)]) : String
   (str_cat.str-cat
@@ -122088,6 +122206,8 @@
           (unsafe
             (arena.from-raw-handle owner))
           (let
+            [session : cis.InternStructuralSessionHandle
+              (tc-context-structural-session ctx)]
             [bindings : ast.AstLetBindingList (ast.ast-let-binding-list-new)]
             [cur : TcTypeEnv (tc-type-env-marker-start env)]
             (while true
@@ -122097,9 +122217,7 @@
                 [(Bind key ty rest-env)
                   (set! cur rest-env)
                   (when
-                    (and
-                      (tc-env-key-has-name-id? key)
-                      (not (tc-env-capture-marker-key? key (& ty))))
+                    (tc-env-value-binder-key? session key (& ty))
                     (ast.ast-let-binding-list-push
                       (&mut bindings)
                       (ast.AstLetBinding.Binding key (Some (deref (& ty))) -1)))]))
