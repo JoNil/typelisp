@@ -1,0 +1,139 @@
+# Regression (#12937): `with` cleanup naming an imported package's top-level
+# function variable (`lib.closer`), mutable global fn variable, capturing
+# closure global, same-module global fn variable inside the dependency, plus
+# direct-fn and local-fn-var neighbors, across -O0/-O1/-O2/-Os on both prebuilt
+# and `--no-prebuilt-stdlib` routes.
+do none
+target -
+opt 0 1 2 s
+
+case with-global-fn-cleanup-package
+file lib/typelisp.pkg
+(package
+  (name "lib")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(module lib.src.lib)
+
+(define trace : i64
+  0)
+
+(define (push-trace [v : i64]) : unit
+  (set! trace (+ (* trace 10) v)))
+
+(define (reset-trace!) : unit
+  (set! trace 0))
+
+(define (observed) : i64
+  trace)
+
+(define (close-direct [n : i64]) : unit
+  (push-trace n))
+
+(define (close-alt [n : i64]) : unit
+  (push-trace (+ n 4)))
+
+(define (make-capturing [bias : i64]) : (-> i64 unit)
+  (lambda ([n : i64]) : unit
+    (push-trace (+ n bias))))
+
+(define closer : (-> i64 unit)
+  close-direct)
+
+(define mut-closer : (-> i64 unit)
+  close-direct)
+
+(define capturing-closer : (-> i64 unit)
+  (make-capturing 5))
+
+(define (swap-mut-closer!) : unit
+  (set! mut-closer close-alt))
+
+(define (reset-mut-closer!) : unit
+  (set! mut-closer close-direct))
+
+(define (run-internal-with) : unit
+  (with ([n 6 closer]) unit))
+end-file
+file app/typelisp.pkg
+(package
+  (name "app")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (lib "../lib")))
+end-file
+file app/src/main.tl
+(import lib.src.lib as lib)
+
+(define (early-return-check) : i64
+  (let
+    [local-closer : (-> i64 unit) lib.close-direct]
+    (with
+      ([a 1 lib.closer]
+       [b 2 lib.mut-closer]
+       [c 3 local-closer]
+       [d 4 lib.close-direct])
+      (lib.swap-mut-closer!)
+      (return 99))))
+
+(define (early-break-check) : unit
+  (let
+    [i : i64 0]
+    (while (< i 2)
+      (with
+        ([x 2 lib.mut-closer]
+         [y 3 lib.capturing-closer])
+        (lib.reset-mut-closer!)
+        (set! i (+ i 1))
+        (break)))))
+
+(define (main) : i64
+  (begin
+    ;; 1. Imported qualified unread global fn var `lib.closer`
+    (lib.reset-trace!)
+    (with ([n 1 lib.closer]) unit)
+    (when (!= (lib.observed) 1) (return 1))
+    ;; 2. Imported capturing closure global `lib.capturing-closer` (2 + 5 = 7)
+    (lib.reset-trace!)
+    (with ([n 2 lib.capturing-closer]) unit)
+    (when (!= (lib.observed) 7) (return 2))
+    ;; 3. Multi-binding + early return + mutation in body:
+    ;;    reverse order: d=4, c=3, b=2 (snapshot close-direct), a=1 -> 4321
+    (lib.reset-trace!)
+    (lib.reset-mut-closer!)
+    (let
+      [r : i64 (early-return-check)]
+      (when (!= r 99) (return 3))
+      (when (!= (lib.observed) 4321) (return 4)))
+    ;; 4. After swap, `lib.mut-closer` is `close-alt`; early break resets it in
+    ;;    body but entry snapshot still runs `close-alt` (2+4=6), after
+    ;;    `y` runs `lib.capturing-closer` (3+5=8) -> 86
+    (lib.reset-trace!)
+    (early-break-check)
+    (when (!= (lib.observed) 86) (return 5))
+    ;; 5. Same-module global fn var inside dependency `lib`
+    (lib.reset-trace!)
+    (lib.run-internal-with)
+    (if (= (lib.observed) 6)
+      42
+      6)))
+end-file
+step build-prebuilt-route
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+stdout contains Built
+stderr empty
+step run-prebuilt-route
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step build-source-route
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+stdout contains Built
+stderr empty
+step run-source-route
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
