@@ -16642,10 +16642,28 @@
         [z? : bool (>= p.lane half)]
         [first? : bool (= p.lane 0)]
         [elems : i64 (load-ptr! b ctx pi (& p.base) ctx.s2)]
-        [index : i64 (load-ptr! b ctx pi (& p.index) ctx.s1)]
+        [size : i64 (elem-bytes (elem-of (& p.ty)))]
+        ;; A constant index is a part of the address.
+        [fixed : i64
+          (match (& p.index)
+            [(I64 k)
+              (if (and (> size 2) (>= k 0) (<= k 268435455))
+                (* k size)
+                -1)]
+            [_ -1])]
+        [index : i64
+          (if (>= fixed 0)
+            no-reg
+            (load-ptr! b ctx pi (& p.index) ctx.s1))]
+        [from : MirAddr
+          (if (>= fixed 0)
+            (MirAddr true false elems no-reg 0 fixed)
+            (MirAddr true false elems index (pick dword? 2 3) 0))]
         [into : i64 (pick first? 0 (vin! b ctx ins (& p.into)))]
         [x : i64 (pick first? d 1)]
-        (when (or (< d 0) (< elems 0) (< index 0) (< into 0)) (return false))
+        (when
+          (or (< d 0) (< elems 0) (and (< fixed 0) (< index 0)) (< into 0))
+          (return false))
         (when
           (= (elem-bytes (elem-of (& p.ty))) 2)
           (when (or (!= ctx.vw 16) (< ctx.s1 0)) (return false))
@@ -16665,7 +16683,7 @@
             into
             p.lane
             dword?
-            (MirAddr true false elems index (pick dword? 2 3) 0))
+            from)
           (return true))
         (vec-mem!
           b
@@ -16675,7 +16693,7 @@
             [else (pick dword? vf.vpbroadcastd vf.vpbroadcastq)])
           x
           0
-          (MirAddr true false elems index (pick dword? 2 3) 0))
+          from)
         (cond
           [first? unit]
           [z?

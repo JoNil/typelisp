@@ -24,10 +24,14 @@ file loops.tl
 (define (shifted [a : (& (Slice i64))] [s : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
   (foreach ([i : i64 0 n])
     (set! (array-ref o i) (array-ref a (+ i (array-ref s (program-index)))))))
+(define (turned [a : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (array-ref a (- (- (program-count) 1) (program-index))))))
 (define (main) : i64
   (let [a (make-array i32 24)] [b (make-array i32 24)] [s (make-array i64 24)] [o (make-array i32 24)] [p (make-array i64 24)]
     (shuffled (& a) (& b) (& s) (&mut o) 16)
     (shifted (& s) (& s) (&mut p) 16)
+    (turned (& s) (&mut p) 16)
     7))
 end-file
 
@@ -65,6 +69,16 @@ in fn _tl_loops_shifted
 narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_next[.][0-9]+:$
 not-match vpaddq|paddq
 not-match movdqu [^,]*, [^,]*%rsp
+
+# Each lane loads from a fixed address.
+case lane-forms-turned
+source {{work}}/loops.tl
+mode sse2
+opt 2
+in fn _tl_loops_turned
+narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_next[.][0-9]+:$
+contains movsd 8(%rdi)
+contains movsd (%rdi)
 
 case lane-forms-kept
 source tests/spmd/lane_forms_trap.tl
