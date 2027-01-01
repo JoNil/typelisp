@@ -3739,9 +3739,10 @@
       [wide-header : i64 (fresh-label! (&mut g) "foreach_group_header")]
       [wide-body : i64 -1]
       [wide-blocks : i64 0]
-      ;; Each loop tests again at its end, which saves a jump back for each gang.
-      [latch : i64 (fresh-label! (&mut g) "foreach_gang_next")]
-      [wide-latch : i64 (fresh-label! (&mut g) "foreach_group_next")]
+      ;; A loop that gangs leave from inside tests again at its end, in a block of its own,
+      ;; which saves a jump back for each gang. The optimizer turns and unrolls the others.
+      [latch : i64 header]
+      [wide-latch : i64 wide-header]
       (match (& g.loop.fold)
         [(Some fold)
           (set! masks? false)
@@ -3769,6 +3770,9 @@
           (gang-body! (&mut g) (No))
           (when (gave-up? (& g)) (return (Unsupported g.why))))
         (emit! (&mut g) (Mov index (Var wide) (I64)))
+        (when
+          (> g.blocks.len 0)
+          (set! wide-latch (fresh-label! (&mut g) "foreach_group_next")))
         (end-block! (&mut g) (Jump wide-latch) header)
         (set! wide-blocks g.blocks.len)
         (set! g.copies 1)
@@ -3782,6 +3786,9 @@
         (reorders? (& g))
         (return (Unsupported "accesses that a gang would reorder")))
       (emit! (&mut g) (Mov index (Var next) (I64)))
+      (when
+        (> g.blocks.len wide-blocks)
+        (set! latch (fresh-label! (&mut g) "foreach_gang_next")))
       (end-block! (&mut g) (Jump latch) header)
       (let
         [guard : Guard (Guard (ir.compiler-ir-instr-builder-new) (Bool true))]
@@ -3861,22 +3868,26 @@
                   (ir.compiler-ir-block-builder-push!
                     (&mut g.blocks)
                     (owned_view.compiler-owned-element-view (& gangs.slots) i)))
-                (set! g.label wide-latch)
-                (gang-test!
-                  (&mut g)
-                  (* group g.lanes)
-                  stop
-                  wide
-                  wide-fits
-                  wide-body
-                  header)))
+                (when
+                  (!= wide-latch wide-header)
+                  (set! g.label wide-latch)
+                  (gang-test!
+                    (&mut g)
+                    (* group g.lanes)
+                    stop
+                    wide
+                    wide-fits
+                    wide-body
+                    header))))
             (gang-test! (&mut g) g.lanes stop next fits body rest)
             (for [i (iterator.range wide-blocks full)]
               (ir.compiler-ir-block-builder-push!
                 (&mut g.blocks)
                 (owned_view.compiler-owned-element-view (& gangs.slots) i)))
-            (set! g.label latch)
-            (gang-test! (&mut g) g.lanes stop next fits body rest)
+            (when
+              (!= latch header)
+              (set! g.label latch)
+              (gang-test! (&mut g) g.lanes stop next fits body rest))
             (when
               masks?
               (emit! (&mut g) (ir.ir-binop more Lt (Var index) end (I64)))
