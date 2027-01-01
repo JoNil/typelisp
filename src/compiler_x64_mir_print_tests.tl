@@ -3,7 +3,6 @@
 (import compiler_abi as abi)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
-(import compiler_backend_program_data as be_data)
 (import compiler_ir_types as ir_types)
 (import compiler_object_archive as archive)
 (import compiler_x64_mir_debug as mir_dbg)
@@ -1994,8 +1993,9 @@
       (mir_obj.mir-fn-builder-commit! sink "dso_fault" fn-sec? false 1 (& b))
       (let
         [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
-        [so-asm (mir_print.mir-object-unit-print-asm-with-mode (& u) true)]
         [exe-asm (mir_print.mir-object-unit-print-asm (& u))]
+        [_shared : unit (set! u.shared-object true)]
+        [so-asm (mir_print.mir-object-unit-print-asm (& u))]
         (test.assert-true
           (string.contains
             (& so-asm)
@@ -2011,7 +2011,8 @@
           "shared-object printer keeps read-only backtrace string section")
         (test.assert-true
           (string.contains (& exe-asm) "tl_backtrace_map_data")
-          "executable printer keeps tl_backtrace_map_data")))))
+          "executable printer keeps tl_backtrace_map_data")
+        (assert-roundtrip-identical! (& u) false "shared-object-backtrace")))))
 
 (test
   mir-print-int-literal-pool-roundtrip-parity
@@ -2352,7 +2353,7 @@
             "cmp-mr-reg-mem-elf"))))))
 
 (test
-  mir-print-tls-current-arena-roundtrip-and-shared-object
+  mir-print-tls-current-arena-roundtrip
   (for [c (iterator.range 0 2)]
     (let
       [coff? : bool (= c 1)]
@@ -2415,29 +2416,7 @@
               (string.contains
                 (& printed)
                 "    leaq __tl_null_arena(%rip), %r11\n    testq %rdi, %rdi\n    cmovzq %r11, %rdi\n    movq %rdi, %fs:tl_current_arena@tpoff\n")
-              "Linux TLS store prints exact @tpoff external-runtime sequence")
-            (match (be_data.compiler-backend-shared-object-assembly
-              (string.copy (& printed)))
-              [(Ok so-buf)
-                (let
-                  [so-asm : String (text_buf.render so-buf)]
-                  (test.assert-true
-                    (string.contains
-                      (& so-asm)
-                      "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %fs:(%rax), %rax\n")
-                    "shared-object rewrites MIR TLS load to initial-exec @gottpoff")
-                  (test.assert-true
-                    (string.contains
-                      (& so-asm)
-                      "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n")
-                    "shared-object rewrites MIR TLS store to initial-exec @gottpoff")
-                  (test.assert-true
-                    (not (string.contains (& so-asm) "@tpoff"))
-                    "shared-object leaves no local-exec @tpoff"))]
-              [(Err _)
-                (test.assert-true
-                  false
-                  "shared-object rewrite of MIR TLS sequence must succeed")])))
+              "Linux TLS store prints exact @tpoff external-runtime sequence")))
         (assert-roundtrip-identical!
           (& u)
           false

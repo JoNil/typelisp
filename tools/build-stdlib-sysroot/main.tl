@@ -444,6 +444,7 @@
             sink
             (& features)
             false
+            false
             true
             "__tl_null_arena")
           (common.compiler-backend-runtime-replace-ref

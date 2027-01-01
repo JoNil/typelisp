@@ -5508,7 +5508,7 @@ entry:
                   ": "
                   (string.copy check)))]))])
     (arena.destroy-safe! scratch)
-    (be_debug.compiler-backend-emit-abort-bounds! sink target)
+    (be_debug.compiler-backend-emit-abort-bounds! sink target false)
     (mir_obj.mir-data-sink-finish
       sink
       (text_buf.append
@@ -5898,7 +5898,7 @@ entry:
             [(Some _) unit]
             [(None) (io.panic "Linux abort span-index probe missed MIR")]))])
     (arena.destroy-safe! scratch)
-    (be_debug.compiler-backend-emit-abort-bounds! sink target)
+    (be_debug.compiler-backend-emit-abort-bounds! sink target false)
     (mir_obj.mir-data-sink-finish
       sink
       (text_buf.append
@@ -19273,13 +19273,7 @@ entry:
         (>= lea-ext-count 3)
         "shared-object extern global loads/stores/addrof materialize via lea-sym")
       (let
-        [asm : String
-          (match (backend.compiler-backend-print-mir-asm
-            st
-            (be_state.CompilerBackendTarget.Linux)
-            (& u))
-            [(Ok s) s]
-            [(Err d) (io.panic (deref d).message)])]
+        [asm : String (mir_print.mir-object-unit-print-asm (& u))]
         (test.assert-true
           (string.contains (& asm) "ext_val@GOTPCREL(%rip)")
           "shared-object finalizer rewrites ext_val lea-sym to GOTPCREL")
@@ -20221,13 +20215,7 @@ entry:
                     (profile_state.compiler-profile-state-new))
                     [(Ok u) u]
                     [(Err d) (io.panic (deref d).message)])]
-                [so-asm
-                  (match (backend.compiler-backend-print-mir-asm
-                    st
-                    (be_state.CompilerBackendTarget.Linux)
-                    (& u))
-                    [(Ok asm) asm]
-                    [(Err d) (io.panic (deref d).message)])]
+                [so-asm (mir_print.mir-object-unit-print-asm (& u))]
                 (test.assert-true
                   (>= (unit-fn-frame (& u) "tls_roundtrip") 0)
                   "shared-object admits MIR tls_roundtrip")
@@ -20347,13 +20335,7 @@ entry:
             (profile_state.compiler-profile-state-new))
             [(Ok u) u]
             [(Err d) (io.panic (deref d).message)])]
-        [so-asm
-          (match (backend.compiler-backend-print-mir-asm
-            st
-            (be_state.CompilerBackendTarget.Linux)
-            (& u))
-            [(Ok asm) asm]
-            [(Err d) (io.panic (deref d).message)])]
+        [so-asm (mir_print.mir-object-unit-print-asm (& u))]
         (test.assert-true
           (>= (unit-fn-frame (& u) "so_store_ext_str") 0)
           "shared-object admits extern String global Store")
@@ -20417,13 +20399,7 @@ entry:
                     (profile_state.compiler-profile-state-new))
                     [(Ok u) u]
                     [(Err d) (io.panic (deref d).message)])]
-                [asm
-                  (match (backend.compiler-backend-print-mir-asm
-                    st
-                    (be_state.CompilerBackendTarget.Linux)
-                    (& u))
-                    [(Ok asm) asm]
-                    [(Err d) (io.panic (deref d).message)])]
+                [asm (mir_print.mir-object-unit-print-asm (& u))]
                 (test.assert-true
                   (>= (unit-fn-frame (& u) "fill_all") 0)
                   "fill_all emitted via MIR")
@@ -20615,13 +20591,7 @@ entry:
       (test.assert-true saw-cmp? "so_fp_cmp_spill lowered via MIR")
       (test.assert-true saw-store? "so_fp_store lowered via MIR")
       (let
-        [asm : String
-          (match (backend.compiler-backend-print-mir-asm
-            st
-            (be_state.CompilerBackendTarget.Linux)
-            (& u))
-            [(Ok s) s]
-            [(Err d) (io.panic (deref d).message)])]
+        [asm : String (mir_print.mir-object-unit-print-asm (& u))]
         (test.assert-true
           (string.contains (& asm) "ext_fa@GOTPCREL(%rip)")
           "PIC FP extern ext_fa rewrites to GOTPCREL")

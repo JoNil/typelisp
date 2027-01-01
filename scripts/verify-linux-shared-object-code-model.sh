@@ -189,7 +189,9 @@ run_shared_object_job() {
     _job=$1
     case "$_job" in
         batch-*)
-            TYPELISP_BACKEND_CODE_MODEL=shared-object "$COMPILER" compile \
+            # Each object must also match what its printed assembly assembles to.
+            TYPELISP_VERIFY_MIR_PRINT=1 \
+                TYPELISP_BACKEND_CODE_MODEL=shared-object "$COMPILER" compile \
                 --batch "$COMPILE_CHUNKS_DIR/$_job.txt" \
                 --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" \
                 > "$COMPILE_CHUNKS_DIR/$_job.stdout" 2> "$COMPILE_CHUNKS_DIR/$_job.stderr" || return "$?"

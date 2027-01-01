@@ -814,7 +814,9 @@
             field-off
             4
             (- len field-at)
-            9
+            (if (string.eq modifier "GOTPCREL")
+              (gotpcrel-type (& s.raw) at (+ at field-at))
+              9)
             intent
             (sym.Expression sym-id -1 addend (string.copy modifier)))))
       (Ok unit))))

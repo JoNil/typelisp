@@ -46,6 +46,7 @@
 (import compiler_load as load)
 (import compiler_intern as ci)
 (import compiler_lower as lower)
+(import compiler_x64_mir_print as mir_print)
 (import compiler_optimize as opt)
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -668,6 +669,60 @@
         output-path
         (compiler_driver_core.compiler-driver-state-owned-lower-state state)))))
 
+;; Write an emitted file's assembly and, from the unit it prints, its object.
+;; A failure to write the object keeps the assembly.
+(define (compile-cli-write-assembly-and-object
+  [state : (& compiler_driver_core.CompilerDriverState)]
+  [emitted : compiler_driver_core.CompilerDriverEmitted]
+  [assembly-path : String]
+  [object-path : (& str)]
+  [target : be_state.CompilerBackendTarget])
+  (:cold) : i64
+  (match emitted
+    [(Emitted (MirObject unit-out) advisories)
+      (let
+        [status : i64
+          (compile-cli-write-buffer-result-with-ir-verification
+            state
+            (Ok
+              (mir_print.mir-object-unit-print-asm-buf (& unit-out))
+              advisories)
+            (string.copy (& assembly-path))
+            target)]
+        (when (!= status 0) (return status))
+        (match (events.compiler-phase
+          "assemble"
+          (& assembly-path)
+          (with-scratch
+            (mir_print.emit-obj
+              (& unit-out)
+              target
+              (& assembly-path)
+              object-path)))
+          [(Ok)
+            (compiler_driver_core.compiler-driver-report-compile-written
+              target
+              "object"
+              object-path)
+            0]
+          [(Err message)
+            (events.report-error (str_cat.str-cat message "\n"))
+            (compile-cli-batch-remove-object object-path)
+            1]))]
+    [(Emitted (Buffer output) advisories)
+      (compile-cli-write-buffer-result-with-ir-verification
+        state
+        (Ok output advisories)
+        assembly-path
+        target)]
+    [(Emitted (Err diagnostic) advisories)
+      (compile-cli-write-buffer-result-with-ir-verification
+        state
+        (Err diagnostic advisories)
+        assembly-path
+        target)]
+    [_ (io.panic "compile: unexpected emit result")]))
+
 (define (compile-cli-write-pic-result-with-ir-verification
   [state : (& compiler_driver_core.CompilerDriverState)]
   [result : compiler_driver_core.ResultCompilerDriverPic]
@@ -702,6 +757,8 @@
   [state : (&mut compiler_driver_core.CompilerDriverState)]
   [input-path : (& str)]
   [output-path : String]
+  ;; The object to write beside the assembly, or "".
+  [object-path : (& str)]
   [emit-ir : bool]
   [pic : bool]
   ;; lint-allow: unused-variable
@@ -860,8 +917,11 @@
                               output-path
                               target))
                           (let
-                            [emitted : compiler_driver_core.ResultCompilerDriverBuffer
-                              (compiler_driver_core.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
+                            [emitted : compiler_driver_core.CompilerDriverEmitted
+                              (compiler_driver_core.compiler-driver-state-emit-file-with-target-roots-level-mode-and-cfg
+                                (if (string.eq object-path "")
+                                  (compiler_driver_core.CompilerDriverOutputRoute.Buffer)
+                                  (compiler_driver_core.CompilerDriverOutputRoute.MirObject))
                                 state
                                 input-path
                                 target
@@ -871,10 +931,11 @@
                                 backend-mode
                                 emit-cfgs
                                 (not request.no-entry))]
-                            (compile-cli-write-buffer-result-with-ir-verification
+                            (compile-cli-write-assembly-and-object
                               state
                               emitted
                               output-path
+                              object-path
                               target))))))]
                 (opt.compiler-opt-debug-leave! previous-debug)
                 (compiler_driver_core.compiler-driver-state-capture-session-floors!
@@ -1614,30 +1675,6 @@
           "\n"))
       1]))
 
-(define (compile-cli-batch-assemble-object
-  [target : be_state.CompilerBackendTarget]
-  [assembly-path : (& str)]
-  [object-path : (& str)])
-  (:cold) : i64
-  ;; Keep the verified assembly on failure, but remove a partial object write.
-  (match (events.compiler-phase
-    "assemble"
-    assembly-path
-    (build_run_core.source-tool-assemble
-      target
-      (string.copy assembly-path)
-      (string.copy object-path)))
-    [(Ok)
-      (compiler_driver_core.compiler-driver-report-compile-written
-        target
-        "object"
-        object-path)
-      0]
-    [(Err message)
-      (events.report-error (str_cat.str-cat message "\n"))
-      (compile-cli-batch-remove-object object-path)
-      1]))
-
 (define (compile-cli-run-batch-entries-from
   [state : (&mut compiler_driver_core.CompilerDriverState)]
   [entries : (& entries cli_svec.Vec)]
@@ -1678,7 +1715,7 @@
       ;; aggregates in the process entry arena.
       [compat : arena.Arena (arena.make)]
       [scratch : arena.Arena (arena.make)]
-      [compile-status : i64
+      [status : i64
         (begin
           (unsafe
             (arena.set! scratch))
@@ -1692,6 +1729,7 @@
                 state
                 (& input-path)
                 output-path
+                (& object-path)
                 emit-ir
                 false
                 has-target
@@ -1711,13 +1749,6 @@
             ordinal
             "emit-complete")
           unit)]
-      [status : i64
-        (if (and (= compile-status 0) has-object)
-          (compile-cli-batch-assemble-object
-            target
-            (& (cli_svec.get entries (+ index 1) ""))
-            (& object-path))
-          compile-status)]
       ;; Arena handles are stable roots across growth (#6285). Retire exactly
       ;; the scratch this entry created, never whichever owner the compile left
       ;; current: that may be a caller or process root holding retained driver
@@ -2747,6 +2778,7 @@
                   (&mut state)
                   input-path
                   output-path
+                  ""
                   emit-ir
                   pic
                   has-target
