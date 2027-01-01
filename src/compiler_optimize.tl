@@ -5197,7 +5197,7 @@
 ;;
 ;; Address creation (`AddrOf`, `Lend`), address arithmetic
 ;; (`CompilerIrInstr.Gep`), value conversions (`CompilerIrInstr.Cast`), and
-;; non-volatile reads (`CompilerIrInstr.Load`) are pure or read-only
+;; non-volatile reads (`CompilerIrInstr.Load` and the loads of lanes) are pure or read-only
 ;; (`compiler-ir-instr-mem-access`): a dead address calculation/read never writes
 ;; state and only ever feeds its result var, so when that var is unused the
 ;; whole computation is dead. These arms drop the dead length-load/address chain
@@ -5213,7 +5213,8 @@
          (VectorReduce _ _ _ _ _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
          (MaskReduce _ _ _ _) (TailMask _ _ _ _) (Pack _ _ _) (Word _ _ _ _)
          (VectorBinOp _) (VectorUnOp _) (VectorPrefix _) (VectorCompare _)
-         (VectorConvert _) (Select _) (FloatMulAdd _))
+         (VectorConvert _) (Select _) (FloatMulAdd _) (VectorLoad _ _ _ _ _)
+         (PredicatedLoad _) (GatherLoad _))
       true]
     [(BinOp _ op _ rhs ty) (not (opt-dce-binop-traps? op rhs ty))]
     [_ false]))
