@@ -4657,8 +4657,8 @@
       (tc-context-expr-get-spanned ctx inner)
       (tc-context-expr-get ctx id))))
 
-;; The span of the span or expansion wrapper EXPR: the sidecar span at its id
-;; EXPR-ID, or, for a wrapper read by value (EXPR-ID < 0), the span it still
+;; The span of the span or expansion wrapper EXPR: the one its row EXPR-ID
+;; owns, or, for a wrapper read by value (EXPR-ID < 0), the span it still
 ;; carries until #6927.
 (define (tc-expr-wrapper-span
   [pools : (& pools ast.AstNodePoolContext)]
@@ -8069,8 +8069,8 @@
           false
           (TcSelectedSink.Capture cap)))]))
 
-;; GIVEN-SPAN, or the sidecar span of the span wrapper SPAN-ID when it names
-;; one (the zero span when it has none).
+;; GIVEN-SPAN, or the span the row SPAN-ID owns when it names one (the zero
+;; span when it has none).
 (define (tc-selected-expansion-span
   [ctx : (& ctx TcContext)]
   [span-id : i64]
@@ -8104,7 +8104,7 @@
     intern
     bind)
   (let
-    ;; A span wrapper read by id resolves its sidecar span only where it is used.
+    ;; A span wrapper read by id reads its row's span only where it is used.
     [span : TcMaybeAstSourceSpan
       (if (not (tc-selected-query? sink))
         (tc-selected-expansion-span (& ctx) span-id given-span)
@@ -78580,7 +78580,7 @@
       (string.eq name "offset-of"))))
 
 ;; Layout queries are CTFE-only. Inside `(comptime ...)` the typechecker gets the
-;; folded value from `compiler-ctfe-eval`; if an unshadowed query reaches normal
+;; folded value from `compiler-ctfe-eval-id`; if an unshadowed query reaches normal
 ;; expression typing, it is a runtime use and must be rejected.
 ;; An unshadowed layout query outside a `(comptime ...)` fold. In a macro
 ;; transformer body it runs when the transformer does (sections 3.7.1.1, 5.17,
@@ -113953,8 +113953,7 @@
         (* id (ast.ast-expr-node-bytes)))
       : (Ptr i64))))
 
-;; `id` under its `Spanned` / `MacroExpansion` wrappers, using the O(1)
-;; pool unwrap memo sidecar.
+;; `id` under its `Spanned` / `MacroExpansion` wrappers.
 (define (tc-global-effect-unwrapped-id [expr-bases : i64] [id : i64]) : i64
   (ast.ast-expr-segment-bases-peel-id expr-bases id true))
 

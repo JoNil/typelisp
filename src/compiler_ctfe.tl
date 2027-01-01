@@ -6344,12 +6344,6 @@
           (compiler-ctfe-eval-id-at-type expr-id env fuel (& (I64)))
           (compiler-ctfe-eval-id expr-id env fuel)))]))
 
-(define (compiler-ctfe-eval
-  [expr : (& ast.AstExpr)]
-  [env : (& env CtfeEnv)]
-  [fuel : i64]) : ResultCtfe
-  (ctfe-eval-expected expr env fuel (& (ast.AstMaybeType.No))))
-
 ;; Evaluate OPERAND below expansion ID (-1 when read by value) in the splice
 ;; occurrence it starts when caller-origin (NAME < 0).
 (define (ctfe-eval-splice
@@ -6374,18 +6368,6 @@
 ;; that type). The type flows into the value-producing tails of the expression
 ;; so each literal there is evaluated at the type the checker gave it, and
 ;; every intermediate result rounds as it does at runtime.
-(define (ctfe-eval-expected
-  [expr : (& ast.AstExpr)]
-  [env : (& env CtfeEnv)]
-  [fuel : i64]
-  [expected : (& ast.AstMaybeType)]) : ResultCtfe
-  (if (<= fuel 0)
-    (ctfe-fuel-exhausted expr)
-    (ctfe-eval-node-expected expr (deref env) (- fuel 1) expected)))
-
-(define (ctfe-eval-node [expr : (& ast.AstExpr)] [env : CtfeEnv] [fuel : i64]) : ResultCtfe
-  (ctfe-eval-node-expected expr env fuel (& (ast.AstMaybeType.No))))
-
 (define (ctfe-eval-node-expected
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]

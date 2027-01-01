@@ -14565,8 +14565,8 @@
             source-names-a
             (tc_core.tc-macro-ctfe-state state-a))]
         [failed : ctfe_support.ResultCtfe
-          (ctfe_support.compiler-ctfe-eval
-            (& (Literal (ast.ast-lit-float "not-a-float")))
+          (ctfe_support.compiler-ctfe-eval-id
+            (ast.ast-node-push (Literal (ast.ast-lit-float "not-a-float")))
             failed-env
             8)]
         (set!

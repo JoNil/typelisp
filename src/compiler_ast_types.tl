@@ -12064,7 +12064,7 @@
 
 ;; The expression a source-span wrapper at ID wraps, or -1 when the node at ID
 ;; is not one. Readers peel a wrapper through this and read its span from the
-;; sidecar (ast-expr-view-span), so they never match the wrapper variant.
+;; row (ast-expr-view-span), so they never match the wrapper variant.
 (define (ast-expr-span-wrapper-inner [id : i64]) : i64
   (ast-expr-segment-bases-span-wrapper-inner ast-node-pool-segment-bases id))
 
