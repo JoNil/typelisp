@@ -49531,6 +49531,10 @@
         (tc-generated-arena-brand-id? value-region)
         (tc-generated-arena-brand-id? target-region))
       false]
+    [(and
+        (tc-atomic-arena-owner-active-id? env target-region)
+        (not (tc-atomic-arena-owner-active-id? env value-region)))
+      false]
     [else
       (begin
         (cfg compile-profile (counters.bump! tc-profile-env-marker-scans))
@@ -57729,38 +57733,55 @@
     (TcVarianceInvariant)
     (tc-nominal-lifetime-variance-at ctx name-id index Nil)))
 
-(define (tc-nominal-lifetime-args-coercible-at?
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [name-id : i64]
-  [expected : (& expected ast.AstLifetimeList)]
-  [actual : (& actual ast.AstLifetimeList)]
-  [index : i64]) : bool
-  (if (>= index (ast.ast-lifetime-list-len expected))
-    true
-    (and
-      (tc-lifetime-coercible-for-variance?
-        env
-        (tc-nominal-lifetime-coercion-variance-at ctx name-id index)
-        (ast.ast-lifetime-list-get expected index (ast.ast-lifetime-fallback))
-        (ast.ast-lifetime-list-get actual index (ast.ast-lifetime-fallback)))
-      (tc-nominal-lifetime-args-coercible-at?
-        ctx
-        env
-        name-id
-        expected
-        actual
-        (+ index 1)))))
-
 (define (tc-nominal-lifetime-args-coercible?
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name-id : i64]
   [expected : (& expected ast.AstLifetimeList)]
   [actual : (& actual ast.AstLifetimeList)]) : bool
-  (and
-    (= (ast.ast-lifetime-list-len expected) (ast.ast-lifetime-list-len actual))
-    (tc-nominal-lifetime-args-coercible-at? ctx env name-id expected actual 0)))
+  (let
+    [n : i64 (ast.ast-lifetime-list-len expected)]
+    (when (!= n (ast.ast-lifetime-list-len actual)) (return false))
+    (for [i (iterator.range 0 n)]
+      (let
+        [vi : TcVariance
+          (tc-nominal-lifetime-coercion-variance-at ctx name-id i)]
+        [ei : i64
+          (ast.ast-lifetime-list-get expected i (ast.ast-lifetime-fallback))]
+        [ai : i64
+          (ast.ast-lifetime-list-get actual i (ast.ast-lifetime-fallback))]
+        (unless
+          (tc-lifetime-coercible-for-variance? env vi ei ai)
+          (return false))
+        (let
+          [ci : i64 (tc-variance-code vi)]
+          (when
+            (and (!= ci 0) (not (tc-program-lifetime-id? ai)))
+            (for [j (iterator.range 0 i)]
+              (let
+                [aj : i64
+                  (ast.ast-lifetime-list-get
+                    actual
+                    j
+                    (ast.ast-lifetime-fallback))]
+                [ej : i64
+                  (ast.ast-lifetime-list-get
+                    expected
+                    j
+                    (ast.ast-lifetime-fallback))]
+                (when
+                  (and (= ai aj) (!= ei ej))
+                  (let
+                    [cj : i64
+                      (tc-variance-code
+                        (tc-nominal-lifetime-coercion-variance-at ctx name-id j))]
+                    (when
+                      (and
+                        (!= cj 0)
+                        (not
+                          (or (and (= ci 1) (= cj 1)) (and (= ci 2) (= cj 2)))))
+                      (return false))))))))))
+    true))
 
 (define (tc-type-list-coercible-at?
   [ctx : TcContext]
@@ -58005,7 +58026,7 @@
         (or
           (= 0 (bit-and flags ast.ast-type-flag-has-func))
           (= 0 (bit-and flags ast.ast-type-flag-has-region))
-          (tc-type-loans-kept-mode? ctx expected actual invariant?))))))
+          (tc-type-loans-kept-mode? ctx expected actual invariant? false))))))
 
 (define (tc-coercion-equal?
   [ctx : TcContext]
@@ -58019,15 +58040,90 @@
   [actual : (& actual ast.AstType)]) : bool
   (tc-coercion-equal-mode? ctx expected actual true))
 
+(define (tc-coercion-ignorable-region-tag? [lt : i64]) : bool
+  (= lt (tc-unconstrained-lifetime-id)))
+
+(define (tc-coercion-droppable-thread-tag?
+  [ctx : TcContext]
+  [lt : i64]
+  [inner-id : i64]
+  [invariant? : bool]) : bool
+  (and
+    (not invariant?)
+    (tc-generated-atomic-arena-brand-id? lt)
+    (tc-thread-safe-user-type? ctx (& (ast.ty-node-get inner-id)))))
+
 ;; Region-insensitive equality identifies callbacks whose declarations
-;; disagree on a loan. Check each pair of callbacks the equal shapes share.
-;; Crossing a mutable reference or mutable raw pointer switches to invariant
-;; checking for its entire referent.
+;; disagree on a loan or nested region tag. Check each pair of callbacks the
+;; equal shapes share. Inside a callback signature (`in-func?`), compare every
+;; nested `Region` layer directly (skipping unconstrained tags and covariant
+;; atomic-arena thread-handle tags); outside, outer region tags are value
+;; allocation tags. Crossing a mutable reference or mutable raw pointer switches
+;; to invariant checking for its entire referent.
 (define (tc-type-loans-kept-mode?
   [ctx : TcContext]
   [expected : (& expected ast.AstType)]
   [actual : (& actual ast.AstType)]
-  [invariant? : bool]) : bool
+  [invariant? : bool]
+  [in-func? : bool]) : bool
+  (when
+    in-func?
+    (match expected
+      [(Region elt ein)
+        (when
+          (tc-coercion-ignorable-region-tag? elt)
+          (return
+            (tc-type-loans-kept-mode?
+              ctx
+              (& (ast.ty-node-get ein))
+              actual
+              invariant?
+              true)))
+        (return
+          (match actual
+            [(Region alt ain)
+              (if (tc-coercion-ignorable-region-tag? alt)
+                (tc-type-loans-kept-mode?
+                  ctx
+                  expected
+                  (& (ast.ty-node-get ain))
+                  invariant?
+                  true)
+                (and
+                  (= elt alt)
+                  (tc-type-loans-kept-mode?
+                    ctx
+                    (& (ast.ty-node-get ein))
+                    (& (ast.ty-node-get ain))
+                    invariant?
+                    true)))]
+            [_
+              (and
+                (not invariant?)
+                (or
+                  (not (tc-generated-arena-brand-id? elt))
+                  (tc-type-copyable-ref? ctx (& (ast.ty-node-get ein))))
+                (tc-type-loans-kept-mode?
+                  ctx
+                  (& (ast.ty-node-get ein))
+                  actual
+                  false
+                  true))]))]
+      [_
+        (match actual
+          [(Region alt ain)
+            (return
+              (and
+                (or
+                  (tc-coercion-ignorable-region-tag? alt)
+                  (tc-coercion-droppable-thread-tag? ctx alt ain invariant?))
+                (tc-type-loans-kept-mode?
+                  ctx
+                  expected
+                  (& (ast.ty-node-get ain))
+                  invariant?
+                  true)))]
+          [_ unit])]))
   (let
     [want : ast.AstType (tc-type-strip-region-ref expected)]
     [got : ast.AstType (tc-type-strip-region-ref actual)]
@@ -58048,12 +58144,14 @@
                   ctx
                   actual-params
                   expected-params
-                  invariant?)
+                  invariant?
+                  true)
                 (tc-type-loans-kept-mode?
                   ctx
                   (& (ast.ty-node-get expected-ret))
                   (& (ast.ty-node-get actual-ret))
-                  invariant?)))]
+                  invariant?
+                  true)))]
           [_ true])]
       [(Tuple actual-elems)
         (match (& want)
@@ -58062,7 +58160,8 @@
               ctx
               expected-elems
               actual-elems
-              invariant?)]
+              invariant?
+              in-func?)]
           [_ true])]
       [(or (Array actual-elem _) (DynArray actual-elem) (Slice actual-elem)
            (Box actual-elem) (Ref _ actual-elem) (Ptr actual-elem)
@@ -58076,7 +58175,8 @@
               ctx
               (& (ast.ty-node-get expected-elem))
               (& (ast.ty-node-get actual-elem))
-              invariant?)]
+              invariant?
+              in-func?)]
           [_ true])]
       [(or (MutRef _ actual-elem) (MutPtr actual-elem))
         (match (& want)
@@ -58085,7 +58185,8 @@
               ctx
               (& (ast.ty-node-get expected-elem))
               (& (ast.ty-node-get actual-elem))
-              true)]
+              true
+              in-func?)]
           [_ true])]
       [_ true])))
 
@@ -58093,16 +58194,343 @@
   [ctx : TcContext]
   [expected : i64]
   [actual : i64]
-  [invariant? : bool]) : bool
+  [invariant? : bool]
+  [in-func? : bool]) : bool
   (for [index (iterator.range 0 (ast.ty-node-list-len expected))]
     (unless
       (tc-type-loans-kept-mode?
         ctx
         (& (ast.ty-node-get (ast.ty-node-list-get expected index)))
         (& (ast.ty-node-get (ast.ty-node-list-get actual index)))
-        invariant?)
+        invariant?
+        in-func?)
       (return false)))
   true)
+
+(define (tc-func-coercion-record-pair!
+  [out : (&mut out ast.AstLifetimeList)]
+  [exc : TcNameIdList]
+  [elt : i64]
+  [alt : i64]
+  [var : TcVariance]) : unit
+  (let
+    [code : i64 (tc-variance-code var)]
+    (when
+      (and
+        (!= code 0)
+        (not (tc-program-lifetime-id? alt))
+        (not (tc-name-id-list-contains exc alt)))
+      (ast.ast-lifetime-list-push out elt)
+      (ast.ast-lifetime-list-push out alt)
+      (ast.ast-lifetime-list-push out code))))
+
+(define (tc-func-coercion-arena-tag?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [params : i64]
+  [lt : i64]) : bool
+  (or
+    (tc-selected-arena-region? env lt)
+    (tc-type-list-lifetime-use? ctx params lt TcLifetimeUse.Brand Nil)))
+
+(define (tc-func-coercion-collect-lifetime-pairs!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ep : i64]
+  [ap : i64]
+  [eid : i64]
+  [aid : i64]
+  [pos : TcVariance]
+  [exc : TcNameIdList]
+  [out : (&mut out ast.AstLifetimeList)]) : bool
+  (let
+    [want : ast.AstType
+      (let
+        [t : ast.AstType (ast.ty-node-get eid)]
+        (match (& t)
+          [(or (Var _) (VarArgs _ _)) (tc-resolve-type ctx t)]
+          [_ t]))]
+    [got : ast.AstType
+      (let
+        [t : ast.AstType (ast.ty-node-get aid)]
+        (match (& t)
+          [(or (Var _) (VarArgs _ _)) (tc-resolve-type ctx t)]
+          [_ t]))]
+    (match (& want)
+      [(Region elt ein)
+        (match (& got)
+          [(Region alt ain)
+            (tc-func-coercion-record-pair! out exc elt alt pos)
+            (tc-func-coercion-collect-lifetime-pairs!
+              ctx
+              env
+              ep
+              ap
+              ein
+              ain
+              pos
+              exc
+              out)]
+          [_
+            (if (or
+              (and
+                (= (tc-variance-code pos) 1)
+                (or
+                  (not (tc-func-coercion-arena-tag? ctx env ep elt))
+                  (tc-type-copyable-ref? ctx (& (ast.ty-node-get ein)))))
+              (and
+                (= (tc-variance-code pos) 2)
+                (tc-func-coercion-arena-tag? ctx env ep elt)
+                (tc-type-copyable-ref? ctx (& (ast.ty-node-get ein)))))
+              (tc-func-coercion-collect-lifetime-pairs!
+                ctx
+                env
+                ep
+                ap
+                ein
+                aid
+                pos
+                exc
+                out)
+              false)])]
+      [_
+        (match (& got)
+          [(Region alt ain)
+            (cond
+              [(and
+                  (= (tc-variance-code pos) 1)
+                  (tc-atomic-arena-owner-active-id? env alt)
+                  (not
+                    (tc-type-list-lifetime-use?
+                      ctx
+                      ap
+                      alt
+                      TcLifetimeUse.Brand
+                      Nil)))
+                (tc-func-coercion-collect-lifetime-pairs!
+                  ctx
+                  env
+                  ep
+                  ap
+                  eid
+                  ain
+                  pos
+                  exc
+                  out)]
+              [(= (tc-variance-code pos) 2)
+                (tc-func-coercion-record-pair! out exc -1 alt pos)
+                (tc-func-coercion-collect-lifetime-pairs!
+                  ctx
+                  env
+                  ep
+                  ap
+                  eid
+                  ain
+                  pos
+                  exc
+                  out)]
+              [else false])]
+          [_
+            (match (& want)
+              [(or (Ref elt ein) (MutRef elt ein) (Invalidate elt ein))
+                (match (& got)
+                  [(or (Ref alt ain) (MutRef alt ain) (Invalidate alt ain))
+                    (tc-func-coercion-record-pair!
+                      out
+                      exc
+                      elt
+                      alt
+                      (match (& want)
+                        [(Invalidate _ _) (TcVarianceInvariant)]
+                        [_ pos]))
+                    (tc-func-coercion-collect-lifetime-pairs!
+                      ctx
+                      env
+                      ep
+                      ap
+                      ein
+                      ain
+                      (match (& want)
+                        [(MutRef _ _) (TcVarianceInvariant)]
+                        [_ pos])
+                      exc
+                      out)]
+                  [_ true])]
+              [(or (StructArgs ename elts) (EnumArgs ename elts))
+                (match (& got)
+                  [(or (StructArgs _ alts) (EnumArgs _ alts))
+                    (let
+                      [el : ast.AstLifetimeList (ast.ty-node-lifetimes elts)]
+                      [al : ast.AstLifetimeList (ast.ty-node-lifetimes alts)]
+                      (when
+                        (= el.len al.len)
+                        (for [i (iterator.range 0 el.len)]
+                          (tc-func-coercion-record-pair!
+                            out
+                            exc
+                            (array-ref el.slots i)
+                            (array-ref al.slots i)
+                            (tc-variance-compose
+                              pos
+                              (tc-nominal-lifetime-coercion-variance-at
+                                ctx
+                                ename
+                                i))))))
+                    true]
+                  [_ true])]
+              [(Tuple ees)
+                (match (& got)
+                  [(Tuple aes)
+                    (when
+                      (= (ast.ty-node-list-len ees) (ast.ty-node-list-len aes))
+                      (for [i (iterator.range 0 (ast.ty-node-list-len ees))]
+                        (unless
+                          (tc-func-coercion-collect-lifetime-pairs!
+                            ctx
+                            env
+                            ep
+                            ap
+                            (ast.ty-node-list-get ees i)
+                            (ast.ty-node-list-get aes i)
+                            pos
+                            exc
+                            out)
+                          (return false))))
+                    true]
+                  [_ true])]
+              [(or (Array eel _) (Slice eel) (Box eel) (DynArray eel) (Ptr eel)
+                   (MutPtr eel) (CFunc eel _))
+                (match (& got)
+                  [(or (Array ael _) (Slice ael) (Box ael) (DynArray ael)
+                       (Ptr ael) (MutPtr ael) (CFunc ael _))
+                    (tc-func-coercion-collect-lifetime-pairs!
+                      ctx
+                      env
+                      ep
+                      ap
+                      eel
+                      ael
+                      (match (& want)
+                        [(MutPtr _) (TcVarianceInvariant)]
+                        [_ pos])
+                      exc
+                      out)]
+                  [_ true])]
+              [(Func eps eret)
+                (match (& got)
+                  [(Func aps aret)
+                    (let
+                      [nexc : TcNameIdList
+                        (tc-name-id-list-add
+                          (tc-name-id-list-add-all
+                            exc
+                            (tc-func-type-coercion-owned-lifetimes env (& got)))
+                          cbi.compiler-builtin-id-fix-empty)]
+                      [ppos : TcVariance (tc-variance-flip pos)]
+                      (when
+                        (=
+                          (ast.ty-node-list-len eps)
+                          (ast.ty-node-list-len aps))
+                        (for [i (iterator.range 0 (ast.ty-node-list-len eps))]
+                          (unless
+                            (tc-func-coercion-collect-lifetime-pairs!
+                              ctx
+                              env
+                              eps
+                              aps
+                              (ast.ty-node-list-get eps i)
+                              (ast.ty-node-list-get aps i)
+                              ppos
+                              nexc
+                              out)
+                            (return false))))
+                      (tc-func-coercion-collect-lifetime-pairs!
+                        ctx
+                        env
+                        eps
+                        aps
+                        eret
+                        aret
+                        pos
+                        nexc
+                        out))]
+                  [_ true])]
+              [_ true])])])))
+
+;; Reject callback coercions that split one source lifetime across distinct
+;; target lifetimes when the borrow can flow out (not both contravariant).
+(define (tc-func-coercion-no-lifetime-split?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expected : (& expected ast.AstType)]
+  [actual : (& actual ast.AstType)]) : bool
+  (let
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [flags
+      (bit-or
+        (ast.ast-type-ref-flags bases expected)
+        (ast.ast-type-ref-flags bases actual))]
+    (when
+      (=
+        0
+        (bit-and
+          flags
+          (bit-or
+            ast.ast-type-flag-has-ref-or-lifetime
+            ast.ast-type-flag-has-region)))
+      (return true)))
+  (match expected
+    [(Func ep eret)
+      (match actual
+        [(Func ap aret)
+          (let
+            [pairs : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+            (for [i (iterator.range 0 (ast.ty-node-list-len ep))]
+              (unless
+                (tc-func-coercion-collect-lifetime-pairs!
+                  ctx
+                  env
+                  ep
+                  ap
+                  (ast.ty-node-list-get ep i)
+                  (ast.ty-node-list-get ap i)
+                  (TcVarianceContravariant)
+                  Nil
+                  (&mut pairs))
+                (return false)))
+            (unless
+              (tc-func-coercion-collect-lifetime-pairs!
+                ctx
+                env
+                ep
+                ap
+                eret
+                aret
+                (TcVarianceCovariant)
+                Nil
+                (&mut pairs))
+              (return false))
+            (let
+              [i : i64 0]
+              (while (< i pairs.len)
+                (let
+                  [e1 : i64 (array-ref pairs.slots i)]
+                  [a1 : i64 (array-ref pairs.slots (+ i 1))]
+                  [v1 : i64 (array-ref pairs.slots (+ i 2))]
+                  [j : i64 (+ i 3)]
+                  (while (< j pairs.len)
+                    (when
+                      (and
+                        (= a1 (array-ref pairs.slots (+ j 1)))
+                        (!= e1 (array-ref pairs.slots j))
+                        (not
+                          (and (= v1 2) (= (array-ref pairs.slots (+ j 2)) 2))))
+                      (return false))
+                    (+= j 3)))
+                (+= i 3))
+              true))]
+        [_ true])]
+    [_ true]))
 
 ;; Whether a value of function type ACTUAL converts to function type EXPECTED
 ;; (#9090, SPEC 3.10.4). The lifetimes ACTUAL owns hold for every choice, so
@@ -58195,7 +58623,12 @@
                           ctx
                           env
                           (& (ast.ty-node-get expected-ret))
-                          (& (ast.ty-node-get actual-ret))))]
+                          (& (ast.ty-node-get actual-ret)))
+                        (tc-func-coercion-no-lifetime-split?
+                          ctx
+                          env
+                          expected
+                          actual))]
                     [_ false])]
                 (set! tc-func-coercion-bound-lifetimes outer)
                 result))]
@@ -58329,10 +58762,16 @@
                   (tc-type-outer-regions actual)
                   (tc-type-outer-regions expected)
                   false)
-                (tc-lifetime-outlives-lifetime-id?
-                  env
-                  actual-lifetime
-                  expected-lifetime))
+                (and
+                  (not
+                    (and
+                      (tc-atomic-arena-owner-active-id? env expected-lifetime)
+                      (not
+                        (tc-atomic-arena-owner-active-id? env actual-lifetime))))
+                  (tc-lifetime-outlives-lifetime-id?
+                    env
+                    actual-lifetime
+                    expected-lifetime)))
               (tc-type-coercible-nonregion-core?
                 ctx
                 env
