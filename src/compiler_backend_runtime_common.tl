@@ -119,22 +119,20 @@
 ;; next `tl_arena_make`. Only an arena of one segment that never outgrew its
 ;; first `limit` usable bytes is kept, and no shared, rewound, protected or
 ;; poisoned one: the bytes up to the cursor are then all it ever wrote. They
-;; are cleared here, so a spare reads like a fresh mapping except for two header
-;; words, and a stale handle to it still faults: its root and segment words are
+;; are cleared here, so a spare reads like a fresh mapping except for its end
+;; word, and a stale handle to it still faults: its root and segment words are
 ;; 0. A stale raw pointer doesn't: until the next make it reads 0, and a write
 ;; through it leaves a dirty byte in memory that the next owner takes for zero.
 ;; Only `unsafe` code can do that. The slot is swapped atomically, so any thread
 ;; may fill or take it. `seg` becomes 0 when the slot takes the segment, or a
-;; spare another thread stored meanwhile, which is released: its end word (24)
-;; gives the length to unmap, and its data-start word (8), equal to it, leaves
-;; nothing to poison.
+;; spare another thread stored meanwhile, which is released: its end word (8)
+;; gives the length to unmap.
 (define (compiler-backend-runtime-arena-keep-spare
   [seg : (& str)]
-  [usable-end-offset : (& str)]
   [limit : (& str)]
   [loop : (& str)]) : String
   (compiler-backend-runtime-sub2
-    (compiler-backend-runtime-sub2
+    (compiler-backend-runtime-replace-ref
       "    cmpq SEG, 56(SEG)
     jne LOOP_release
     movq 48(SEG), %rax
@@ -142,11 +140,11 @@
     orq .L_tl_arena_poison_enabled(%rip), %rax
     orq .L_tl_arena_spare(%rip), %rax
     jnz LOOP_release
-    movq USABLE(SEG), %rcx
+    movq 24(SEG), %rcx
     subq SEG, %rcx
     cmpq $LIMIT, %rcx
     jne LOOP_release
-    movq 24(SEG), %rdx
+    movq 8(SEG), %rdx
     movq 16(SEG), %rcx
     subq SEG, %rcx
     addq $7, %rcx
@@ -155,15 +153,12 @@
     movq SEG, %rdi
     rep stosq
     movq %r9, %rdi
-    movq %rdx, 24(SEG)
     movq %rdx, 8(SEG)
     xchgq SEG, .L_tl_arena_spare(%rip)
     testq SEG, SEG
     jz LOOP
 LOOP_release:
 "
-      "USABLE"
-      usable-end-offset
       "LIMIT"
       limit)
     "SEG"
@@ -461,9 +456,9 @@ tl_arena_debug_retire_protected:
           "__tl_global_aggregate_arena"))
       (mir_obj.mir-data-sink-push-label! sink (& arena))
       (mir_obj.mir-data-sink-push-word-const! sink 0 8)
-      (mir_obj.mir-data-sink-push-word-symbol! sink (& storage) 0 8)
-      (mir_obj.mir-data-sink-push-word-symbol! sink (& storage) 0 8)
       (mir_obj.mir-data-sink-push-word-symbol! sink (& end) 0 8)
+      (mir_obj.mir-data-sink-push-word-symbol! sink (& storage) 0 8)
+      (mir_obj.mir-data-sink-push-word-const! sink -1 8)
       (mir_obj.mir-data-sink-push-word-const! sink 0 8)
       (mir_obj.mir-data-sink-push-word-symbol! sink (& arena) 0 8)
       (mir_obj.mir-data-sink-push-word-const! sink 1 8)
@@ -687,7 +682,14 @@ tl_startup_profile_process_entry_tick:
   [done-label : (& str)]) : String
   (compiler-backend-runtime-profile-live-delta
     (string.copy (& arena-reg))
-    (str_cat.str-cat "8(" arena-reg ")")
+    (str_cat.str-cat
+      arena-reg
+      ", "
+      used-reg
+      "\n    subq $"
+      (if (> (string.string-length win-ptr) 0)
+        "72"
+        "64"))
     used-reg
     profile
     win-ptr
@@ -710,16 +712,23 @@ tl_startup_profile_process_entry_tick:
 
 ;; The current-arena slot never holds 0 once a thread's TLS is in place: "no
 ;; arena yet" is `.L_tl_null_arena`, an arena header no allocation ever writes.
-;; Its flag word carries the shared bit (1), so an inline fast path, which tests
-;; only that bit, takes its slow path, and the null bit (16), by which runtime
-;; readers tell it from a real arena. Its current-segment word (56) is 0, which
-;; no real arena has. `tl_arena_current` reports it as 0, its root word (40), and
-;; `tl_arena_set` stores it for 0, so arena handles keep 0 for "none". Every thread installs it before its first
-;; allocation, so no reader tests for 0; allocators test the null bit only on
-;; the shared-arena branch the shared bit already sent them to.
+;; Its flag word (48) carries the shared bit (1) and the null bit (16), by which
+;; runtime readers tell it from a real arena. It is its own current segment (56)
+;; with the end (8) and cursor (16) 0 and the limit (24) -1, so it never fits an
+;; allocation and marks as 0. `tl_arena_current` reports it as 0, its root word
+;; (40), and `tl_arena_set` stores it for 0, so arena handles keep 0 for "none".
+;; Every thread installs it before its first allocation, so no reader tests for
+;; 0. An entry completes a sentinel in `.bss`. An ELF image that may be loaded
+;; at any address relocates the current-segment word.
+;;
+;; The end word (8) of a segment is its fixed end. The limit word (24) is what
+;; an inline bump compares its new cursor to, signed: the end (on Windows the
+;; end of the committed part) of a private segment, -1 for every segment of a
+;; shared arena.
 (define (compiler-backend-runtime-emit-null-arena!
   [sink : mir_obj.MirDataSinkHandle]
-  [in-bss : bool]) : unit
+  [in-bss : bool]
+  [relocated? : bool]) : unit
   (let
     [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
     (mir_obj.mir-data-sink-push-align! sink 8)
@@ -730,20 +739,27 @@ tl_startup_profile_process_entry_tick:
         (mir_obj.mir-data-sink-push-zero! sink 64)
         (compiler-backend-runtime-end-data! sink (Bss) start))
       (begin
-        (compiler-backend-runtime-null-arena-words! sink)
+        (compiler-backend-runtime-null-arena-words! sink ".L_tl_null_arena")
         (compiler-backend-runtime-end-data!
           sink
-          (compiler-backend-runtime-rodata-section sink)
+          (if relocated?
+            (Named ".data.rel.ro" 1 3 "")
+            (compiler-backend-runtime-rodata-section sink))
           start)))))
 
 (define (compiler-backend-runtime-null-arena-words!
-  [sink : mir_obj.MirDataSinkHandle]) : unit
-  (for [word (array (cast 0 : i64) 0 0 0 0 0 17 0)]
-    (mir_obj.mir-data-sink-push-word-const! sink word 8)))
+  [sink : mir_obj.MirDataSinkHandle]
+  [self : (& str)]) : unit
+  (for [word (array (cast 0 : i64) 0 0 -1 0 0 17)]
+    (mir_obj.mir-data-sink-push-word-const! sink word 8))
+  (mir_obj.mir-data-sink-push-word-symbol! sink self 0 8))
 
+;; The limit (24) of a private segment is an address, so one signed compare
+;; sends a full segment, a shared arena and the null arena to `_shared`. A CAS
+;; there serves a shared segment with room. No wrap guard: a cursor is a
+;; canonical user-space address and `size` at most 64.
 (define (compiler-backend-runtime-fast-alloc-function
   [current-arena-load : (& current-arena-load str)]
-  [usable-end-offset : (& usable-end-offset str)]
   [size : i64]
   [size-reg : (& size-reg str)]
   [next-reg : (& next-reg str)]
@@ -753,122 +769,94 @@ tl_startup_profile_process_entry_tick:
     [size-text : String (string.int->string size)]
     [size-imm : String (str_cat.str-cat "$" size-text)]
     [label : String (compiler-backend-runtime-fast-alloc-label size false)]
-    [slow-label : String (str_cat.str-cat label "_slow")]
-    [atomic-label : String (str_cat.str-cat label "_atomic")]
-    [atomic-cas-label : String (str_cat.str-cat label "_atomic_cas")]
-    [atomic-profile-label : String
-      (str_cat.str-cat label "_atomic_profile_done")]
-    [profile-label : String (str_cat.str-cat label "_profile_done")]
-    ;; No null test: with no arena the slot holds the null-arena sentinel, whose
-    ;; shared bit takes the atomic branch below and whose zero current segment
-    ;; sends it on to `tl_alloc`.
-    [prologue : String (str_cat.str-cat label ":\n" current-arena-load)]
-    [ordinary-body-a : String
+    [win-ptr : String
+      (if win?
+        "%r11"
+        "")]
+    [text : String
       (str_cat.str-cat
+        "LABEL:\n"
+        current-arena-load
         "    movq 56(%r8), %r9
-    testq $1, 48(%r8)
-    jnz "
-        atomic-label
-        "
-    movq 16(%r9), %rax")]
-    [ordinary-body-b : String
-      (str_cat.str-cat "\n    leaq " size-text "(%rax), " next-reg)]
-    ;; No wrap guard: `size` is one of the fixed 8..64 stub sizes, and the bump
-    ;; cursor is a canonical user-space arena address, so `cursor + size` cannot
-    ;; carry past 2^64. The general variable-size `tl_alloc` keeps its guard
-    ;; because its size argument is caller-supplied. Only the usable-end bound
-    ;; below can fail, and it routes to the same slow path.
-    [ordinary-body-c : String
-      (str_cat.str-cat "\n    cmpq " usable-end-offset "(%r9), " next-reg)]
-    [ordinary-body-d : String
-      (str_cat.str-cat "\n    ja " slow-label "\n    movq " next-reg)]
-    [ordinary-body : String
-      (str_cat.str-cat
-        ordinary-body-a
-        ordinary-body-b
-        ordinary-body-c
-        ordinary-body-d
-        ", 16(%r9)\n")]
-    [ordinary-profile : String
-      (compiler-backend-runtime-profile-alloc-account
-        size-imm
-        profile-label
-        profile
-        (if win?
-          "%r11"
-          ""))]
-    ;; Only the null-arena sentinel has a zero current segment; it arrives here
-    ;; through its shared bit and leaves for `tl_alloc`.
-    [atomic-body-a : String
-      (str_cat.str-cat
-        "    ret
-"
-        atomic-label
-        ":
-    movq 56(%r8), %r9
-    testq %r9, %r9
-    jz "
-        slow-label
-        "
     movq 16(%r9), %rax
+LABEL_retry:
+    leaq SIZE(%rax), NEXT
 "
-        atomic-cas-label)]
-    [atomic-body-b : String
-      (str_cat.str-cat ":\n    leaq " size-text "(%rax), " next-reg)]
-    ;; Same fixed-size wrap argument as the ordinary body above.
-    [atomic-body-c : String ""]
-    [atomic-body-d : String
-      (str_cat.str-cat
-        "\n    cmpq "
-        usable-end-offset
-        "(%r9), "
-        next-reg
-        "\n    ja "
-        slow-label)]
-    [atomic-body-e : String
-      (str_cat.str-cat
-        "\n    lock cmpxchgq "
-        next-reg
-        ", 16(%r9)\n    jne "
-        atomic-cas-label)]
-    [atomic-body : String
-      (str_cat.str-cat
-        atomic-body-a
-        atomic-body-b
-        atomic-body-c
-        atomic-body-d
-        atomic-body-e
-        "\n")]
-    [atomic-profile : String
-      (compiler-backend-runtime-profile-alloc-account
-        size-imm
-        atomic-profile-label
-        profile
-        (if win?
-          "%r11"
-          ""))]
-    [slow-body : String
-      (str_cat.str-cat
-        "    ret
-"
-        slow-label
-        ":\n    movq $"
-        size-text
-        ", "
+        (compiler-backend-runtime-bump
+          "LABEL"
+          "NEXT"
+          "LABEL_slow"
+          size-imm
+          profile
+          (& win-ptr))
+        "LABEL_slow:
+    movq $SIZE, "
         size-reg
         "\n    jmp tl_alloc\n")]
-    (str_cat.str-cat
-      prologue
-      ordinary-body
-      ordinary-profile
-      atomic-body
-      atomic-profile
-      slow-body)))
+    (compiler-backend-runtime-sub3
+      text
+      "LABEL"
+      (& label)
+      "SIZE"
+      (& size-text)
+      "NEXT"
+      next-reg)))
+
+;; Store the new cursor `next` in the segment in %r9 whose cursor was %rax, and
+;; return. `label`_retry computes `next` again from the cursor in %rax. A
+;; request that reaches the end goes to `slow`, which also takes the null
+;; arena: its end is 0.
+(define (compiler-backend-runtime-bump
+  [label : (& str)]
+  [next : (& str)]
+  [slow : (& str)]
+  [size : (& str)]
+  [profile : bool]
+  [win-ptr : (& str)]) : String
+  (str_cat.str-cat
+    (compiler-backend-runtime-sub2
+      "    cmpq 24(%r9), NX
+    jg LB_shared
+    movq NX, 16(%r9)
+"
+      "NX"
+      next
+      "LB"
+      label)
+    (compiler-backend-runtime-profile-alloc-account
+      size
+      (str_cat.str-cat label "_profile_done")
+      profile
+      win-ptr)
+    (compiler-backend-runtime-sub3
+      (str_cat.str-cat
+        "    ret
+LB_shared:
+    cmpq 8(%r9), NX
+    jae SLOW
+"
+        (if (> (string.string-length win-ptr) 0)
+          "    cmpq 64(%r9), NX\n    ja SLOW\n"
+          "")
+        "    lock cmpxchgq NX, 16(%r9)
+    jne LB_retry
+")
+      "NX"
+      next
+      "LB"
+      label
+      "SLOW"
+      slow)
+    (compiler-backend-runtime-profile-alloc-account
+      size
+      (str_cat.str-cat label "_atomic_profile_done")
+      profile
+      win-ptr)
+    "    ret\n"))
 
 ;; One bump stub per size class 8, 16, ..., 64.
 (define (compiler-backend-runtime-fast-alloc-functions
   [current-arena-load : (& str)]
-  [usable-end-offset : (& str)]
   [size-reg : (& str)]
   [next-reg : (& str)]
   [profile : bool]
@@ -883,7 +871,6 @@ tl_startup_profile_process_entry_tick:
           out
           (compiler-backend-runtime-fast-alloc-function
             current-arena-load
-            usable-end-offset
             size
             size-reg
             next-reg
@@ -897,28 +884,23 @@ tl_startup_profile_process_entry_tick:
 ;; `tl_alloc_zeroed(bytes)`, which the backend calls in place of a `tl_alloc`
 ;; directly followed by `tl_array_zero` of the same buffer and byte count. It is
 ;; `tl_alloc`'s ordinary bump with the fill (or its virgin-arena skip, as in
-;; `tl_array_zero`) done in place for every size, including `<64 B`. A size that
-;; overflows leaves for `abort-label`, a shared arena for `atomic-label` and an
-;; exhausted segment for `new-label`, each in `tl_alloc`'s own register state at
-;; that branch (rounded size in `size-reg`, arena in %r8) with the byte count in
-;; %rdx. `slow-body` defines those labels; it may return through
-;; `.L_tl_alloc_zeroed_check` with the buffer in %rax, the current segment in
-;; %r9 and the unrounded byte count in %rdx. `zero-size-takes-slot` mirrors a
-;; `tl_alloc` that rounds a zero-byte request up to one slot. The fill uses only
-;; SysV/Win64 volatile registers (%rcx, %r8, %xmm0) and never clobbers %rdi;
+;; `tl_array_zero`) done in place for every size, including `<64 B`. A request
+;; above 2 GiB, a shared or null arena and an exhausted segment leave for
+;; `.L_tl_alloc_zeroed_slow`, which `slow-body` defines, with the byte count in
+;; %rdx; it may return through `.L_tl_alloc_zeroed_check` with the buffer in
+;; %rax, the current segment in %r9 and the byte count in %rdx.
+;; `zero-size-takes-slot` mirrors a `tl_alloc` that rounds a zero-byte request up
+;; to one slot. The fill uses only SysV/Win64 volatile registers (%rcx, %r8,
+;; %xmm0) and never clobbers %rdi;
 ;; `<=16 B` uses exact overlapping 8B/4B/2B/1B immediate-zero stores, `17-63 B`
 ;; overlapping 16B `movups` of a zeroed %xmm0, and `>=64 B` 128B-unrolled SSE2
 ;; `movups` with an overlapping 64B tail.
 (define (compiler-backend-runtime-alloc-zeroed-function
   [current-arena-load : (& current-arena-load str)]
-  [usable-end-offset : (& usable-end-offset str)]
   [size-reg : (& size-reg str)]
   [zero-size-takes-slot : bool]
   [profile : bool]
   [win? : bool]
-  [abort-label : (& abort-label str)]
-  [atomic-label : (& atomic-label str)]
-  [new-label : (& new-label str)]
   [slow-body : String]) : String
   (let
     [round : String
@@ -929,28 +911,21 @@ tl_startup_profile_process_entry_tick:
       (str_cat.str-cat
         "tl_alloc_zeroed:\n    movq "
         size-reg
-        ", %rdx\n"
+        ", %rdx\n    cmpq $0x7fffffff, %rdx\n    ja .L_tl_alloc_zeroed_slow\n"
         round
-        "    jc "
-        abort-label
-        "\n    andq $-8, "
+        "    andq $-8, "
         size-reg
         "\n"
         current-arena-load)]
     [bump : String
       (str_cat.str-cat
-        (str_cat.str-cat
-          "    testq $1, 48(%r8)\n    jnz "
-          atomic-label
-          "\n    movq 56(%r8), %r9\n    movq 16(%r9), %rax\n    movq %rax, %r10\n    addq "
-          size-reg
-          ", %r10\n    jc "
-          abort-label)
-        "\n    cmpq "
-        usable-end-offset
-        "(%r9), %r10\n    ja "
-        new-label
-        "\n    movq %r10, 16(%r9)\n")]
+        "    movq 56(%r8), %r9\n    movq 16(%r9), %rax\n    leaq (%rax,"
+        size-reg
+        "), %r10
+    cmpq 24(%r9), %r10
+    jg .L_tl_alloc_zeroed_slow
+    movq %r10, 16(%r9)
+")]
     [account : String
       (compiler-backend-runtime-profile-alloc-account
         size-reg
@@ -1056,67 +1031,76 @@ tl_startup_profile_process_entry_tick:
 ;; `end` is the current arena segment's bump cursor, i.e. when the caller's
 ;; buffer that ends at `end` is the segment's last allocation. It returns
 ;; `end` when it claimed the bytes and 0 otherwise, claiming nothing then.
-;; `delta` 0 succeeds without moving the cursor. A shared arena claims with
-;; `lock cmpxchg`, `end` being the expected cursor; the null arena (flag 16)
-;; never matches. A claim past the segment's usable end leaves for
-;; `grow-label` with the new end in %r10 and the segment in %r9; `grow-body`
-;; defines that label when it is not the failure exit.
+;; `delta` 0 succeeds without moving the cursor. `.L_tl_alloc_tail_slow` takes
+;; a claim above 2 GiB, a full segment and a shared arena, whose cursor moves by
+;; CAS, `end` being the expected cursor; the null arena (flag 16) never matches.
+;; `grow` sees a claim within the segment there: the new end in %r10, the
+;; segment in %r9 and the arena in %r8.
 (define (compiler-backend-runtime-alloc-tail-function
   [current-arena-load : (& current-arena-load str)]
-  [usable-end-offset : (& usable-end-offset str)]
   [end-reg : (& end-reg str)]
   [delta-reg : (& delta-reg str)]
   [elf? : bool]
   [profile : bool]
-  [grow-label : (& grow-label str)]
-  [grow-body : String]) : String
+  [grow : (& grow str)]) : String
   (let
-    [new-end : String
-      (str_cat.str-cat
-        (str_cat.str-cat "    movq " end-reg ", %r10\n    addq " delta-reg)
-        ", %r10\n    jc .L_tl_alloc_tail_fail\n    cmpq "
-        usable-end-offset
-        "(%r9), %r10\n    ja ")]
+    [win-ptr : String
+      (if elf?
+        ""
+        "%r11")]
     (str_cat.str-cat
-      (str_cat.str-cat
-        "    .globl tl_alloc_tail\n"
-        (compiler-backend-runtime-elf-type elf? "tl_alloc_tail")
-        "tl_alloc_tail:\n"
-        current-arena-load
-        "    movq 56(%r8), %r9\n    testq $1, 48(%r8)\n    jnz .L_tl_alloc_tail_atomic\n    cmpq 16(%r9), ")
-      (str_cat.str-cat
+      "    .globl tl_alloc_tail\n"
+      (compiler-backend-runtime-elf-type elf? "tl_alloc_tail")
+      (compiler-backend-runtime-sub2
+        (str_cat.str-cat
+          "tl_alloc_tail:\n"
+          current-arena-load
+          "    movq 56(%r8), %r9
+    cmpq 16(%r9), END
+    jne .L_tl_alloc_tail_fail
+    cmpq $0x7fffffff, DELTA
+    ja .L_tl_alloc_tail_slow
+    leaq (END,DELTA), %r10
+    cmpq 24(%r9), %r10
+    jg .L_tl_alloc_tail_slow
+    movq %r10, 16(%r9)
+"
+          (compiler-backend-runtime-profile-alloc-account
+            delta-reg
+            ".L_tl_alloc_tail_profile_done"
+            profile
+            (& win-ptr))
+          "    movq END, %rax
+    ret
+.L_tl_alloc_tail_slow:
+    testb $16, 48(%r8)
+    jnz .L_tl_alloc_tail_fail
+    movq END, %r10
+    addq DELTA, %r10
+    jc .L_tl_alloc_tail_fail
+    cmpq 8(%r9), %r10
+    ja .L_tl_alloc_tail_fail
+"
+          grow
+          "    movq END, %rax
+    lock cmpxchgq %r10, 16(%r9)
+    jne .L_tl_alloc_tail_fail
+"
+          (compiler-backend-runtime-profile-alloc-account
+            delta-reg
+            ".L_tl_alloc_tail_profile_atomic_done"
+            profile
+            (& win-ptr))
+          "    ret
+.L_tl_alloc_tail_fail:
+    xorl %eax, %eax
+    ret
+")
+        "END"
         end-reg
-        "\n    jne .L_tl_alloc_tail_fail\n"
-        new-end
-        grow-label
-        "\n    movq %r10, 16(%r9)\n")
-      (str_cat.str-cat
-        (compiler-backend-runtime-profile-alloc-account
-          delta-reg
-          ".L_tl_alloc_tail_profile_done"
-          profile
-          (if elf?
-            ""
-            "%r11"))
-        "    movq "
-        end-reg
-        ", %rax\n    ret\n.L_tl_alloc_tail_atomic:\n    testb $16, 48(%r8)\n    jnz .L_tl_alloc_tail_fail\n    movq ")
-      (str_cat.str-cat
-        end-reg
-        ", %rax\n"
-        new-end
-        ".L_tl_alloc_tail_fail\n    lock cmpxchgq %r10, 16(%r9)\n    jne .L_tl_alloc_tail_fail\n")
-      (str_cat.str-cat
-        (compiler-backend-runtime-profile-alloc-account
-          delta-reg
-          ".L_tl_alloc_tail_profile_atomic_done"
-          profile
-          (if elf?
-            ""
-            "%r11"))
-        "    ret\n.L_tl_alloc_tail_fail:\n    xorl %eax, %eax\n    ret\n"
-        grow-body
-        (compiler-backend-runtime-elf-size elf? "tl_alloc_tail")))))
+        "DELTA"
+        delta-reg)
+      (compiler-backend-runtime-elf-size elf? "tl_alloc_tail"))))
 
 (define (compiler-backend-runtime-region-mark-functions
   [current-arena-load : String]) : String
@@ -1125,15 +1109,8 @@ tl_startup_profile_process_entry_tick:
 tl_region_mark:
 "
     current-arena-load
-    "    testb $16, 48(%rax)
-    jnz .L_tl_region_mark_zero
-.L_tl_region_mark_current:
-    movq 56(%rax), %rax
-.L_tl_region_mark_read:
+    "    movq 56(%rax), %rax
     movq 16(%rax), %rax
-    ret
-.L_tl_region_mark_zero:
-    xorq %rax, %rax
     ret
 
 "))

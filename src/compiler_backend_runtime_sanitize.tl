@@ -53,8 +53,8 @@
   (runtime_common.compiler-backend-runtime-sub2
     "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
     je LABEL
-    movq 8(REG), %rdi
-    movq 24(REG), %rcx
+    leaq 64(REG), %rdi
+    movq 8(REG), %rcx
     subq %rdi, %rcx
     jbe LABEL
     movb $0xA5, %al
@@ -130,12 +130,16 @@ tl_arena_sanitize_enable:
 .L_tl_region_sanitize_tail_pages:
     leaq 4095(%rbx), %rdi
     andq $-4096, %rdi
-    movq 24(%r8), %rsi
+    movq 8(%r8), %rsi
     subq %rdi, %rsi
     jbe .L_tl_region_reset_restore_set
 "
         (sanitize-linux-quarantine)
         ".L_tl_region_reset_restore_set:
+    movq %rbx, 8(%r8)
+    testq $1, 48(%r8)
+    jnz .L_tl_region_reset_reused_ready
+    orq $4, 48(%r8)
     movq %rbx, 24(%r8)
 ")]
     (runtime-sanitize-replace
@@ -157,6 +161,9 @@ tl_arena_sanitize_enable:
     movb $0xA5, %al
     rep stosb
 .L_tl_region_reset_restore_set:
+    testq $1, 48(%r8)
+    jnz .L_tl_region_reset_reused_ready
+    orq $4, 48(%r8)
 "
       (& tail)
       1)))
@@ -184,7 +191,7 @@ tl_arena_sanitize_enable:
     call VirtualFree
 "
       "    movq %rsi, %rcx
-    movq 24(%rsi), %rdx
+    movq 8(%rsi), %rdx
     subq %rsi, %rdx
     movq $0x4000, %r8
     call VirtualFree
@@ -217,7 +224,7 @@ tl_arena_sanitize_enable:
     add $32, %rsp
 "
       "    movq %r14, %rcx
-    movq 24(%r14), %rdx
+    movq 8(%r14), %rdx
     subq %r14, %rdx
     movq $0x4000, %r8
     sub $32, %rsp
@@ -250,6 +257,9 @@ tl_arena_sanitize_enable:
     testq %rax, %rax
     jz .L_tl_region_reset_win_decommit_done
     movq %rbx, 64(%r13)
+    testb $1, 48(%r13)
+    jnz .L_tl_region_reset_win_decommit_done
+    movq %rbx, 24(%r13)
 .L_tl_region_reset_win_decommit_done:
 "
     "    leaq 4095(%r12), %rbx
@@ -278,7 +288,11 @@ tl_arena_sanitize_enable:
     add $32, %rsp
     movq %rbx, 64(%r13)
 .L_tl_region_reset_win_decommit_done:
-    movq %r12, 24(%r13)
+    movq %r12, 8(%r13)
     movq %r12, 64(%r13)
+    testb $1, 48(%r13)
+    jnz .L_tl_region_sanitize_win_sealed
+    movq %r12, 24(%r13)
+.L_tl_region_sanitize_win_sealed:
 "
     1))
