@@ -50793,7 +50793,7 @@
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
-  [_result-ty : ast.AstType]
+  [result-ty : ast.AstType]
   [op : ast.AstReduceOp]
   [index-id : i64]
   [index : String]
@@ -50802,85 +50802,69 @@
   [end-id : i64]
   [init-id : i64]
   [value-id : i64]) : ResultLowerExpr
-  (match (lower-query-with-visible-lifetimes
-    (tc_core.tc-bind-id type-env index-id (deref (& index-ty)))
-    (tc_core.tc-expr-id
-      ctx
-      (tc_core.tc-bind-id type-env index-id (deref (& index-ty)))
-      value-id))
-    [(Ok value-ty)
-      (let
-        [acc-ty : ast.AstType (tc_core.tc-type-without-regions value-ty)]
-        [simd? : bool (lower-mode-simd? (lower-state-mode state))]
-        [scope : LowerSpmdScope (LowerSpmdScope ctx env type-env)]
-        [binding : LowerSpmdForeachBinding
-          (LowerSpmdForeachBinding scope index-id)]
-        [range
-          (try
-            (lower-spmd-range scope state (& acc-ty) start-id end-id init-id))]
-        [acc : i64 (lower-spmd-hold-value range.state range.init (& acc-ty))]
-        [fold : vectorize.MaybeFold
-          (Some
-            (vectorize.Fold
-              op
-              acc
-              (lower-fresh-var-id range.state)
-              (deref (& acc-ty))))]
-        [lanes : i64 1]
-        (when
-          simd?
-          (when
-            (lower-foreach-gangs!
-              binding
-              range.state
-              index
-              index-ty
-              range.start
-              range.end
-              value-id
-              fold)
-            (return (Ok (Expr range.state (Var acc) acc-ty))))
-          (let
-            [log : LowerSpmdAccessLog
-              (lower-spmd-access-log (& scope) range.state index value-id)]
-            (when
-              (>= log.computed-broadcast 0)
-              (return
-                (Err
-                  (box
-                    (lower-spmd-broadcast-diagnostic ctx log.computed-broadcast)))))
-            (when
-              (and (> log.lanes 1) (>= log.one-gang 0))
-              (return
-                (Err (box (lower-spmd-one-gang-diagnostic ctx log.one-gang)))))
-            (set! lanes log.lanes)
-            (when
-              (> lanes 1)
-              (let
-                [own : i64
-                  (lower-simd-lanes-for-elem-type
-                    (lower-state-mode state)
-                    (& acc-ty))]
-                (when (> own 0) (set! lanes own))))))
-        (lower-spmd-select!
+  (let
+    [acc-ty : ast.AstType (tc_core.tc-type-without-regions result-ty)]
+    [simd? : bool (lower-mode-simd? (lower-state-mode state))]
+    [scope : LowerSpmdScope (LowerSpmdScope ctx env type-env)]
+    [binding : LowerSpmdForeachBinding (LowerSpmdForeachBinding scope index-id)]
+    [range
+      (try (lower-spmd-range scope state (& acc-ty) start-id end-id init-id))]
+    [acc : i64 (lower-spmd-hold-value range.state range.init (& acc-ty))]
+    [fold : vectorize.MaybeFold
+      (Some
+        (vectorize.Fold
+          op
+          acc
+          (lower-fresh-var-id range.state)
+          (deref (& acc-ty))))]
+    [lanes : i64 1]
+    (when
+      simd?
+      (when
+        (lower-foreach-gangs!
+          binding
           range.state
-          (CompilerFallback)
-          (ReductionValueShape)
-          1)
-        (match (try
-          (lower-scalar-foreach-loop
-            binding
-            range.state
-            index
-            index-ty
-            range.start
-            range.end
-            lanes
-            value-id
-            false
-            (& fold)))
-          [(Expr s _ _) (Ok (Expr s (Var acc) acc-ty))]))]
-    [(Err message) (Err (lower-err-at-id (& ctx) value-id message))]))
+          index
+          index-ty
+          range.start
+          range.end
+          value-id
+          fold)
+        (return (Ok (Expr range.state (Var acc) acc-ty))))
+      (let
+        [log : LowerSpmdAccessLog
+          (lower-spmd-access-log (& scope) range.state index value-id)]
+        (when
+          (>= log.computed-broadcast 0)
+          (return
+            (Err
+              (box (lower-spmd-broadcast-diagnostic ctx log.computed-broadcast)))))
+        (when
+          (and (> log.lanes 1) (>= log.one-gang 0))
+          (return (Err (box (lower-spmd-one-gang-diagnostic ctx log.one-gang)))))
+        (set! lanes log.lanes)
+        (when
+          (> lanes 1)
+          (let
+            [own : i64
+              (lower-simd-lanes-for-elem-type
+                (lower-state-mode state)
+                (& acc-ty))]
+            (when (> own 0) (set! lanes own))))))
+    (lower-spmd-select! range.state (CompilerFallback) (ReductionValueShape) 1)
+    (match (try
+      (lower-scalar-foreach-loop
+        binding
+        range.state
+        index
+        index-ty
+        range.start
+        range.end
+        lanes
+        value-id
+        false
+        (& fold)))
+      [(Expr s _ _) (Ok (Expr s (Var acc) acc-ty))])))
 
 (define (lower-spmd-scan-scaffold
   [ctx : tc_core.TcContext]
@@ -65667,7 +65651,8 @@
   [start-value : ir.CompilerIrValue]
   [end-value : ir.CompilerIrValue]
   [lanes : i64]
-  [body-id : i64]) : ResultLowerExpr
+  [body-id : i64]
+  [fold : (& vectorize.MaybeFold)]) : ResultLowerExpr
   (let
     [ptr (compiler-lower-function-state-ptr (lower-state-function-state state))]
     [previous
@@ -65716,7 +65701,12 @@
               index-var
               -1)
             end))]
-      [result (lower-expr-id (LowerExprScope ctx env type-env) state body-id)]
+      [scope (LowerExprScope ctx env type-env)]
+      [result
+        (match fold
+          [(Some step)
+            (lower-expr-expected-id scope state body-id (& step.ty) body-id)]
+          [(No) (lower-expr-id scope state body-id)])]
       (set! (deref data).serialized-lane lane)
       (set! (deref data).serialized-width width)
       (set! (deref data).serialized-gang gang)
@@ -65997,7 +65987,8 @@
           start-value
           end-value
           lanes
-          lowered-body-id))
+          lowered-body-id
+          fold))
         [(Expr post-body-state value _)
           (let
             [same : ir.CompilerIrMaybeValue (No)]
