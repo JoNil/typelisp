@@ -3,6 +3,7 @@
 (import compiler_backend_test_support as test_support)
 (import compiler_runtime_module as runtime_module)
 (import compiler_str_cat as str_cat)
+(import compiler_x64_mir_effects as fx)
 (import compiler_x64_mir_object as mo)
 (import compiler_x64_mir_print as mir_print)
 (import stdlib.iterator)
@@ -415,3 +416,83 @@
           "module m"
           "(define mir-op-mov-rr 1) (defstruct MirInstr (op u8)) (defstruct MirFunctionUnit (symbol String)) (defstruct MirFnBuilder (labels i64) (one-copy? bool)) ;; ----------------"))
       "a field of a function's builder is in the hash")))
+
+(test
+  runtime-module-thread-stores-have-a-free-scratch
+  ;; `sys` 6 writes `dst` before it reads `src2`. The register the lowering picks
+  ;; is another one, also where the stored value dies at the store, and nothing
+  ;; reads it before the next write.
+  (let
+    [stores : i64 0]
+    [last-uses : i64 0]
+    (for [v (array (cast 0 : i64) 1 2 3)]
+      (let
+        [object : mo.MirObjectUnit (object-of v (& (all-roots)))]
+        (for [f (iterator.range 0 object.fn-units.len)]
+          (let
+            [fu (& (array-ref object.fn-units.slots f))]
+            [end : i64 (+ fu.instr-start fu.instr-len)]
+            (for [k (iterator.range fu.instr-start end)]
+              (let
+                [ins (& (array-ref object.fn-instrs.slots k))]
+                [dst : i64 (cast ins.dst : i64)]
+                [src : i64 (cast ins.src2 : i64)]
+                (when
+                  (and
+                    (= (cast ins.op : i64) mo.mir-op-sys)
+                    (= (cast ins.cc : i64) 6))
+                  (+= stores 1)
+                  ;; A caller keeps nothing in `dst`, whichever form it sees.
+                  (test.assert-true
+                    (!= (bit-and (clobbers (& object) fu) (shl 1 dst)) 0)
+                    (string.copy (& fu.symbol)))
+                  (test.assert-true
+                    (and (< dst 16) (!= dst src))
+                    (string.copy (& fu.symbol)))
+                  (test.assert-false
+                    (read-next? (& object) (+ k 1) end dst)
+                    (string.copy (& fu.symbol)))
+                  (unless
+                    (read-next? (& object) (+ k 1) end src)
+                    (+= last-uses 1)))))))))
+    (test.assert-true (> stores 0) "profile variants store thread words")
+    (test.assert-true (> last-uses 0) "a stored value dies at its store")))
+
+;; Whether an instruction from `at` on reads `reg` before one writes it, in the
+;; order of the code.
+(define (read-next?
+  [object : (& mo.MirObjectUnit)]
+  [at : i64]
+  [end : i64]
+  [reg : i64]) : bool
+  (for [k (iterator.range at end)]
+    (let
+      [ins (& (array-ref object.fn-instrs.slots k))]
+      (when (!= (bit-and (fx.mir-instr-reads ins) (shl 1 reg)) 0) (return true))
+      (when
+        (or
+          (!= (bit-and (fx.mir-instr-writes ins) (shl 1 reg)) 0)
+          (= (cast ins.op : i64) mo.mir-op-ret))
+        (return false))))
+  false)
+
+;; What the allocation of registers across calls takes `fu` to change, but for
+;; what the functions it calls do.
+(define (clobbers [object : (& mo.MirObjectUnit)] [fu : (& mo.MirFunctionUnit)]) : i64
+  (let
+    [b : mo.MirFnBuilder (mo.mir-fn-builder-new)]
+    (for [k (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+      (let
+        [ins (& (array-ref object.fn-instrs.slots k))]
+        (mo.mir-fn-builder-push-instr!
+          (&mut b)
+          (cast ins.op : i64)
+          (cast ins.width : i64)
+          (cast ins.cc : i64)
+          (cast ins.dst : i64)
+          (cast ins.src1 : i64)
+          (cast ins.src2 : i64)
+          (cast ins.scale : i64)
+          (cast ins.flags : i64)
+          ins.imm)))
+    (fx.mir-clobbers (& b) 0 b.instrs.len)))

@@ -850,13 +850,14 @@
   [name : (& str)]) : unit
   (tls! b shared-object? 5 dst no-reg name))
 
-;; In a shared object it overwrites %rax.
+;; It may overwrite `scratch`, which is not `src`.
 (define (store-tls!
   [b : (&mut mo.MirFnBuilder)]
   [shared-object? : bool]
   [src : i64]
+  [scratch : i64]
   [name : (& str)]) : unit
-  (tls! b shared-object? 6 rax src name))
+  (tls! b shared-object? 6 scratch src name))
 
 ;; The address of the thread's counters in %rcx, or a jump to `done` if it has
 ;; none.
@@ -899,11 +900,6 @@
         (commit! sink name target (&mut b))))
     (let
       [b (new-function)]
-      ;; What a shared object's store overwrites cannot be what it stores.
-      [value : i64
-        (if target.shared-object?
-          rcx
-          rax)]
       (if target.windows?
         (begin
           (load-counters! (&mut b) ".L_tl_profile_alloc_reset_peak_done")
@@ -911,8 +907,8 @@
           (store! (&mut b) 8 rax rcx no-reg 16)
           (label! (&mut b) ".L_tl_profile_alloc_reset_peak_done"))
         (begin
-          (load-tls! (&mut b) target.shared-object? value live)
-          (store-tls! (&mut b) target.shared-object? value peak)))
+          (load-tls! (&mut b) target.shared-object? rcx live)
+          (store-tls! (&mut b) target.shared-object? rcx rax peak)))
       (clear! (&mut b) 8 rax)
       (ret! (&mut b))
       (commit! sink "tl_profile_alloc_reset_peak" target (&mut b)))))

@@ -220,12 +220,17 @@
       (on-error! (&mut b) (+ abort 1))
       (when
         debug?
-        (helpers.store-tls! (&mut b) false r8 "tl_backtrace_stack_low"))
+        (helpers.store-tls! (&mut b) false r8 rax "tl_backtrace_stack_low"))
       (lea! (&mut b) rax r8 stack)
       (leaf.alu! (&mut b) mo.mir-op-alu-ri 8 mo.mir-alu-and rax 0 -16)
       (when
         debug?
-        (helpers.store-tls! (&mut b) false rax "tl_backtrace_stack_high"))
+        (helpers.store-tls!
+          (&mut b)
+          false
+          rax
+          abi.compiler-reg-id-rcx
+          "tl_backtrace_stack_high"))
       (leaf.rr! (&mut b) rsp rax)
       (when debug? (load-imm! (&mut b) abi.compiler-reg-id-rbp 0))
       (leaf.emit-init-calls! (&mut b) bases tp st pi globals)
@@ -398,7 +403,7 @@
     (syscall! b arch-prctl)
     (on-error! b abort)
     (lea-sym! b rsi null-arena)
-    (helpers.store-tls! b shared-object? rsi "tl_current_arena")
+    (helpers.store-tls! b shared-object? rsi rax "tl_current_arena")
     (helpers.ret! b)
     (mo.mir-fn-builder-begin-block! b)
     (exit-abort! b)))
@@ -502,8 +507,8 @@
         (&mut b))))
   (let
     [b (helpers.new-function)]
-    (helpers.store-tls! (&mut b) shared-object? rdi "tl_backtrace_stack_low")
-    (helpers.store-tls! (&mut b) shared-object? rsi "tl_backtrace_stack_high")
+    (helpers.store-tls! (&mut b) shared-object? rdi rax "tl_backtrace_stack_low")
+    (helpers.store-tls! (&mut b) shared-object? rsi rax "tl_backtrace_stack_high")
     (helpers.ret! (&mut b))
     (helpers.commit-blocks! sink "tl_backtrace_stack_set" sectioned? (&mut b))))
 

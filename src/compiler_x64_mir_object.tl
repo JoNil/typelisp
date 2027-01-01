@@ -240,10 +240,11 @@
 ;; = load and store of the current arena (`mir-emit-tls-arena!`). On ELF, 5 loads
 ;; a thread-local variable into `dst`, 6 stores `src2` in it and 7 takes its
 ;; address in `dst`; `src1` is `mir-rip-reg`, `imm` names the variable and has no
-;; offset. `dst` of 6 is a register other than `src2` that the store overwrites in
-;; a shared object. On Win64, `mir-sys-load-gs` loads `%gs:imm(src1)`, a word of
-;; the thread block, into `dst`; `src1` is a register that holds an offset into
-;; the block, or absent, and `flags` is 1, as in `mir-emit-tls-arena!`.
+;; offset. `dst` of 6 is always a register other than `src2`, whose value the store
+;; may destroy; the one for a shared object does, before it reads `src2`. On Win64,
+;; `mir-sys-load-gs` loads `%gs:imm(src1)`, a word of the thread block, into `dst`;
+;; `src1` is a register that holds an offset into the block, or absent, and `flags`
+;; is 1, as in `mir-emit-tls-arena!`.
 (define mir-op-sys : i64
   59)
 (define mir-sys-load-gs : i64
@@ -4365,7 +4366,14 @@
     [first (mir-code-new)]
     [second (mir-code-new)]
     (cond
-      [(or (< cc 3) (> cc 7) (and win64? shared?)) (set! first.valid false)]
+      [(or
+          (< cc 3)
+          (> cc 7)
+          (and win64? shared?)
+          (and
+            (= cc 6)
+            (or (> (cast ins.dst : i64) 15) (= (cast ins.dst : i64) reg))))
+        (set! first.valid false)]
       [(= cc 7)
         ;; movq %fs:0, dst; addq $sym@tpoff, dst  /  addq sym@gottpoff(%rip), dst
         (set! first (mir-tls-absolute-code 0x8b reg false))
@@ -4388,9 +4396,7 @@
           (mir-code-mem! (&mut first) 8 0 0x8b base false -1 mir-no-reg 0 0)
           (mir-code-byte! (&mut second) 0x64)
           (mir-code-mem! (&mut second) 8 0 opcode reg false base mir-no-reg 0 0)
-          (when
-            (or (> base 15) (and store? (= reg base)))
-            (set! second.valid false)))]
+          (when (and store? (= reg base)) (set! second.valid false)))]
       [else
         ;; movq %fs:sym@tpoff, dst  /  src, %fs:sym@tpoff, or %gs:0x28
         (set! first (mir-tls-absolute-code opcode reg win64?))

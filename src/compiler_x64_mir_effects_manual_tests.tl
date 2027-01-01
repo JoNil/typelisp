@@ -1140,6 +1140,19 @@
                 (str_cat.str-cat (string.copy (& name)) ", text"))
               (assert-facts (& ins) (direct-facts (& ins) windows? false) name))))))))
 
+;; The table says that the store of a thread-local writes its `dst` in an
+;; executable too, where the bytes don't name it.
+(define (facts-and-scratch [ins : (& mo.MirInstr)] [facts : Facts]) : Facts
+  (when
+    (and
+      (= (cast ins.op : i64) mo.mir-op-sys)
+      (and (= (cast ins.cc : i64) 6) (= (cast ins.flags : i64) 0)))
+    (let
+      [scratch : i64 (shl 1 (cast ins.dst : i64))]
+      (test.assert-i64-eq (bit-and facts.writes scratch) 0 "the bytes write it")
+      (set! facts.writes (bit-or facts.writes scratch))))
+  facts)
+
 (test
   x64-mir-effects-symbol-accesses-match-manual
   ;; A shared object (`flags` 4) finds an import and a thread-local by a word of
@@ -1164,9 +1177,12 @@
             (set! ins.imm (shl 1 32)))
           (assert-facts
             (& ins)
-            (text-facts (& ins) false)
+            (facts-and-scratch (& ins) (text-facts (& ins) false))
             (str_cat.str-cat (string.copy (& text)) ", text"))
-          (assert-facts (& ins) (direct-facts (& ins) false false) text))))))
+          (assert-facts
+            (& ins)
+            (facts-and-scratch (& ins) (direct-facts (& ins) false false))
+            text))))))
 
 (test
   x64-mir-effects-string-copies-match-manual

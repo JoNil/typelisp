@@ -746,8 +746,8 @@
     [(= (string.string-length also) 0) (str_cat.str-cat "v" text)]
     [else (str_cat.str-cat "v" text ", " also)]))
 
-;; The text of `mir-tls-code` for register `reg`, where a shared object's store
-;; overwrites `scratch`.
+;; The text of `mir-tls-code` for register `reg`, where a store may overwrite
+;; `scratch`.
 (define (tls-text
   [cc : i64]
   [flags : i64]
@@ -779,10 +779,9 @@
           (> cc 7)
           (and shared? win64?)
           (and
-            shared?
-            (or
-              (string.eq (& base) "")
-              (and store? (string.eq (& name) (& base))))))
+            store?
+            (or shared? (= cc 6))
+            (or (string.eq (& base) "") (string.eq (& name) (& base)))))
         ""]
       [(= cc 7)
         (str_cat.str-cat

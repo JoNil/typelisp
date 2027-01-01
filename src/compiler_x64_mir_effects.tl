@@ -161,7 +161,9 @@
     (OpRow 4 no rw no 0 0x800 (Logic) wr 8)
     ;; Load, store and address of a thread-local variable.
     (OpRow 5 wr no no 0 0 (Keep) rd 8)
-    (OpRow 6 no no rd 0 0 (Keep) wr 8)
+    ;; After the store `dst` holds nothing of use. In an executable the bytes leave
+    ;; it alone; it is a write there too, so that both forms have one row.
+    (OpRow 6 wr no rd 0 0 (Keep) wr 8)
     (OpRow 7 wr no no 0 0 (Arith) rd 8)
     ;; xchg, lock add, lock xadd, lock cmpxchg.
     (OpRow 0 rw ad ad 0 0 (Keep) rw 0)
@@ -339,16 +341,11 @@
 (define (mir-fixed-writes [ins : (& mo.MirInstr)]) : i64
   (bit-or
     (array-ref op-rows (row-of ins)).writes
-    ;; In a shared object a thread-local store finds the variable by %rax or by
-    ;; `dst` (`mir-tls-code`).
-    (cond
-      [(or
-          (!= (cast ins.op : i64) mo.mir-op-sys)
-          (= (bit-and (cast ins.flags : i64) 4) 0))
-        0]
-      [(= (cast ins.cc : i64) 4) 1]
-      [(= (cast ins.cc : i64) 6) (role-bit wr wr (cast ins.dst : i64))]
-      [else 0])))
+    ;; In a shared object the store of the arena finds the variable by %rax
+    ;; (`mir-tls-code`).
+    (if (and (= (cast ins.op : i64) mo.mir-op-sys) (= (cast ins.cc : i64) 4))
+      (shr (bit-and (cast ins.flags : i64) 4) 2)
+      0)))
 
 ;; The registers whose value `ins` takes: also of a zero idiom its source, and of
 ;; a merging opmask the old result. Not `dst` where it writes only some of its

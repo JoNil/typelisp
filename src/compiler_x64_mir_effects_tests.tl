@@ -445,10 +445,11 @@
       (if (vec? ins)
         printed
         (legacy-text printed))]
-    [named : i64 (named-in (& text))]
+    [scratch : i64 (unnamed-scratch ins)]
+    [named : i64 (bit-or (named-in (& text)) scratch)]
     [uses : i64 (fx.mir-instr-uses ins)]
     [writes : i64 (fx.mir-instr-writes ins)]
-    [written : i64 (written-in (& text))]
+    [written : i64 (bit-or (written-in (& text)) scratch)]
     [fields : i64
       (bit-or
         (field-reg ins 2 (cast ins.dst : i64))
@@ -519,6 +520,15 @@
     [(= (cast ins.op : i64) mo.mir-op-sys) 0x0801]
     [else 0]))
 
+;; The `dst` that the store of a thread-local writes by its row, but in an
+;; executable not by its bytes.
+(define (unnamed-scratch [ins : (& mo.MirInstr)]) : i64
+  (if (and
+    (= (cast ins.op : i64) mo.mir-op-sys)
+    (and (= (cast ins.cc : i64) 6) (= (bit-and (cast ins.flags : i64) 4) 0)))
+    (shl 1 (cast ins.dst : i64))
+    0))
+
 (define (field-reg [ins : (& mo.MirInstr)] [field : i64] [reg : i64]) : i64
   (if (and (< reg 16) (fx.mir-field-gp? ins field))
     (shl 1 reg)
@@ -551,7 +561,7 @@
   ;; `x64-mir-fp-all-subops-match-text-encoder`, where they encode. Each sub-op
   ;; is seen, but for the `imul` the encoder has only as opcode 27.
   (let
-    [regs : (Array (Array i64 3) 12)
+    [regs : (Array (Array i64 3) 13)
       (array
         (array 0 1 2)
         (array 4 5 6)
@@ -561,6 +571,7 @@
         (array 15 7 255)
         (array 1 mo.mir-rip-reg 255)
         (array 255 mo.mir-rip-reg 9)
+        (array 1 mo.mir-rip-reg 9)
         (array 6 13 255)
         (array 12 4 255)
         (array 255 4 11)
@@ -574,7 +585,7 @@
           [wrong : String ""]
           (for [w (array (cast 1 : i64) 2 4 8)]
             (for [flags (iterator.range 0 (+ mo.mir-vex-flag 8))]
-              (for [r (iterator.range 0 12)]
+              (for [r (iterator.range 0 13)]
                 (for [imm (array (cast 0 : i64) 1 7 -16 0x800000010)]
                   (let
                     [t (array-ref regs r)]
@@ -908,8 +919,8 @@
             (mk mo.mir-op-sys 8 4 0 7 0 0 shared 0)
             (+ 0x880 (shr shared 2)))
           (tuple (thread-local 5 3 0) 8)
-          (tuple (thread-local 6 0 7) (shr shared 2))
-          (tuple (thread-local 6 9 7) (shl shared 7))
+          (tuple (thread-local 6 0 7) 1)
+          (tuple (thread-local 6 9 7) 0x200)
           (tuple (thread-local 7 3 0) 8))]
         (let
           [ins : mo.MirInstr (tuple-ref case 0)]
@@ -927,17 +938,22 @@
             text)))
       ;; The value would be lost.
       (for [ins
-        (array (mk mo.mir-op-sys 8 4 0 0 0 0 shared 0) (thread-local 6 0 0))]
+        (array
+          (mk mo.mir-op-sys 8 4 0 0 0 0 shared 0)
+          (thread-local 6 0 0)
+          (thread-local 6 9 9)
+          (thread-local 6 no-reg 7))]
         (let
-          [valid? : bool (= shared 0)]
+          [valid? : bool (and (= shared 0) (= (cast ins.cc : i64) 4))]
+          [codes (mo.mir-tls-code (& ins))]
           (test.assert-true
             (=
               (string.eq (mir_print.format-non-layout-instr (& ins) "sym" 0) "")
               (not valid?))
-            "a store of the register it overwrites prints only outside a shared object")
+            "a store that loses its value, or has no scratch, has no text")
           (test.assert-true
-            (= (tuple-ref (mo.mir-tls-code (& ins)) 1).valid valid?)
-            "a store of the register it overwrites encodes only outside a shared object"))))))
+            (= (and (tuple-ref codes 0).valid (tuple-ref codes 1).valid) valid?)
+            "a store that loses its value, or has no scratch, has no code"))))))
 
 (test
   x64-mir-effects-spot-general-rows
@@ -1070,8 +1086,8 @@
       (mk mo.mir-op-sys 8 5 3 mo.mir-rip-reg no-reg 0 0 0x100000000)
       "movq %fs:sym@tpoff, %rbx | > %rbx")
     (spot-reads
-      (mk mo.mir-op-sys 8 6 no-reg mo.mir-rip-reg 9 0 0 0x100000000)
-      "movq %r9, %fs:sym@tpoff | %r9 >")
+      (mk mo.mir-op-sys 8 6 1 mo.mir-rip-reg 9 0 0 0x100000000)
+      "movq %r9, %fs:sym@tpoff | %r9 > %rcx")
     (spot-reads
       (mk mo.mir-op-sys 8 6 1 mo.mir-rip-reg 9 0 4 0x100000000)
       "movq sym@gottpoff(%rip), %rcx\n    movq %r9, %fs:(%rcx) | %r9 > %rcx")
