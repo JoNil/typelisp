@@ -5,6 +5,7 @@
 (import stdlib.iterator)
 (import stdlib.math)
 (import stdlib.sort)
+(import stdlib.string)
 (import stdlib.vector)
 (import (stdlib.vector.vector i64) as offsets)
 (import (stdlib.sort.vec i64) as sort_offsets)

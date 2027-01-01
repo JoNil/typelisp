@@ -3,6 +3,7 @@
 (import stdlib.io)
 (import stdlib.net.tls_wire as wire)
 (import stdlib.net.tls_transcript as transcript)
+(import stdlib.string)
 (import stdlib.test)
 
 (define (hex-bytes [hex : String]) : byte_buf.ByteBuf

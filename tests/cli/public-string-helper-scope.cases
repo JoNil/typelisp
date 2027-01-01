@@ -1,0 +1,1458 @@
+# A bare string helper (`char-at`, `string-length`, ...) belongs to the modules
+# that import stdlib.string. An import in the root or in another dependency
+# leaves a module's own bindings alone, for `check` and `build` on both stdlib
+# routes (#12671). Run by scripts/verify-public-tools.sh.
+do none
+opt 0 2
+target -
+
+case string-helper-imported-elsewhere
+each plain reversed aliased other_item helper_item wildcard sibling none
+file dep.tl
+(define (f) : i64
+  (cast (char-at "Pair" 0) : i64))
+end-file
+file helper_user.tl
+(import stdlib.string)
+
+(define (g) : i64
+  (cast (char-at "Pair" 0) : i64))
+end-file
+file plain.tl
+(import stdlib.string)
+(import dep)
+
+(define (main) : i64
+  (dep.f))
+end-file
+file reversed.tl
+(import dep)
+(import stdlib.string)
+
+(define (main) : i64
+  (dep.f))
+end-file
+file aliased.tl
+(import stdlib.string as text)
+(import dep)
+
+(define (main) : i64
+  (dep.f))
+end-file
+file other_item.tl
+(import stdlib.string.int->string)
+(import dep)
+
+(define (main) : i64
+  (dep.f))
+end-file
+file helper_item.tl
+(import stdlib.string.char-at)
+(import dep)
+
+(define (main) : i64
+  (dep.f))
+end-file
+file wildcard.tl
+(import stdlib.string.*)
+(import dep)
+
+(define (main) : i64
+  (dep.f))
+end-file
+file sibling.tl
+(import helper_user)
+(import dep)
+
+(define (main) : i64
+  (dep.f))
+end-file
+file none.tl
+(import dep)
+
+(define (main) : i64
+  (dep.f))
+end-file
+step check-prebuilt
+run check "{{dir}}/{{each}}.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains dep.tl:2:10
+step build-prebuilt
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains dep.tl:2:10
+step check-source
+run check "{{dir}}/{{each}}.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains dep.tl:2:10
+step build-source
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains dep.tl:2:10
+
+# The same for a helper with its own checker rule, for a root whose dependency has
+# the import, and for code written next to a macro call.
+case string-helper-imported-elsewhere-forms
+file dep_length.tl
+(define (f) : i64
+  (string-length "Pair"))
+end-file
+file helper_user.tl
+(import stdlib.string)
+
+(define (g) : i64
+  (cast (char-at "Pair" 0) : i64))
+end-file
+file length.tl
+(import stdlib.string)
+(import dep_length)
+
+(define (main) : i64
+  (dep_length.f))
+end-file
+file beside.tl
+(import helper_user)
+(defmacro (same [v : Expr]) : Expr
+  `(+ 0 ,v))
+
+(define (main) : i64
+  (+ (same (cast (char-at "Pair" 0) : i64)) (cast (char-at "Pair" 1) : i64)))
+end-file
+file root.tl
+(import helper_user)
+
+(define (main) : i64
+  (+ (helper_user.g) (cast (char-at "Pair" 1) : i64)))
+end-file
+step length-check-prebuilt
+run check "{{dir}}/length.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains dep_length.tl:2:4
+step length-build-prebuilt
+run build "{{dir}}/length.tl" -o "{{dir}}/length{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains dep_length.tl:2:4
+step length-check-source
+run check "{{dir}}/length.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains dep_length.tl:2:4
+step length-build-source
+run build "{{dir}}/length.tl" -o "{{dir}}/length{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains dep_length.tl:2:4
+step root-check-prebuilt
+run check "{{dir}}/root.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains root.tl:4:29
+step root-build-prebuilt
+run build "{{dir}}/root.tl" -o "{{dir}}/root{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains root.tl:4:29
+step root-check-source
+run check "{{dir}}/root.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains root.tl:4:29
+step root-build-source
+run build "{{dir}}/root.tl" -o "{{dir}}/root{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains root.tl:4:29
+step beside-check-prebuilt
+run check "{{dir}}/beside.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains beside.tl:6:52
+step beside-check-source
+run check "{{dir}}/beside.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains beside.tl:6:52
+step beside-build-prebuilt
+run build "{{dir}}/beside.tl" -o "{{dir}}/beside{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains beside.tl:6:52
+step beside-build-source
+run build "{{dir}}/beside.tl" -o "{{dir}}/beside{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains beside.tl:6:52
+
+# Accepted neighbours: the module has the import, or a function of that name.
+case string-helper-own-binding
+each whole whole_root alias alias_root item item_root qualified qualified_root own own_root
+file whole_dep.tl
+(import stdlib.string)
+
+(define (f) : i64
+  (cast (char-at "Pair" 0) : i64))
+end-file
+file whole.tl
+(import whole_dep)
+
+(define (main) : i64
+  (whole_dep.f))
+end-file
+file whole_root.tl
+(import stdlib.string)
+(import whole_dep)
+
+(define (main) : i64
+  (whole_dep.f))
+end-file
+file alias_dep.tl
+(import stdlib.string as text)
+
+(define (f) : i64
+  (cast (char-at "Pair" 0) : i64))
+end-file
+file alias.tl
+(import alias_dep)
+
+(define (main) : i64
+  (alias_dep.f))
+end-file
+file alias_root.tl
+(import stdlib.string)
+(import alias_dep)
+
+(define (main) : i64
+  (alias_dep.f))
+end-file
+file item_dep.tl
+(import stdlib.string.char-at)
+
+(define (f) : i64
+  (cast (char-at "Pair" 0) : i64))
+end-file
+file item.tl
+(import item_dep)
+
+(define (main) : i64
+  (item_dep.f))
+end-file
+file item_root.tl
+(import stdlib.string)
+(import item_dep)
+
+(define (main) : i64
+  (item_dep.f))
+end-file
+file qualified_dep.tl
+(import stdlib.string)
+
+(define (f) : i64
+  (cast (string.char-at "Pair" 0) : i64))
+end-file
+file qualified.tl
+(import qualified_dep)
+
+(define (main) : i64
+  (qualified_dep.f))
+end-file
+file qualified_root.tl
+(import stdlib.string)
+(import qualified_dep)
+
+(define (main) : i64
+  (qualified_dep.f))
+end-file
+file own_dep.tl
+(define (char-at [_s : (& str)] [_i : i64]) : char
+  'P')
+
+(define (f) : i64
+  (cast (char-at "Pair" 0) : i64))
+end-file
+file own.tl
+(import own_dep)
+
+(define (main) : i64
+  (own_dep.f))
+end-file
+file own_root.tl
+(import stdlib.string)
+(import own_dep)
+
+(define (main) : i64
+  (own_dep.f))
+end-file
+step check-prebuilt
+run check "{{dir}}/{{each}}.tl" --stdlib-root "{{root}}/stdlib"
+step build-prebuilt
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-prebuilt{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+step run-prebuilt
+exec "{{dir}}/{{each}}-prebuilt{{exe}}"
+exit 80
+step check-source
+run check "{{dir}}/{{each}}.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step build-source
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step run-source
+exec "{{dir}}/{{each}}-source{{exe}}"
+exit 80
+
+# Code that comes out of a macro expansion, template or operand, still sees a helper
+# that any module of the program loaded. `when` in `control` is such a macro too.
+case string-helper-expanded-code
+each operand template nested length lambda decls_operand decls_template global module_operand module_template control
+file other.tl
+(import stdlib.string)
+
+(define (size [s : (& str)]) : i64
+  (string-length s))
+end-file
+file forms.tl
+(defmacro (same [v : Expr]) : Expr
+  `(+ 0 ,v))
+
+(defmacro (first) : Expr
+  `(cast (char-at "Pair" 0) : i64))
+
+(defmacro (nested) : Expr
+  `(forms.same (cast (string-ref "Pair" 0) : i64)))
+
+(defmacro (length) : Expr
+  `(+ 76 (string-length "Pair")))
+
+(defmacro (add-one-under [v : Expr]) : Expr
+  `(let [f : (-> i64 i64) (lambda ([k : i64]) : i64 (+ k ,v))]
+     (f 0)))
+
+(defmacro (fn-of [n : Expr] [v : Expr]) : Decls
+  `(define (,n) : i64 ,v))
+
+(defmacro (fn-first [n : Expr]) : Decls
+  `(define (,n) : i64 (cast (char-at "Pair" 0) : i64)))
+
+(defmacro (global-of [n : Expr] [v : Expr]) : Decls
+  `(define ,n : i64 ,v))
+
+(defmacro (mod-of [v : Expr]) : Module
+  `(begin (module made_of) (define (get) : i64 ,v)))
+
+(defmacro (mod-first) : Module
+  `(begin (module made_first) (define (get) : i64 (cast (char-at "Pair" 0) : i64))))
+end-file
+file operand.tl
+(import other)
+(import forms)
+
+(define (main) : i64
+  (forms.same (cast (char-at "Pair" 0) : i64)))
+end-file
+file template.tl
+(import other)
+(import forms)
+
+(define (main) : i64
+  (forms.first))
+end-file
+file nested.tl
+(import other)
+(import forms)
+
+(define (main) : i64
+  (forms.nested))
+end-file
+file length.tl
+(import other)
+(import forms)
+
+(define (main) : i64
+  (forms.length))
+end-file
+file lambda.tl
+(import other)
+(import forms)
+
+(define (main) : i64
+  (forms.add-one-under (cast (char-at "Pair" 0) : i64)))
+end-file
+file decls_operand.tl
+(import other)
+(import forms)
+(forms.fn-of f (cast (char-at "Pair" 0) : i64))
+
+(define (main) : i64
+  (f))
+end-file
+file decls_template.tl
+(import other)
+(import forms)
+(forms.fn-first f)
+
+(define (main) : i64
+  (f))
+end-file
+file global.tl
+(import other)
+(import forms)
+(forms.global-of g (cast (char-at "Pair" 0) : i64))
+
+(define (main) : i64
+  g)
+end-file
+file module_operand.tl
+(import other)
+(import forms)
+(import (forms.mod-of (cast (char-at "Pair" 0) : i64)) as m)
+
+(define (main) : i64
+  (m.get))
+end-file
+file module_template.tl
+(import other)
+(import forms)
+(import (forms.mod-first) as m)
+
+(define (main) : i64
+  (m.get))
+end-file
+file control.tl
+(import other)
+
+(define (main) : i64
+  (begin
+    (when (eq "a" "a") (return (cast (char-at "Pair" 0) : i64)))
+    1))
+end-file
+step check-prebuilt
+run check "{{dir}}/{{each}}.tl" --stdlib-root "{{root}}/stdlib"
+step build-prebuilt
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-prebuilt{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+step run-prebuilt
+exec "{{dir}}/{{each}}-prebuilt{{exe}}"
+exit 80
+step check-source
+run check "{{dir}}/{{each}}.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step build-source
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step run-source
+exec "{{dir}}/{{each}}-source{{exe}}"
+exit 80
+
+# Helper names that a macro expansion gives another meaning: a field and a binder
+# from an operand, the import a generated module brings itself, and a helper
+# inside a generated `foreach` (source stdlib only: the prebuilt one still rejects
+# it, #11590).
+case string-helper-expanded-names
+file o.tl
+(define (eq [a : (& str)] [b : (& str)]) : bool false)
+end-file
+file field_macros.tl
+(defmacro (mk [f : Expr]) : Module
+  `(begin (module made) (defstruct S (,f i64)) (define (go) : i64 (let [s : S (S 7)] (__tl-project-field s ,f)))))
+end-file
+file field.tl
+(import field_macros)
+(import (field_macros.mk eq) as g)
+(define (main) : i64 (g.go))
+end-file
+file binder_macros.tl
+(defmacro (mk [p : Expr] [b : Expr]) : Module
+  `(begin (module made) (define (go [,p : (-> i64 i64)]) : i64 ,b)))
+end-file
+file binder.tl
+(import binder_macros)
+(import (binder_macros.mk eq (eq 6)) as g)
+(define (inc [x : i64]) : i64 (+ x 1))
+(define (main) : i64 (g.go inc))
+end-file
+file own_adapter_macros.tl
+(import stdlib.eq)
+(import stdlib.string)
+(defmacro (same [T : type]) : Module
+  `(begin (module samemod) (import (stdlib.eq.eq ,T))
+     (define (same [a : ,T] [b : ,T]) : bool (eq a b))))
+end-file
+file own_adapter.tl
+(import own_adapter_macros)
+(import (own_adapter_macros.same i64) as s)
+(define (main) : i64 (if (s.same 3 3) 1 0))
+end-file
+file own_import_macros.tl
+(import stdlib.string)
+(defmacro (go) : Module
+  `(begin (module made) (import o.eq) (define (f) : i64 (if (eq "a" "a") 1 5))))
+end-file
+file own_import.tl
+(import own_import_macros)
+(import (own_import_macros.go) as g)
+(define (main) : i64 (g.f))
+end-file
+file lanes_macros.tl
+(import stdlib.string)
+(defmacro (go) : Decls
+  `(define (run [t : String]) : i64
+    (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+      (foreach ([i : i64 0 8])
+        (set! (array-ref out i) (+ i (cast (string-ref t 0) : i64))))
+      (array-ref out 1))))
+end-file
+file lanes.tl
+(import lanes_macros)
+(lanes_macros.go)
+(define (main) : i64 (run "&ab"))
+end-file
+step field-check-prebuilt
+run check "{{dir}}/field.tl" --stdlib-root "{{root}}/stdlib"
+step field-build-prebuilt
+run build "{{dir}}/field.tl" -o "{{dir}}/field-prebuilt{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+step field-run-prebuilt
+exec "{{dir}}/field-prebuilt{{exe}}"
+exit 7
+step binder-check-prebuilt
+run check "{{dir}}/binder.tl" --stdlib-root "{{root}}/stdlib"
+step binder-build-prebuilt
+run build "{{dir}}/binder.tl" -o "{{dir}}/binder-prebuilt{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+step binder-run-prebuilt
+exec "{{dir}}/binder-prebuilt{{exe}}"
+exit 7
+step own_adapter-check-prebuilt
+run check "{{dir}}/own_adapter.tl" --stdlib-root "{{root}}/stdlib"
+step own_adapter-build-prebuilt
+run build "{{dir}}/own_adapter.tl" -o "{{dir}}/own_adapter-prebuilt{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+step own_adapter-run-prebuilt
+exec "{{dir}}/own_adapter-prebuilt{{exe}}"
+exit 1
+step own_import-check-prebuilt
+run check "{{dir}}/own_import.tl" --stdlib-root "{{root}}/stdlib"
+step own_import-build-prebuilt
+run build "{{dir}}/own_import.tl" -o "{{dir}}/own_import-prebuilt{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+step own_import-run-prebuilt
+exec "{{dir}}/own_import-prebuilt{{exe}}"
+exit 5
+step field-check-source
+run check "{{dir}}/field.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step field-build-source
+run build "{{dir}}/field.tl" -o "{{dir}}/field-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step field-run-source
+exec "{{dir}}/field-source{{exe}}"
+exit 7
+step binder-check-source
+run check "{{dir}}/binder.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step binder-build-source
+run build "{{dir}}/binder.tl" -o "{{dir}}/binder-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step binder-run-source
+exec "{{dir}}/binder-source{{exe}}"
+exit 7
+step own_adapter-check-source
+run check "{{dir}}/own_adapter.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step own_adapter-build-source
+run build "{{dir}}/own_adapter.tl" -o "{{dir}}/own_adapter-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step own_adapter-run-source
+exec "{{dir}}/own_adapter-source{{exe}}"
+exit 1
+step own_import-check-source
+run check "{{dir}}/own_import.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step own_import-build-source
+run build "{{dir}}/own_import.tl" -o "{{dir}}/own_import-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step own_import-run-source
+exec "{{dir}}/own_import-source{{exe}}"
+exit 5
+step lanes-check-source
+run check "{{dir}}/lanes.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step lanes-build-source
+run build "{{dir}}/lanes.tl" -o "{{dir}}/lanes-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step lanes-run-source
+exec "{{dir}}/lanes-source{{exe}}"
+exit 39
+
+# `string-length` as a value: `check` and `build` give the same answer.
+case string-helper-expanded-value
+file value_macros.tl
+(import stdlib.string)
+(define (h [f : (-> (& str) i64)]) : i64 (f "Pair"))
+(defmacro (ap [f : Expr]) : Expr
+  `(h ,f))
+(defmacro (go) : Expr
+  `(ap string-length))
+end-file
+file value.tl
+(import value_macros)
+(define (main) : i64 (value_macros.go))
+end-file
+step value-check-prebuilt
+run check "{{dir}}/value.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+step value-check-source
+run check "{{dir}}/value.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+step value-build-prebuilt
+run build "{{dir}}/value.tl" -o "{{dir}}/value{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+step value-build-source
+run build "{{dir}}/value.tl" -o "{{dir}}/value{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+
+# Macro code that a phase checks a second time on its own: a comptime argument before
+# the whole program, and what the checks of foreach control flow read again.
+case string-helper-checked-apart
+each argument argument_and argument_generic argument_global generated_module generated_helper
+file other.tl
+(import stdlib.string)
+(define (size [s : (& str)]) : i64
+  (string-length s))
+end-file
+file argument.tl
+(import other)
+(define (pad [comptime n : i64] [x : i64]) : i64
+  (+ x n))
+(define (main) : i64
+  (begin
+    (when true (return (pad (string-length "Pair") 3)))
+    1))
+end-file
+file argument_and.tl
+(import other)
+(define (pad [comptime n : i64] [x : i64]) : i64
+  (+ x n))
+(define (main) : i64
+  (if (and (= (pad (string-length "Pair") 3) 7) true) 7 1))
+end-file
+file argument_generic.tl
+(import other)
+(define (pad [comptime n : i64] [x : i64]) : i64
+  (+ x n))
+(define (add [comptime m : i64]) : i64
+  (begin
+    (when true (return (pad (string-length "Pair") m)))
+    1))
+(define (main) : i64
+  (add 3))
+end-file
+file argument_global.tl
+(import other)
+(define (pad [comptime n : i64] [x : i64]) : i64
+  (+ x n))
+(defmacro (same [v : Expr]) : Expr
+  `(+ 0 ,v))
+(define g : i64
+  (same (pad (string-length "Pair") 3)))
+(define (main) : i64
+  g)
+end-file
+file parts.tl
+(defmacro (boxed [T : type]) : Module
+  `(begin
+    (module made)
+    (define (pick [comptime n : i64] [x : ,T]) : i64
+      (+ n (string-length "Pair")))
+    (define (go [x : ,T]) : i64
+      (pick (string-length "Pair") x))))
+end-file
+file generated_module.tl
+(import other)
+(import parts)
+(import (parts.boxed i64) as boxed)
+(define (main) : i64
+  (- (+ (boxed.go 1) (boxed.pick 2 3)) 7))
+end-file
+file generated_helper.tl
+(import other)
+(defmacro (make) : Decls
+  `(define (string-length [_s : (& str)]) : i64
+    7))
+(define (main) : i64
+  (string-length "a"))
+(make)
+end-file
+step check-prebuilt
+run check "{{dir}}/{{each}}.tl" --stdlib-root "{{root}}/stdlib"
+step build-prebuilt
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-prebuilt{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+step run-prebuilt
+exec "{{dir}}/{{each}}-prebuilt{{exe}}"
+exit 7
+step check-source
+run check "{{dir}}/{{each}}.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step build-source
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step run-source
+exec "{{dir}}/{{each}}-source{{exe}}"
+exit 7
+
+# In a `foreach` body, which the prebuilt stdlib route rejects with an import too
+# (#11590).
+case string-helper-checked-apart-foreach
+each while_condition sqrt_operand when_condition
+file other.tl
+(import stdlib.string)
+(define (size [s : (& str)]) : i64
+  (string-length s))
+end-file
+file while_condition.tl
+(import other)
+(define (run
+  [xs : (& xs (__tl_dyn-array i64))]
+  [out : (&mut out (__tl_dyn-array i64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (while (and
+      (< (array-ref out (+ i (string-length "Pair"))) 20)
+      (> (array-ref xs i) 3))
+      (set! (array-ref out i) (+ (array-ref out i) 2)))))
+(define (main) : i64
+  (let
+    [xs (__tl_make-array i64 20)]
+    [out (__tl_make-array i64 20)]
+    (run (& xs) (&mut out) 8)
+    7))
+end-file
+file sqrt_operand.tl
+(import other)
+(import stdlib.math)
+(define (run
+  [xs : (& xs (__tl_dyn-array f64))]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (if (< i 3)
+      (set!
+        (array-ref out i)
+        (math.sqrt (- (array-ref xs (+ i (string-length "Pair"))) 1.0)))
+      unit)))
+(define (main) : i64
+  (let
+    [xs (__tl_make-array f64 20)]
+    [out (__tl_make-array f64 20)]
+    (run (& xs) (&mut out) 8)
+    7))
+end-file
+file when_condition.tl
+(import other)
+(define (run
+  [xs : (& xs (__tl_dyn-array i64))]
+  [out : (&mut out (__tl_dyn-array i64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (when
+      (> (array-ref xs (+ i (string-length "Pair"))) 0)
+      (set! (array-ref out i) (+ (array-ref xs i) 1)))))
+(define (main) : i64
+  (let
+    [xs (__tl_make-array i64 20)]
+    [out (__tl_make-array i64 20)]
+    (run (& xs) (&mut out) 8)
+    7))
+end-file
+step check-source
+run check "{{dir}}/{{each}}.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step build-source
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step run-source
+exec "{{dir}}/{{each}}-source{{exe}}"
+exit 7
+
+# The same under `typelisp test`, in a test body and in a macro template.
+case string-helper-checked-apart-tests
+file other.tl
+(import stdlib.string)
+(define (size [s : (& str)]) : i64
+  (string-length s))
+end-file
+file tests.tl
+(import other)
+(define (pad [comptime n : i64] [x : i64]) : i64
+  (+ x n))
+(defmacro (template) : Expr
+  `(+ (string-length "Pair") 3))
+(defmacro (same [v : Expr]) : Expr
+  `(+ 0 ,v))
+(test argument
+  (when (!= (pad (string-length "Pair") 3) 7) unit))
+(test operand
+  (if (= (same (string-length "Pair")) 4) unit unit))
+(test expanded
+  (if (= (template) 7) unit unit))
+(define (main) : i64
+  0)
+end-file
+step check-prebuilt
+run check "{{dir}}/tests.tl" --stdlib-root "{{root}}/stdlib"
+step test-prebuilt
+run test "{{dir}}/tests.tl" --stdlib-root "{{root}}/stdlib"
+stderr contains TypeLisp tests: 3 passed; 0 failed;
+step check-source
+run check "{{dir}}/tests.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step test-source
+run test "{{dir}}/tests.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+stderr contains TypeLisp tests: 3 passed; 0 failed;
+
+# Names that only look like a helper: whatever a module or a binder in it gives the
+# spelling keeps it, next to a module that loaded stdlib.string. Each file is the
+# entry of the `entry` steps and a dependency in the others.
+case string-helper-bound-names
+each locals own selected_after selected_before wildcard_after wildcard_before stdlib_item_after stdlib_item_before
+file other.tl
+(import stdlib.string)
+(define (size [s : (& str)]) : i64
+  (string-length s))
+end-file
+file lib.tl
+(define (string-length [_s : (& str)]) : i64
+  4)
+(define (one [x : i64]) : i64
+  x)
+(defstruct Box
+  (x i64))
+end-file
+file locals.tl
+(import other)
+(import stdlib.iterator)
+(defenum Held
+  (Fn (-> i64 i64))
+  (Empty))
+(defstruct Named
+  (string-length i64)
+  (char-at (-> i64 i64)))
+(define (apply [f : (-> (-> i64 i64) i64)]) : i64
+  (f (lambda ([x : i64]) : i64 x)))
+(define (parameter [string-length : (-> i64 i64)]) : i64
+  (string-length 1))
+(define (pattern [held : Held]) : i64
+  (match held
+    [(Fn char-at) (char-at 1)]
+    [(Empty) 0]))
+(define (whole-pattern [f : (-> i64 i64)]) : i64
+  (match f [string-ref (string-ref 1)]))
+(define (comptime-value [comptime eq : i64] [x : i64]) : i64
+  (- x eq))
+(define (comptime-type [comptime string-eq : type] [x : string-eq]) : string-eq
+  x)
+(define (argument-name [string-append : i64]) : i64
+  string-append)
+(define (fill [char-at : (&mut char-at (__tl_dyn-array i64))]) : unit
+  (foreach
+    ([string-length : i64 0 4])
+    (set! (array-ref char-at string-length) string-length)))
+(define (open) : i64
+  1)
+(define (close [_r : i64]) : unit
+  unit)
+(define (scoped) : i64
+  (with ([eq (open) close]) (+ eq 0)))
+(define (go) : i64
+  (let
+    [string-length : (-> i64 i64) (lambda ([x : i64]) : i64 x)]
+    [sum : i64 (string-length 1)]
+    [named : Named (Named 1 (lambda ([x : i64]) : i64 x))]
+    (for [char-at (iterator.range 0 1)] (set! sum (+ sum char-at)))
+    (+
+      sum
+      (apply (lambda ([char-at : (-> i64 i64)]) : i64 (char-at 1)))
+      (parameter string-length)
+      (pattern (Held.Fn string-length))
+      (whole-pattern string-length)
+      (comptime-value 1 2)
+      (comptime-type (type i64) 1)
+      (argument-name 1)
+      named.string-length
+      (named.char-at 1)
+      (scoped))))
+end-file
+file use_locals.tl
+(import locals)
+(define (main) : i64
+  (locals.go))
+end-file
+file own.tl
+(import other)
+(define string-length : (-> i64 i64)
+  (lambda ([x : i64]) : i64 x))
+(define (eq [x : i64]) : i64
+  x)
+(define (string-eq [_a : (& str)] [_b : (& str)]) : bool
+  true)
+(defmacro (string-ref [x : Expr]) : Expr
+  `(+ 0 ,x))
+(defmacro (make) : Decls
+  `(begin
+    (define (string-append [x : i64]) : i64
+      x)))
+(make)
+(defstruct char-at
+  (x i64))
+(defenum Made
+  (string-concat i64)
+  (Empty))
+(define (pad [comptime n : i64] [x : i64]) : i64
+  (+ x n))
+(define (go) : i64
+  (let
+    [p : char-at (char-at 1)]
+    (+
+      (string-length 1)
+      (pad 1 (eq 1))
+      (if (string-eq "a" "b") 1 0)
+      (string-ref 1)
+      (string-append 1)
+      p.x
+      (match (string-concat 4)
+        [(string-concat x) x]
+        [(Empty) 0]))))
+end-file
+file use_own.tl
+(import own)
+(define (main) : i64
+  (own.go))
+end-file
+file selected_after.tl
+(import other)
+(import lib.string-length)
+(import lib.one as eq)
+(import lib as char-at)
+(import lib.Box as string-ref)
+(define (go) : i64
+  (let
+    [made : string-ref (string-ref 4)]
+    (+ (string-length "a") (eq 2) (char-at.one 1) made.x)))
+end-file
+file use_selected_after.tl
+(import selected_after)
+(define (main) : i64
+  (selected_after.go))
+end-file
+file selected_before.tl
+(import lib.string-length)
+(import lib.one as eq)
+(import lib as char-at)
+(import lib.Box as string-ref)
+(import other)
+(define (go) : i64
+  (let
+    [made : string-ref (string-ref 4)]
+    (+ (string-length "a") (eq 2) (char-at.one 1) made.x)))
+end-file
+file use_selected_before.tl
+(import selected_before)
+(define (main) : i64
+  (selected_before.go))
+end-file
+file wildcard_after.tl
+(import other)
+(import lib.*)
+(define (go) : i64
+  (+ (string-length "a") 7))
+end-file
+file use_wildcard_after.tl
+(import wildcard_after)
+(define (main) : i64
+  (wildcard_after.go))
+end-file
+file wildcard_before.tl
+(import lib.*)
+(import other)
+(define (go) : i64
+  (+ (string-length "a") 7))
+end-file
+file use_wildcard_before.tl
+(import wildcard_before)
+(define (main) : i64
+  (wildcard_before.go))
+end-file
+file stdlib_item_after.tl
+(import other)
+(import stdlib.string.char-at as string-ref)
+(import stdlib.string.string-length)
+(define (go) : i64
+  (+ (string-length "Pair") (if (= (string-ref "Pair" 0) 'P') 7 0)))
+end-file
+file use_stdlib_item_after.tl
+(import stdlib_item_after)
+(define (main) : i64
+  (stdlib_item_after.go))
+end-file
+file stdlib_item_before.tl
+(import stdlib.string.char-at as string-ref)
+(import stdlib.string.string-length)
+(import other)
+(define (go) : i64
+  (+ (string-length "Pair") (if (= (string-ref "Pair" 0) 'P') 7 0)))
+end-file
+file use_stdlib_item_before.tl
+(import stdlib_item_before)
+(define (main) : i64
+  (stdlib_item_before.go))
+end-file
+step entry-prebuilt
+run check "{{dir}}/{{each}}.tl" --stdlib-root "{{root}}/stdlib"
+step entry-source
+run check "{{dir}}/{{each}}.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step check-prebuilt
+run check "{{dir}}/use_{{each}}.tl" --stdlib-root "{{root}}/stdlib"
+step build-prebuilt
+run build "{{dir}}/use_{{each}}.tl" -o "{{dir}}/use_{{each}}-prebuilt{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+step run-prebuilt
+exec "{{dir}}/use_{{each}}-prebuilt{{exe}}"
+exit 11
+step check-source
+run check "{{dir}}/use_{{each}}.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step build-source
+run build "{{dir}}/use_{{each}}.tl" -o "{{dir}}/use_{{each}}-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step run-source
+exec "{{dir}}/use_{{each}}-source{{exe}}"
+exit 11
+
+# Directly written uses stay unbound, wherever they stand.
+case string-helper-direct-forms
+each argument initialiser after_binder lambda comptime bound unsafe_function instance
+file other.tl
+(import stdlib.string)
+(define (size [s : (& str)]) : i64
+  (string-length s))
+end-file
+file argument.tl
+(import other)
+(define (pad [comptime n : i64] [x : i64]) : i64 (+ x n))
+(define (main) : i64 (pad (string-length "Pair") 3))
+end-file
+file initialiser.tl
+(import other)
+(define (main) : i64
+  (let [string-length : i64 (string-length "Pair")] string-length))
+end-file
+file after_binder.tl
+(import other)
+(define (main) : i64
+  (+ (let [string-length : i64 3] string-length) (string-length "Pair")))
+end-file
+file lambda.tl
+(import other)
+(define f : (-> i64 i64)
+  (lambda ([x : i64]) : i64 (+ x (string-length "Pair"))))
+(define (main) : i64
+  (f 1))
+end-file
+file comptime.tl
+(import other)
+(define (main) : i64
+  (comptime (string-length "Pair")))
+end-file
+file bound.tl
+(import other)
+(define (fill [xs : (&mut xs (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 (string-length "Pair")]) (set! (array-ref xs i) i)))
+(define (main) : i64
+  0)
+end-file
+file unsafe_function.tl
+(import other)
+(unsafe (define (f) : i64
+  (string-length "Pair")))
+(define (main) : i64
+  0)
+end-file
+file instance.tl
+(import other)
+(define (add [comptime m : i64]) : i64
+  (+ m (string-length "Pair")))
+(define (main) : i64
+  (add 3))
+end-file
+step check-prebuilt
+run check "{{dir}}/{{each}}.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains {{each}}.tl:3:
+stderr contains string-length is provided by stdlib.string
+step check-source
+run check "{{dir}}/{{each}}.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains {{each}}.tl:3:
+stderr contains string-length is provided by stdlib.string
+step build-prebuilt
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains {{each}}.tl:3:
+stderr contains string-length is provided by stdlib.string
+step build-source
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains {{each}}.tl:3:
+stderr contains string-length is provided by stdlib.string
+
+# An enum may name its variants like the helpers. Where the expected type picks
+# the variant, the call is the constructor, with no import of its own.
+case string-helper-enum-variants
+each result-eq result-string-length result-char-at tail-eq tail-string-length tail-char-at annotated-eq annotated-string-length annotated-char-at passed-eq passed-string-length passed-char-at field-eq field-string-length field-char-at element-eq element-string-length element-char-at initialiser-eq initialiser-string-length initialiser-char-at nested-eq nested-string-length nested-char-at
+file other.tl
+(import stdlib.string)
+(define (size [s : (& str)]) : i64
+  (string-length s))
+end-file
+file lib.tl
+(defenum R (eq i64) (string-length i64) (char-at i64) (none))
+(defstruct Box (r R))
+(define (get [r : R]) : i64
+  (match r [(eq x) x] [(string-length x) x] [(char-at x) x] [(none) 0]))
+end-file
+file result-eq.tl
+(import other)
+(import lib)
+(define (mk) : lib.R
+  (eq 7))
+(define (run) : i64
+  (lib.get (mk)))
+(define (main) : i64
+  (run))
+end-file
+file result-string-length.tl
+(import other)
+(import lib)
+(define (mk) : lib.R
+  (string-length 7))
+(define (run) : i64
+  (lib.get (mk)))
+(define (main) : i64
+  (run))
+end-file
+file result-char-at.tl
+(import other)
+(import lib)
+(define (mk) : lib.R
+  (char-at 7))
+(define (run) : i64
+  (lib.get (mk)))
+(define (main) : i64
+  (run))
+end-file
+file tail-eq.tl
+(import other)
+(import lib)
+(define (mk [x : i64]) : lib.R
+  (if (> x 0) (eq x) (none)))
+(define (run) : i64
+  (lib.get (mk 7)))
+(define (main) : i64
+  (run))
+end-file
+file tail-string-length.tl
+(import other)
+(import lib)
+(define (mk [x : i64]) : lib.R
+  (if (> x 0) (string-length x) (none)))
+(define (run) : i64
+  (lib.get (mk 7)))
+(define (main) : i64
+  (run))
+end-file
+file tail-char-at.tl
+(import other)
+(import lib)
+(define (mk [x : i64]) : lib.R
+  (if (> x 0) (char-at x) (none)))
+(define (run) : i64
+  (lib.get (mk 7)))
+(define (main) : i64
+  (run))
+end-file
+file annotated-eq.tl
+(import other)
+(import lib)
+(define (run) : i64
+  (let [r : lib.R (eq 7)] (lib.get r)))
+(define (main) : i64
+  (run))
+end-file
+file annotated-string-length.tl
+(import other)
+(import lib)
+(define (run) : i64
+  (let [r : lib.R (string-length 7)] (lib.get r)))
+(define (main) : i64
+  (run))
+end-file
+file annotated-char-at.tl
+(import other)
+(import lib)
+(define (run) : i64
+  (let [r : lib.R (char-at 7)] (lib.get r)))
+(define (main) : i64
+  (run))
+end-file
+file passed-eq.tl
+(import other)
+(import lib)
+(define (run) : i64
+  (lib.get (eq 7)))
+(define (main) : i64
+  (run))
+end-file
+file passed-string-length.tl
+(import other)
+(import lib)
+(define (run) : i64
+  (lib.get (string-length 7)))
+(define (main) : i64
+  (run))
+end-file
+file passed-char-at.tl
+(import other)
+(import lib)
+(define (run) : i64
+  (lib.get (char-at 7)))
+(define (main) : i64
+  (run))
+end-file
+file field-eq.tl
+(import other)
+(import lib)
+(define (run) : i64
+  (let [b (lib.Box (eq 7))] (lib.get b.r)))
+(define (main) : i64
+  (run))
+end-file
+file field-string-length.tl
+(import other)
+(import lib)
+(define (run) : i64
+  (let [b (lib.Box (string-length 7))] (lib.get b.r)))
+(define (main) : i64
+  (run))
+end-file
+file field-char-at.tl
+(import other)
+(import lib)
+(define (run) : i64
+  (let [b (lib.Box (char-at 7))] (lib.get b.r)))
+(define (main) : i64
+  (run))
+end-file
+file element-eq.tl
+(import other)
+(import lib)
+(define (run) : i64
+  (let [rs : (Array lib.R 1) (array (eq 7))] (lib.get (array-ref rs 0))))
+(define (main) : i64
+  (run))
+end-file
+file element-string-length.tl
+(import other)
+(import lib)
+(define (run) : i64
+  (let [rs : (Array lib.R 1) (array (string-length 7))] (lib.get (array-ref rs 0))))
+(define (main) : i64
+  (run))
+end-file
+file element-char-at.tl
+(import other)
+(import lib)
+(define (run) : i64
+  (let [rs : (Array lib.R 1) (array (char-at 7))] (lib.get (array-ref rs 0))))
+(define (main) : i64
+  (run))
+end-file
+file initialiser-eq.tl
+(import other)
+(import lib)
+(define g : lib.R
+  (eq 7))
+(define (run) : i64
+  (lib.get g))
+(define (main) : i64
+  (run))
+end-file
+file initialiser-string-length.tl
+(import other)
+(import lib)
+(define g : lib.R
+  (string-length 7))
+(define (run) : i64
+  (lib.get g))
+(define (main) : i64
+  (run))
+end-file
+file initialiser-char-at.tl
+(import other)
+(import lib)
+(define g : lib.R
+  (char-at 7))
+(define (run) : i64
+  (lib.get g))
+(define (main) : i64
+  (run))
+end-file
+file nested-eq.tl
+(import other)
+(import lib)
+(define (pad [comptime n : i64] [x : i64]) : i64
+  (+ n x))
+(define (mk) : lib.R
+  (eq (pad 3 4)))
+(define (run) : i64
+  (lib.get (mk)))
+(define (main) : i64
+  (run))
+end-file
+file nested-string-length.tl
+(import other)
+(import lib)
+(define (pad [comptime n : i64] [x : i64]) : i64
+  (+ n x))
+(define (mk) : lib.R
+  (string-length (pad 3 4)))
+(define (run) : i64
+  (lib.get (mk)))
+(define (main) : i64
+  (run))
+end-file
+file nested-char-at.tl
+(import other)
+(import lib)
+(define (pad [comptime n : i64] [x : i64]) : i64
+  (+ n x))
+(define (mk) : lib.R
+  (char-at (pad 3 4)))
+(define (run) : i64
+  (lib.get (mk)))
+(define (main) : i64
+  (run))
+end-file
+step check-prebuilt
+run check "{{dir}}/{{each}}.tl" --stdlib-root "{{root}}/stdlib"
+step build-prebuilt
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-prebuilt{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+step run-prebuilt
+exec "{{dir}}/{{each}}-prebuilt{{exe}}"
+exit 7
+step check-source
+run check "{{dir}}/{{each}}.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step build-source
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step run-source
+exec "{{dir}}/{{each}}-source{{exe}}"
+exit 7
+
+# A comptime argument in a dependency that lacks the import its root has.
+case string-helper-dependency-argument
+file dep.tl
+(define (pad [comptime n : i64] [x : i64]) : i64
+  (+ x n))
+(define (f) : i64
+  (pad (string-length "Pair") 3))
+end-file
+file main.tl
+(import stdlib.string)
+(import dep)
+(define (main) : i64
+  (dep.f))
+end-file
+step check-prebuilt
+run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains dep.tl:4:9
+step check-source
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains dep.tl:4:9
+
+# A test body is checked like a function's.
+case string-helper-direct-test
+file other.tl
+(import stdlib.string)
+(define (size [s : (& str)]) : i64
+  (string-length s))
+end-file
+file main.tl
+(import other)
+(test direct
+  (if (= (string-length "Pair") 4) unit unit))
+(define (main) : i64
+  0)
+end-file
+step check-prebuilt
+run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains main.tl:3:11
+step check-source
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains main.tl:3:11
+
+# A type error in the same declaration is the one reported.
+case string-helper-type-error-first
+file other.tl
+(import stdlib.string)
+(define (size [s : (& str)]) : i64
+  (string-length s))
+end-file
+file main.tl
+(import other)
+(define (pad [comptime n : i64] [x : i64]) : i64 (+ x n))
+(define (main) : i64 (let [a (string-length "abc")] (+ (pad 1 a) true)))
+end-file
+step check-prebuilt
+run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0206]: typecheck: integer operator expects matching integer operands
+stderr not-contains unbound name
+step check-source
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0206]: typecheck: integer operator expects matching integer operands
+stderr not-contains unbound name
+
+# The same inside a function that has comptime parameters itself.
+case string-helper-nested-comptime-argument
+file other.tl
+(import stdlib.string)
+(define (size [s : (& str)]) : i64
+  (string-length s))
+end-file
+file direct.tl
+(import other)
+(define (pad [comptime n : i64] [x : i64]) : i64
+  (+ x n))
+(define (add [comptime m : i64]) : i64
+  (pad (string-length "Pair") m))
+(define (main) : i64
+  (add 3))
+end-file
+file imported.tl
+(import stdlib.string)
+(define (pad [comptime n : i64] [x : i64]) : i64
+  (+ x n))
+(define (add [comptime m : i64]) : i64
+  (pad (string-length "Pair") m))
+(define (main) : i64
+  (add 3))
+end-file
+step check-prebuilt
+run check "{{dir}}/direct.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains direct.tl:5:9
+step check-source
+run check "{{dir}}/direct.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains direct.tl:5:9
+step check-imported
+run check "{{dir}}/imported.tl" --stdlib-root "{{root}}/stdlib"

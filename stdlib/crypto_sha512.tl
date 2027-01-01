@@ -19,6 +19,7 @@
 ;# ```typelisp
 ;# (import stdlib.byte_buf)
 ;# (import stdlib.crypto_sha512)
+;# (import stdlib.string)
 ;# (define (main) : i64
 ;#   (let
 ;#     [text : String "abc"]

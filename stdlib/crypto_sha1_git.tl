@@ -19,6 +19,7 @@
 ;# ```typelisp
 ;# (import stdlib.byte_buf)
 ;# (import stdlib.crypto_sha1_git)
+;# (import stdlib.string)
 ;# (define (main) : i64
 ;#   (let
 ;#     [object-preimage : byte_buf.ByteBuf
