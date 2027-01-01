@@ -5556,6 +5556,16 @@ entry:
   group-split
   (smoke-require-42 (ot.compiler-optimize-group-split-self-test)))
 
+(test find-def-of-no-var-finds-nothing (ot.opt-find-def-of-no-var-check))
+
+(test
+  gep-split-refuses-a-function-with-two-definitions-of-a-var
+  (ot.opt-gep-split-two-definitions-check))
+
+(test
+  cmp-dup-refuses-a-function-with-two-definitions-of-a-var
+  (ot.opt-cmp-dup-two-definitions-check))
+
 (test spans (smoke-require-42 (ot.compiler-optimize-spans-self-test)))
 
 (test gvn (smoke-require-42 (ot.compiler-optimize-gvn-self-test)))
