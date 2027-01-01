@@ -2784,6 +2784,52 @@
         [(Binary _ left right) (and (= left shared) (= right shared))]
         [_ false]))))
 
+;; The copy of a helper has one new row for each of its rows, in the order of
+;; `sources`, and each shows the span of its source: an error in the copy is
+;; reported at the helper.
+(cfg
+  test
+  (test
+    compiler-ast-tree-copy-noted-keeps-spans
+    (let
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 8 8)]
+      [leaf : i64
+        (ast.ast-expr-push-with-source-span
+          pools
+          (Var 7)
+          (ast.ast-source-span 2 3 2 5))]
+      [marker : i64
+        (ast.ast-node-pool-context-expr-push pools (MacroExpansion leaf 0 9))]
+      [bare : i64 (ast.ast-node-pool-context-expr-push pools (Var 8))]
+      [root : i64
+        (ast.ast-expr-push-with-source-span
+          pools
+          (Binary (Add) marker bare)
+          (ast.ast-source-span 2 1 2 9))]
+      [first : i64 (ast.ast-node-pool-context-expr-len pools)]
+      [sources : ast.AstExprList (ast.ast-expr-list-new)]
+      [copy : i64
+        (ast.ast-expr-tree-copy-noted
+          pools
+          (ast.ast-node-pool-context-expr-segment-bases (& pools))
+          root
+          (&mut sources))]
+      (unless
+        (and
+          (= sources.len 4)
+          (= copy (+ first 3))
+          (= (ast.ast-node-pool-context-expr-len pools) (+ first 4)))
+        (io.panic "a tree copy has other than one row for each source row"))
+      (for [at (iterator.range 0 4)]
+        (unless
+          (=
+            (ast.ast-node-pool-context-expr-span-start (& pools) (+ first at))
+            (ast.ast-node-pool-context-expr-span-start
+              (& pools)
+              (ast.ast-expr-list-get (& sources) at -1)))
+          (io.panic "a copied row lost its span"))))))
+
 ;; A macro from source shares a node only with a declaration for compile time
 ;; that a macro made and that has a `quote`. Then it gets a copy, and otherwise
 ;; it is not walked.

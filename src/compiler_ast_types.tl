@@ -11678,7 +11678,7 @@
         (ast-expr-with-child-ids node (& children))))))
 
 ;; Copy the tree under `id` with new consecutive ids, and push the id each new
-;; node was copied from on `sources`.
+;; node was copied from on `sources`. A copy shows the span of its source.
 (define (ast-expr-tree-copy-noted
   [pools : AstNodePoolContext]
   [bases : i64]
@@ -11697,8 +11697,9 @@
           (ast-expr-list-get (& children) index -1)
           sources)))
     (ast-expr-list-push sources id)
-    (ast-node-pool-context-expr-push
+    (ast-node-pool-context-expr-push-like
       pools
+      id
       (ast-expr-with-child-ids node (& children)))))
 
 ;; Walk the tree under `id`, child `index` of `parent` or a root (-1). If the
