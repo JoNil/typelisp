@@ -3014,6 +3014,20 @@
         (set! (array-ref g.gathers block) first)))
     (when (<= g.lanes 1) (give-up! g "no store that sets the gang's width"))))
 
+;; End the open block: NEXT is the index LANES further on, and BODY follows if that FITS
+;; below STOP, else REST, which opens.
+(define (gang-test!
+  [g : (&mut Gangs)]
+  [lanes : i64]
+  [stop : ir.CompilerIrValue]
+  [next : i64]
+  [fits : i64]
+  [body : i64]
+  [rest : i64]) : unit
+  (emit! g (ir.ir-binop next Add (Var g.loop.index) (I64 lanes) (I64)))
+  (emit! g (ir.ir-binop fits Le (Var next) stop (I64)))
+  (end-block! g (Branch (Var fits) body rest) rest))
+
 ;; Instructions in front of the gang loop.
 (defstruct Guard
   (out ir.CompilerIrInstrBuilder)
@@ -3494,6 +3508,9 @@
       [rest : i64 scalar]
       [next : i64 (fresh-var! (&mut g))]
       [fits : i64 (fresh-var! (&mut g))]
+      ;; A loop that gangs leave from inside tests again at its end, in a block of its own,
+      ;; which saves a jump back for each gang. The optimizer turns and unrolls the others.
+      [latch : i64 header]
       (set! g.label body)
       (gang-body! (&mut g) (No))
       (when (gave-up? (& g)) (return (Unsupported g.why)))
@@ -3502,7 +3519,10 @@
         (reorders? (& g))
         (return (Unsupported "accesses that a gang would reorder")))
       (emit! (&mut g) (Mov index (Var next) (I64)))
-      (end-block! (&mut g) (Jump header) header)
+      (when
+        (> g.blocks.len 0)
+        (set! latch (fresh-label! (&mut g) "foreach_gang_next")))
+      (end-block! (&mut g) (Jump latch) header)
       (let
         [guard : Guard (Guard (ir.compiler-ir-instr-builder-new) (Bool true))]
         [full : i64 g.blocks.len]
@@ -3553,15 +3573,15 @@
               (replace! g.blocks (ir.compiler-ir-block-builder-new))]
             (set! g.label ready)
             (end-block! (&mut g) (Jump header) header)
-            (emit!
-              (&mut g)
-              (ir.ir-binop next Add (Var index) (I64 g.lanes) (I64)))
-            (emit! (&mut g) (ir.ir-binop fits Le (Var next) stop (I64)))
-            (end-block! (&mut g) (Branch (Var fits) body rest) rest)
+            (gang-test! (&mut g) g.lanes stop next fits body rest)
             (for [i (iterator.range 0 full)]
               (ir.compiler-ir-block-builder-push!
                 (&mut g.blocks)
                 (owned_view.compiler-owned-element-view (& gangs.slots) i)))
+            (when
+              (!= latch header)
+              (set! g.label latch)
+              (gang-test! (&mut g) g.lanes stop next fits body rest))
             (when
               masks?
               (emit! (&mut g) (ir.ir-binop more Lt (Var index) end (I64)))
