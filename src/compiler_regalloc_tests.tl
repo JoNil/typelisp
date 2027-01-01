@@ -7234,7 +7234,7 @@
       (ir.compiler-ir-test-symbol "invariant_descriptor")
       (irt.params "v=%0:(& size-of i64)")
       (Unit)
-      9
+      10
       (ir.compiler-ir-blocks
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
@@ -7308,6 +7308,24 @@
           (compiler-reg-test-instr-seq-prepend
             (irt.instr "%8 = call vec_push() : unit")
             (compiler-reg-invariant-return-seq)))]
+      (not facts.cells-clean))))
+
+;; A store through a REFERENCE writes an aggregate's field, also when the reference
+;; was read as a data pointer: what its target holds is not element payload.
+(cfg
+  test
+  (define (compiler-reg-invariant-reference-store-refused-ok?
+    [reference : ast.AstType]) : bool
+    (let
+      [facts : reg.CompilerRegInvariantFacts
+        (compiler-reg-invariant-facts-for
+          (compiler-reg-test-instr-seq-prepend
+            (Mov 8 (Var 6) reference)
+            (compiler-reg-test-instr-seq-prepend
+              (irt.instr "%9 = gep %8, 0 : i64")
+              (compiler-reg-test-instr-seq-prepend
+                (irt.instr "store_ptr %9, 0 : i64")
+                (compiler-reg-invariant-return-seq)))))]
       (not facts.cells-clean))))
 
 (cfg
@@ -9837,6 +9855,68 @@
             (reg.compiler-reg-word-float? 0)
             (reg.compiler-reg-word-maybe-group? 0)))
         "a variable without a definition has no type"))))
+
+(cfg
+  test
+  (define (compiler-reg-var-type-eq-case [a : ast.AstType] [b : ast.AstType]) : bool
+    (reg.compiler-reg-var-type-eq?
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (reg.compiler-reg-var-word (ir.ir-type-pack a))
+      (reg.compiler-reg-var-word (ir.ir-type-pack b)))))
+
+(cfg
+  test
+  (test
+    regalloc-var-type-eq
+    (let
+      [reference : ast.AstType (ast.ast-ty-ref 7 (& (I64)))]
+      (test.assert-true
+        (!=
+          (reg.compiler-reg-var-word (ir.ir-type-pack reference))
+          (reg.compiler-reg-var-word (ir.ir-type-pack reference)))
+        "each pack of a `Ref` boxes it again")
+      (test.assert-true
+        (compiler-reg-var-type-eq-case reference reference)
+        "one type boxed twice is one type")
+      (test.assert-true
+        (compiler-reg-var-type-eq-case (Struct 7) (Struct 7))
+        "one struct is one type")
+      (test.assert-true
+        (not (compiler-reg-var-type-eq-case (Struct 7) (Struct 8)))
+        "two structs are two types"))))
+
+;; A cast's result has the type it casts to, a masked operand without a definition
+;; the type of the mask: `%8` is unknown, and an `i32` and keeps its sign extension.
+(cfg
+  test
+  (test
+    regalloc-cast-and-undefined-var-types
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @cast_var_types(a=%0:f64) -> u64 vars 3 {
+           entry:
+             %1 = cast %0 : f64 to u64
+             %2 = bitcast %0 : f64 to i64
+             return %1
+           }")]
+      [types : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
+      (test.assert-true
+        (and
+          (=
+            (reg.compiler-reg-var-types-lookup types 1)
+            (reg.compiler-reg-var-word (ir.ir-type-pack (U64))))
+          (=
+            (reg.compiler-reg-var-types-lookup types 2)
+            (reg.compiler-reg-var-word (ir.ir-type-pack (I64)))))
+        "a cast and a bitcast define their target type")
+      (test.assert-true
+        (=
+          (reg.compiler-reg-ext-instr
+            (reg.compiler-reg-var-types-empty)
+            (& (BinOp 9 (BitAnd) (Var 8) (I64 -1) (ir.ir-type-pack (I32)))))
+          4)
+        "an undefined operand takes the instruction's type"))))
 
 (cfg
   test
@@ -17783,6 +17863,14 @@
     (cfg test (compiler-reg-invariant-element-store-cells-clean-ok?) true)
     (cfg test (compiler-reg-invariant-field-store-refused-ok?) true)
     (cfg test (compiler-reg-invariant-call-refused-ok?) true)
+    (cfg
+      test
+      (compiler-reg-invariant-reference-store-refused-ok? (Ref 7 9))
+      true)
+    (cfg
+      test
+      (compiler-reg-invariant-reference-store-refused-ok? (MutRef 7 9))
+      true)
     (cfg test (compiler-reg-remat-recompute-classifier-ok?) true)
     (cfg test (compiler-reg-remat-literal-assignment-ok?) true)
     (cfg test (compiler-reg-remat-frozen-global-ok?) true)

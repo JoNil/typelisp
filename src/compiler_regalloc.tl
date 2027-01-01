@@ -5,6 +5,7 @@
 ;; %rsp/%rbp reserved and admit caller-saved integer/XMM registers only for
 ;; values that cannot be clobbered by call emission.
 (import stdlib.iterator)
+(import stdlib.comptime)
 (import stdlib.runtime)
 (import stdlib.io)
 (import stdlib.arena)
@@ -1364,33 +1365,70 @@
       (+= index 1))
     found))
 
-;; Is the type of this `CompilerRegVarTypes` word one of `mask`?
-(defmacro (compiler-reg-word-in? [word : Expr] [mask : Expr]) : Expr
-  `(!= (bit-and (shr (cast ,mask : u64) (bit-and ,word 63)) 1) 0))
+;; The `compiler-reg-var-word` tags of the `AstType` variants in `lists`, one bit
+;; each. A list is `(Name Name ...)`.
+(defmacro (compiler-reg-tag-mask [T : type] [lists : Expr ...]) : Expr
+  (let
+    [mask : i64 0]
+    (for [i (iterator.range 0 (comptime.expr-list-length lists))]
+      (match (comptime.expr-list-nth lists i)
+        [(comptime.Expr.Call first rest)
+          (let
+            [names : comptime.ExprList (comptime.expr-list-cons first rest)]
+            (for [j (iterator.range 0 (comptime.expr-list-length names))]
+              (match (comptime.expr-list-nth names j)
+                [(comptime.Expr.Var name)
+                  (let
+                    [tag : i64 0]
+                    (while (not (string=? (enum-variant-name T tag) name))
+                      (set! tag (+ tag 1)))
+                    (set! mask (bit-or mask (shl 2 tag))))]
+                [_ (comptime.comptime-error "expected a variant name")])))]
+        [_ (comptime.comptime-error "expected a list of variant names")]))
+    (comptime.expr-int mask)))
+
+;; Is the type of this `CompilerRegVarTypes` word in one of `lists`?
+(defmacro (compiler-reg-word-in? [word : Expr] [lists : Expr ...]) : Expr
+  `(!=
+    (bit-and
+      (shr
+        (cast (compiler-reg-tag-mask ast.AstType ,@lists) : u64)
+        (bit-and ,word 63))
+      1)
+    0))
 
 (defmacro (compiler-reg-word-float? [word : Expr]) : Expr
-  `(compiler-reg-word-in? ,word 1536))
+  `(compiler-reg-word-in? ,word (F64 F32)))
 
-;; Integers, floats, `Bool`, `Char`, `Func`, references and raw pointers, `ElemPtr`.
 (defmacro (compiler-reg-word-scalar? [word : Expr]) : Expr
-  `(compiler-reg-word-in? ,word 601497804798))
+  `(compiler-reg-word-in?
+    ,word
+    (I64 I32 I16 I8 U64 U32 U16 U8 F64 F32 Bool Char)
+    (Func Ref MutRef Ptr MutPtr ElemPtr)))
 
-;; A scalar or a handle.
-;; Aggregate types represented as a single 8-byte handle (an arena/heap pointer
-;; or a fat-string descriptor pointer). Their VALUES are register-sized, so a var
-;; of one of these types can live in a callee-saved register exactly like a raw
-;; pointer — the backend already moves them with a plain movq. Values whose
-;; address is taken (AddrOf and Lend sources) stay on the stack via the memory
-;; rule, so register homing here is safe. Zero-sized
-;; AstType.Expr/AstType.ExprList are excluded. So are `Slice`, which has no by-value
+;; A scalar, or an aggregate type represented as a single 8-byte handle (an
+;; arena/heap pointer or a fat-string descriptor pointer).
+;;
+;; Handle VALUES are register-sized, so a var of one of these types can live in a
+;; callee-saved register exactly like a raw pointer — the backend already moves
+;; them with a plain movq. Values whose address is taken (AddrOf and Lend sources)
+;; stay on the stack via the memory rule, so register homing here is safe.
+;;
+;; Left out: zero-sized `Expr` and `ExprList`, `Slice`, which has no by-value
 ;; representation, and `String`, a two-word register group.
 (defmacro (compiler-reg-word-eligible? [word : Expr]) : Expr
-  `(compiler-reg-word-in? ,word 618438615038))
+  `(compiler-reg-word-in?
+    ,word
+    (I64 I32 I16 I8 U64 U32 U16 U8 F64 F32 Bool Char)
+    (Func Ref MutRef Ptr MutPtr ElemPtr)
+    (Str Array DynArray Box Enum EnumArgs Struct StructArgs Var VarArgs)))
 
 ;; Only `String`, references, nominal types and a `Region` of one can be a register
 ;; group; most variables are neither.
 (defmacro (compiler-reg-word-maybe-group? [word : Expr]) : Expr
-  `(compiler-reg-word-in? ,word 4261421056))
+  `(compiler-reg-word-in?
+    ,word
+    (String Region Ref MutRef Enum EnumArgs Struct StructArgs)))
 
 (define (compiler-reg-float-type? [ty : (& ast.AstType)]) : bool
   (compiler-reg-word-float? (+ (ir.ir-type-ref-tag ty) 1)))
@@ -1809,6 +1847,7 @@
             [(or (BitAnd) (BitOr) (BitXor))
               (match (& l)
                 [(Var lv)
+                  ;; Never an `ElemPtr`: `compiler-backend-erase-elem-ptrs!` ran before.
                   (let
                     [word : u64 (compiler-reg-var-types-lookup types lv)]
                     (compiler-reg-ext-info-ir
@@ -13554,9 +13593,10 @@
               [word : u64 (compiler-reg-var-types-lookup types b)]
               ;; A descriptor handle: the pointer word of a `(__tl_dyn-array T)`,
               ;; whose target is the {data, len} pair.
-              [header? : bool (= (bit-and word 63) 23)]
+              [header? : bool (compiler-reg-word-in? word (DynArray))]
               ;; Or a `Ref` or `MutRef`, whose target is an aggregate and no buffer.
-              [word-base? : bool (compiler-reg-word-in? word 209715200)]
+              [word-base? : bool
+                (compiler-reg-word-in? word (DynArray Ref MutRef))]
               (if word-base?
                 (match offset
                   [(I64 _)
@@ -25271,13 +25311,11 @@
       (compiler-reg-bit-builder-from-set (& set) cap-words)]
     (for [index (iterator.range 0 count)]
       (when
-        (and
-          (compiler-reg-word-maybe-group? (array-ref items index))
-          (compiler-reg-var-register-group?
-            type-segment-bases
-            types
-            representations
-            index))
+        (compiler-reg-var-register-group?
+          type-segment-bases
+          types
+          representations
+          index)
         (compiler-reg-bit-builder-set! (&mut buf) cap-words index)))
     (compiler-reg-bit-builder-freeze (& buf))))
 
