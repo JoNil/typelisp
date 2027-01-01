@@ -1590,3 +1590,193 @@ exit 0
 step build-o2-source
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
 exit 0
+
+# A library function that fills a `with` binding in its body with content of a
+# caller's arena and cleans it with a keeping function must record that flow in
+# its `.tli` row, while a safe non-arena fill stays accepted (#13483).
+case with-filled-cleanup-across-package
+each direct-set field-set helper-mut
+file -x worker/typelisp.pkg
+(package (name "worker") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (cfg "{{each}}"))
+end-file
+file worker/src/lib.tl
+(module worker.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "x")
+(defstruct Holder (t String))
+(define (keep-str [v : String]) : unit (set! saved v))
+(define (keep-holder [h : Holder]) : unit (set! saved h.t))
+(define (put! [dst : (&mut Holder)] [v : String]) : unit (set! dst.t v))
+(define (fill [a : (& arena.Arena)]) : String
+  (in-arena (deref a) (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (work [a : (& arena.Arena)]) : unit
+  (cfg
+    direct-set
+    (with ([k "x" keep-str]) (set! k (fill a)))
+    (cfg
+      field-set
+      (with ([k (Holder "x") keep-holder]) (set! k.t (fill a)))
+      (with ([k (Holder "x") keep-holder]) (put! (&mut k) (fill a))))))
+(define (work-safe [a : (& arena.Arena)]) : unit
+  (let [_tmp (fill a)]
+    (with ([k "x" keep-str]) (set! k (string.append "hello" "world")))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (worker "../worker")))
+end-file
+file app/src/main.tl
+(import stdlib.arena)
+(import worker.src.lib as worker)
+(define (main) : i64
+  (let [a (arena.make)]
+    (worker.work (& a))
+    (arena.destroy-safe! a))
+  0)
+end-file
+file safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (worker "../worker")))
+end-file
+file safe/src/main.tl
+(import stdlib.arena)
+(import worker.src.lib as worker)
+(define (main) : i64
+  (let [a (arena.make)]
+    (worker.work-safe (& a))
+    (arena.destroy-safe! a))
+  42)
+end-file
+step check-prebuilt
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step check-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step build-o0-prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step build-o2-prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step build-o0-source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step build-o2-source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step safe-check-prebuilt
+run check --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}}
+exit 0
+step safe-check-source
+run check --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step safe-run-o0-prebuilt
+run run --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step safe-run-o2-source
+run run --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 42
+
+# A library cleanup that calls its callback parameter under a caller's active
+# arena must still see that the caller mutated its `with` callback binding
+# before `.tli` hydration, while an unmutated non-keeping callback stays
+# accepted (#13483).
+case with-mutated-cb-cleanup-across-package
+file worker/typelisp.pkg
+(package (name "worker") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file worker/src/lib.tl
+(module worker.src.lib)
+(import stdlib.string)
+(define (run-with [f : (-> String unit)]) : unit
+  (f (string.append "aaaaaaaa" "bbbbbbbb")))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (worker "../worker")))
+end-file
+file app/src/main.tl
+(import stdlib.arena)
+(import worker.src.lib as worker)
+(define saved : String "x")
+(define (keep [s : String]) : unit (set! saved s))
+(define (nop [_s : String]) : unit unit)
+(define (work [a : (& arena.Arena)]) : unit
+  (in-arena (deref a)
+    (with ([k nop worker.run-with])
+      (set! k keep))))
+(define (main) : i64
+  (let [a (arena.make)]
+    (work (& a))
+    (arena.destroy-safe! a))
+  0)
+end-file
+file safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (worker "../worker")))
+end-file
+file safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import worker.src.lib as worker)
+(define saved : String "x")
+(define (keep [s : String]) : unit (set! saved s))
+(define (nop [_s : String]) : unit unit)
+(define (work [a : (& arena.Arena)]) : unit
+  (in-arena (deref a)
+    (with ([k nop worker.run-with])
+      unit)))
+(define (main) : i64
+  (let [a (arena.make)]
+    (work (& a))
+    (arena.destroy-safe! a))
+  (keep "ok")
+  (if (string.string=? (& saved) "ok")
+    42
+    1))
+end-file
+step check-prebuilt
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step check-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step build-o0-prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step build-o2-prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step build-o0-source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step build-o2-source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step safe-check-prebuilt
+run check --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}}
+exit 0
+step safe-check-source
+run check --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step safe-run-o0-prebuilt
+run run --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step safe-run-o2-source
+run run --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 42

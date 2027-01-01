@@ -35,7 +35,6 @@
 (import compiler_backend_source_tests as source_tests)
 (import compiler_backend_final_tests as final_tests)
 (import compiler_backend_runtime_common as runtime_common)
-(import compiler_backend_runtime_linux as runtime_linux)
 (import compiler_backend_runtime_windows as runtime_windows)
 (import compiler_backend_test_support as test_support)
 (import compiler_builtin_ids as cbi)
@@ -6907,7 +6906,7 @@ entry:
                         ;; register, 40 bytes under six pushes.
                         (asm-has?
                           asm
-                          "    .rva _tl_heavy, .L_tl_seh_end_5, __tl_xdata_010e07000e420a5009f007e005d003c001300000\n")
+                          "    .rva _tl_heavy, .L_tl_seh_end_4, __tl_xdata_010e07000e420a5009f007e005d003c001300000\n")
                         (asm-lacks? body ".seh_" "movq %rsp, %rbp")))]
                   [(Err _) false]))]
             (lower.compiler-lower-arena-state-release!
@@ -11691,23 +11690,6 @@ entry:
       (compiler-backend-startup-profile-runtime-plan-ok?)
       (compiler-backend-arena-debug-runtime-plan-ok?))))
 
-(define (compiler-backend-runtime-memchr-functions-ok?) : bool
-  (let
-    [linux : String (runtime_linux.compiler-backend-runtime-memchr-functions)]
-    [windows : String
-      (runtime_windows.compiler-backend-runtime-memchr-functions)]
-    (and
-      (and
-        (asm-has? linux "    .globl tl_memchr\n")
-        (asm-has? linux "tl_memchr:\n")
-        (asm-has? linux "    cmpb %dl, (%rdi,%rax)\n")
-        (asm-has? linux "    movq $-1, %rax\n"))
-      (and
-        (asm-has? windows "    .globl tl_memchr\n")
-        (asm-has? windows "tl_memchr:\n")
-        (asm-has? windows "    cmpb %r8b, (%rcx,%rax)\n")
-        (asm-has? windows "    movq $-1, %rax\n")))))
-
 (define (compiler-backend-runtime-global-symbol-ok?
   [asm : (& asm str)]
   [name : String]) : bool
@@ -11764,8 +11746,11 @@ entry:
 
 (define (compiler-backend-runtime-windows-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (test_support.compiler-backend-string-count asm ".globl ") 30)
+    ;; 31 functions and the two unwind records that their frames share.
+    (= (test_support.compiler-backend-string-count asm ".globl ") 33)
+    (= (test_support.compiler-backend-string-count asm ".globl __tl_xdata_") 2)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
+    (compiler-backend-runtime-global-symbol-ok? asm "__chkstk")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_entry_ptr")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_setup_argv")
     (compiler-backend-runtime-global-symbol-ok? asm "_tl_start")
@@ -11788,7 +11773,9 @@ entry:
         ;; tl_array_zero, tl_alloc_zeroed's bump and tl_alloc_tail each read
         ;; the current arena once; the remaining reads are the allocator/region
         ;; paths.
-        (= (test_support.compiler-backend-string-count asm "%gs:0x28") 26)
+        ;; 26 accesses; the typed thread-block load prints its offset in decimal.
+        (= (test_support.compiler-backend-string-count asm "%gs:0x28") 25)
+        (= (test_support.compiler-backend-string-count asm "%gs:40") 1)
         (=
           (test_support.compiler-backend-string-count
             asm
@@ -11820,7 +11807,7 @@ entry:
         false
         true)
       (if (be_facts.compiler-backend-target-windows? target)
-        ""
+        (test_support.compiler-backend-test-windows-mir-runtime (& features))
         (test_support.compiler-backend-test-linux-mir-runtime (& features))))))
 
 (define (compiler-backend-runtime-global-inventory-target-ok?
@@ -17138,7 +17125,6 @@ entry:
         (compiler-backend-unused-foreign-link-extern-ok?)
         (compiler-backend-source-referenced-foreign-link-extern-ok?)
         (compiler-backend-runtime-helper-inventory-ok?)
-        (compiler-backend-runtime-memchr-functions-ok?)
         (compiler-backend-runtime-atomic-wrapper-asm-ok?)
         (compiler-backend-runtime-tls-wrapper-asm-ok?)
         (compiler-backend-runtime-global-inventory-ok?)
@@ -18221,12 +18207,11 @@ entry:
         (not profile)
         (asm-has?
           rewritten
-          "tl_profile_alloc_reset_peak:\n    movq tl_profile_alloc_live_bytes@gottpoff(%rip), %rax\n    movq %fs:(%rax), %rax\n    movq tl_profile_alloc_peak_bytes@gottpoff(%rip), %r11\n    movq %rax, %fs:(%r11)\n"
           "    movq tl_profile_alloc_live_bytes@gottpoff(%rip), %rax\n    subq %r11, %fs:(%rax)\n"))
       (=
         (test_support.compiler-backend-string-count rewritten ", %fs:(")
         (if profile
-          79
+          78
           5))
       (asm-lacks? rewritten "@tpoff" "ERR"))))
 

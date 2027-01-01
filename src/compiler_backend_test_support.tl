@@ -13,6 +13,7 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_ir_types)
 (import compiler_lower)
+(import compiler_str_cat as str_cat)
 (import compiler_x64_mir_entry as mir_entry)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_print as mir_print)
@@ -35,6 +36,35 @@
       ".L_tl_null_arena")
     (mir_print.mir-object-unit-print-asm
       (& (mir_obj.mir-data-sink-finish sink (text_buf.empty))))))
+
+;; The typed MIR functions of the Windows runtime, printed.
+(define (compiler-backend-test-windows-mir-runtime
+  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]) : String
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    (runtime_windows.compiler-backend-runtime-windows-commit-functions!
+      sink
+      features)
+    (mir_print.mir-object-unit-print-asm
+      (& (mir_obj.mir-data-sink-finish sink (text_buf.empty))))))
+
+;; The functions of an executable's runtime: those that are text, then the typed
+;; ones, printed.
+(define (compiler-backend-test-runtime-functions
+  [windows? : bool]
+  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]) : String
+  (if windows?
+    (str_cat.str-cat
+      (runtime_windows.compiler-backend-runtime-functions-for-executable
+        features
+        true)
+      (compiler-backend-test-windows-mir-runtime features))
+    (str_cat.str-cat
+      (runtime_linux.compiler-backend-runtime-functions-for-executable
+        features
+        false
+        false)
+      (compiler-backend-test-linux-mir-runtime features))))
 
 (define (compiler-backend-lower-source-for-target
   [src : String]

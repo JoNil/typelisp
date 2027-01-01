@@ -58,6 +58,7 @@ cli_transcripts_files() {
                 tests/cli/public-inline-isolation.cases \
                 tests/cli/public-arena-early-exits.cases \
                 tests/cli/public-arena-end-operator.cases \
+                tests/cli/public-lambda-arena-results.cases \
                 tests/cli/public-git-refs.cases \
                 tests/cli/public-git-native-checkout.cases \
                 tests/cli/public-git-general-hosts.cases \
@@ -119,6 +120,7 @@ cli_transcripts_files() {
                 tests/cli/public-generated-name-collision.cases \
                 tests/cli/public-for-callable-names.cases \
                 tests/cli/public-extern-value-types.cases \
+                tests/cli/public-imported-variadic-extern.cases \
                 tests/cli/public-extern-safe.cases \
                 tests/cli/public-qualified-helper-unimported.cases \
                 tests/cli/public-macro-helper-identity.cases \

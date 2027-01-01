@@ -4,8 +4,6 @@
 (import compiler_backend_program_facts as be_facts)
 (import compiler_builtin_ids as cbi)
 (import compiler_backend_runtime_common as common)
-(import compiler_backend_runtime_linux as linux)
-(import compiler_backend_runtime_windows as windows)
 (import compiler_backend_test_support as test_support)
 (import compiler_ir_types as ir)
 (import compiler_ast_types as ast)
@@ -157,14 +155,11 @@
     (let
       [features (leaf-features mask)]
       [asm
-        (linux.compiler-backend-runtime-functions-for-executable
-          (& features)
+        (test_support.compiler-backend-test-runtime-functions
           false
-          false)]
+          (& features))]
       [win
-        (windows.compiler-backend-runtime-functions-for-executable
-          (& features)
-          true)]
+        (test_support.compiler-backend-test-runtime-functions true (& features))]
       [full (leaf-features 31)]
       (test.assert-true
         (string.contains (& asm) ".globl tl_memcpy\n")
@@ -172,9 +167,7 @@
       (test.assert-true
         (string.eq
           win
-          (windows.compiler-backend-runtime-functions-for-executable
-            (& full)
-            true))
+          (test_support.compiler-backend-test-runtime-functions true (& full)))
         "Linux leaf selection preserves Windows runtime")
       (for [which (iterator.range 0 5)]
         (let
