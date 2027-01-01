@@ -11002,7 +11002,8 @@
         [(TcInferredTypeMatch.Compatible _)
           (if (tc-mut-ref-join-referent-disagrees? ctx env want (& got))
             (ResultTcType.Err "typecheck: match arm result type mismatch")
-            (ResultTcType.Ok (tc-type-join-expected-regions env want (& got))))]
+            (ResultTcType.Ok
+              (tc-type-join-expected-regions ctx env want (& got))))]
         [(TcInferredTypeMatch.Mismatch actual)
           (ResultTcType.Err
             (tc-type-mismatch-message-in-context
@@ -11442,6 +11443,7 @@
               [else
                 (TcMatchJoin.Ok
                   (tc-type-join-expected-regions
+                    (deref (& walk.ctx))
                     (deref (& walk.env))
                     merged
                     (& current.joined))
@@ -12370,6 +12372,7 @@
           (match (& walk.expected)
             [(ast.AstMaybeType.Some want)
               (tc-type-join-expected-regions
+                (deref (& walk.ctx))
                 (deref (& walk.env))
                 want
                 (& first.joined))]
@@ -18500,7 +18503,7 @@
               [(TcSelectedClosedResult.Err message)
                 (ResultTcType.Err (string.copy message))]
               [(TcSelectedClosedResult.Ok body-ty _)
-                (tc-lambda-return-type ctx inner-env ret body-ty)])]
+                (tc-lambda-return-type ctx inner-env ret body-id body-ty)])]
           (tc-type-env-scoped-runtime-restore! entered)
           (match return-result
             [(ResultTcType.Err message)
@@ -26075,72 +26078,76 @@
             (let
               [source : ownership.OwnershipSource
                 (tc-ownership-source-copy source)]
+              [owned : ast.AstType (tc-selected-strip-regions (& actual))]
+              [result-ty : ast.AstType
+                (if (and
+                  (> (tc-env-lambda-level env) 0)
+                  (tc-type-contains-reference? (& owned))
+                  (not (tc-outer-regions-arena-only? ctx env (& actual))))
+                  actual
+                  owned)]
               (match syntax
                 [(typed.TypedSyntax.Generated)
-                  (tc-selected-unrepresented
-                    (ResultTcType.Ok (tc-selected-strip-regions (& actual)))
-                    sink)]
+                  (tc-selected-unrepresented (ResultTcType.Ok result-ty) sink)]
                 [(typed.TypedSyntax.Source read)
-                  (let
-                    [owned : ast.AstType (tc-selected-strip-regions (& actual))]
-                    (match (tc-infer-selected-place-id
-                      ctx
-                      env
-                      read
-                      (& source)
-                      sink)
-                      [(TcSelectedPlaceResult.Err message next)
-                        (TcSelectedResult.Err message next)]
-                      [(TcSelectedPlaceResult.Ok _ place next)
-                        (match (tc-selected-owned-handle-place
-                          ctx
-                          (& place)
-                          (& actual)
-                          next)
-                          ;; The binder holds the reference itself and is read as a
-                          ;; plain `(&mut r T)` binder is, by a `Read` of it: a call
-                          ;; argument reborrows it (`normalize-argument!`), any other use
-                          ;; moves it.
-                          [(TcSelectedCounted.Counted 1 checked)
-                            (match place
-                              [(TcSelectedPlace.Selected id indices)
-                                (tc-selected-slice-mutable-source
-                                  ctx
-                                  owned
-                                  id
-                                  indices
-                                  read
-                                  source
-                                  checked)]
-                              [(TcSelectedPlace.Unrepresented)
-                                (tc-selected-unrepresented
-                                  (ResultTcType.Ok owned)
-                                  checked)])]
-                          [(TcSelectedCounted.Counted _ checked)
-                            (match (tc-selected-place-project
-                              (& owned)
-                              (& owned)
-                              place
-                              typed.TypedProjectionKind.Deref
-                              (& source)
-                              checked)
-                              [(TcSelectedPlaceResult.Err message after)
-                                (TcSelectedResult.Err message after)]
-                              [(TcSelectedPlaceResult.Ok _ derefed after)
-                                (match derefed
-                                  [(TcSelectedPlace.Selected id indices)
-                                    (tc-selected-place-read
-                                      ctx
-                                      owned
-                                      id
-                                      indices
-                                      syntax
-                                      source
-                                      after)]
-                                  [(TcSelectedPlace.Unrepresented)
-                                    (tc-selected-unrepresented
-                                      (ResultTcType.Ok owned)
-                                      after)])])])]))]))))
+                  (match (tc-infer-selected-place-id
+                    ctx
+                    env
+                    read
+                    (& source)
+                    sink)
+                    [(TcSelectedPlaceResult.Err message next)
+                      (TcSelectedResult.Err message next)]
+                    [(TcSelectedPlaceResult.Ok _ place next)
+                      (match (tc-selected-owned-handle-place
+                        ctx
+                        (& place)
+                        (& actual)
+                        next)
+                        ;; The binder holds the reference itself and is read as a
+                        ;; plain `(&mut r T)` binder is, by a `Read` of it: a call
+                        ;; argument reborrows it (`normalize-argument!`), any other use
+                        ;; moves it.
+                        [(TcSelectedCounted.Counted 1 checked)
+                          (match place
+                            [(TcSelectedPlace.Selected id indices)
+                              (tc-selected-slice-mutable-source
+                                ctx
+                                owned
+                                id
+                                indices
+                                read
+                                source
+                                checked)]
+                            [(TcSelectedPlace.Unrepresented)
+                              (tc-selected-unrepresented
+                                (ResultTcType.Ok owned)
+                                checked)])]
+                        [(TcSelectedCounted.Counted _ checked)
+                          (match (tc-selected-place-project
+                            (& owned)
+                            (& owned)
+                            place
+                            typed.TypedProjectionKind.Deref
+                            (& source)
+                            checked)
+                            [(TcSelectedPlaceResult.Err message after)
+                              (TcSelectedResult.Err message after)]
+                            [(TcSelectedPlaceResult.Ok _ derefed after)
+                              (match derefed
+                                [(TcSelectedPlace.Selected id indices)
+                                  (tc-selected-place-read
+                                    ctx
+                                    result-ty
+                                    id
+                                    indices
+                                    syntax
+                                    source
+                                    after)]
+                                [(TcSelectedPlace.Unrepresented)
+                                  (tc-selected-unrepresented
+                                    (ResultTcType.Ok result-ty)
+                                    after)])])])])]))))
         (match (match expected
           [(ast.AstMaybeType.No) (ResultTcType.Ok actual)]
           [(ast.AstMaybeType.Some want)
@@ -28262,6 +28269,19 @@
           [(TcSelectedMaybePlace.No) false])]
       [else false])))
 
+(define (tc-outer-region-depth [ty : (& ty ast.AstType)]) : i64
+  (let
+    [cur : ast.AstType (deref ty)]
+    [depth : i64 0]
+    (while (match (& cur)
+      [(ast.AstType.Region _ inner)
+        (set! depth (+ depth 1))
+        (set! cur (ast.ty-node-get inner))
+        true]
+      [_ false])
+      unit)
+    depth))
+
 ;; Whether a call with the declared `signature`, whose result has type `given`
 ;; in the caller, gives a value of the caller's own. The signature decides, not
 ;; the lifetimes the caller fills in: an
@@ -28282,47 +28302,84 @@
             [cur-type : ast.AstType
               (tc-resolve-type ctx (ast.ty-node-get result))]
             [cur-given : ast.AstType (deref given)]
+            [type-depth : i64 (tc-outer-region-depth (& cur-type))]
+            [given-depth : i64 (tc-outer-region-depth (& cur-given))]
             (while (match (& cur-type)
               [(ast.AstType.Region region inner)
-                (unless
-                  (or
-                    (tc-type-list-lifetime-use?
+                ;; Active-arena tagging (`with-arena`, `in-arena`) may prepend
+                ;; arena tags onto `cur-given` ahead of the signature's own
+                ;; outer tags; skip only those extra arena tags.
+                (while (and
+                  (> given-depth type-depth)
+                  (match (& cur-given)
+                    [(ast.AstType.Region arena next-given)
+                      (if (tc-selected-arena-region-in? ctx regions arena)
+                        (begin
+                          (set! cur-given (ast.ty-node-get next-given))
+                          (set! given-depth (- given-depth 1))
+                          true)
+                        false)]
+                    [_ false]))
+                  unit)
+                (when (> given-depth type-depth) (return false))
+                (cond
+                  [(tc-type-list-lifetime-use?
                       ctx
                       args
                       region
                       TcLifetimeUse.Brand
                       Nil)
-                    ;; A closure's result can name an arena of the scope it was
-                    ;; made in, which no parameter mentions. It is owned for the
-                    ;; same reason: `normalize-in-context!` refuses a view that
-                    ;; leaves a body as an arena's value (E0208). Any other
-                    ;; region no parameter mentions is not known.
-                    (and
-                      (match (& cur-given)
-                        [(ast.AstType.Region arena _)
-                          (tc-selected-arena-region-in? ctx regions arena)]
-                        [_ false])
-                      (not
-                        (or
-                          (tc-type-list-pred-any? args 0 region)
-                          (tc-type-list-lifetime-use?
-                            ctx
-                            args
-                            region
-                            TcLifetimeUse.Reference
-                            Nil)))))
-                  (return false))
+                    (match (& cur-given)
+                      [(ast.AstType.Region _ next-given)
+                        (set! cur-given (ast.ty-node-get next-given))
+                        (set! given-depth (- given-depth 1))]
+                      [_ unit])]
+                  ;; A closure's result can name an arena of the scope it was
+                  ;; made in (or an enclosing struct's lifetime instantiated to
+                  ;; one), which no parameter mentions. It is owned for the same
+                  ;; reason: `normalize-in-context!` refuses a view that leaves
+                  ;; a body as an arena's value (E0208). Check `region` itself,
+                  ;; or (after skipping prepended active-arena tags above) its
+                  ;; instantiated tag on `cur-given`.
+                  [(not
+                      (or
+                        (tc-type-list-pred-any? args 0 region)
+                        (tc-type-list-lifetime-use?
+                          ctx
+                          args
+                          region
+                          TcLifetimeUse.Reference
+                          Nil)))
+                    (cond
+                      [(tc-selected-arena-region-in? ctx regions region)
+                        (when
+                          (match (& cur-given)
+                            [(ast.AstType.Region arena _) (= arena region)]
+                            [_ false])
+                          (match (& cur-given)
+                            [(ast.AstType.Region _ next-given)
+                              (set! cur-given (ast.ty-node-get next-given))
+                              (set! given-depth (- given-depth 1))]
+                            [_ unit]))]
+                      [(match (& cur-given)
+                          [(ast.AstType.Region arena _)
+                            (tc-selected-arena-region-in? ctx regions arena)]
+                          [_ false])
+                        (match (& cur-given)
+                          [(ast.AstType.Region _ next-given)
+                            (set! cur-given (ast.ty-node-get next-given))
+                            (set! given-depth (- given-depth 1))]
+                          [_ unit])]
+                      [else (return false)])]
+                  [else (return false)])
                 (set! cur-type (ast.ty-node-get inner))
-                (set!
-                  cur-given
-                  (match (& cur-given)
-                    [(ast.AstType.Region _ next-given)
-                      (ast.ty-node-get next-given)]
-                    [_ cur-given]))
+                (set! type-depth (- type-depth 1))
                 true]
               [_ false])
               unit)
-            (not (tc-selected-type-contains-view? cur-type)))]
+            (and
+              (tc-selected-outer-regions-arena? ctx regions (& cur-given))
+              (not (tc-selected-type-contains-view? cur-type))))]
         [_ false])]
     [_ false]))
 
@@ -49352,18 +49409,22 @@
           (let
             [region : i64 (tc-name-id-list-head cursor)]
             (when
-              (if (tc-selected-arena-region? env region)
-                (not (tc-name-id-list-contains present region))
-                (and keep-views? (not (tc-name-id-list-contains views region))))
+              (if keep-views?
+                (not (tc-name-id-list-contains views region))
+                (and
+                  (tc-selected-arena-region? env region)
+                  (not (tc-name-id-list-contains present region))))
               (set! (deref base) (ast.ast-ty-region region (& (deref base))))
               (set! present (tc-name-id-list-add present region))
               (when keep-views? (set! views (tc-name-id-list-add views region)))))
           (set! cursor (tc-name-id-list-rest cursor)))))))
 
 ;; Contextual branch/arm join: preserves view tags when the expected type BASE
-;; carries a region tag; plain owned targets keep only arena tags so move-outs
-;; keep E0208.
+;; carries a region tag, or inside a lambda when BASE is a non-Copy reference-
+;; holding type so an expected result cannot drop a branch's borrowed view tag;
+;; plain owned targets outside lambdas keep only arena tags so move-outs keep E0208.
 (define (tc-type-join-expected-regions
+  [ctx : TcContext]
   [env : TcTypeEnv]
   [base : ast.AstType]
   [from : (& from ast.AstType)]) : ast.AstType
@@ -49375,7 +49436,12 @@
         env
         (&mut joined)
         from
-        (tc-type-contains-region-tag-ref? (& joined))))
+        (or
+          (tc-type-contains-region-tag-ref? (& joined))
+          (and
+            (> (tc-env-lambda-level env) 0)
+            (tc-type-contains-reference? (& joined))
+            (not (tc-type-copyable-ref? ctx (& joined)))))))
     joined))
 
 ;; Inferred branch/arm join: keeps arena regions and non-arena view tags when
@@ -67414,8 +67480,10 @@
                             ;; branches give the regions.
                             (ResultTcType.Ok
                               (tc-type-join-expected-regions
+                                ctx
                                 env
                                 (tc-type-join-expected-regions
+                                  ctx
                                   env
                                   want
                                   (& then-ty))
@@ -93176,56 +93244,71 @@
                                         syntax
                                         source
                                         next)])])
-                              (let
-                                [check-views? : bool
-                                  (and
-                                    (not view-move-out?)
-                                    (or
-                                      (tc-type-contains-region-tag-ref?
-                                        (& return-ty))
-                                      (not
-                                        (tc-type-copyable-ref? ctx (& value-ty)))))]
-                                [flow-sink : (TcSelectedSink
-                                  store
-                                  lease
-                                  intern
-                                  bind)
-                                  (tc-selected-early-exit-flow
+                              (begin
+                                (when
+                                  (> (tc-env-lambda-level env) 0)
+                                  (match (tc-lambda-return-tags-ok
                                     ctx
                                     env
+                                    (& return-ty)
                                     value-id
-                                    regions
-                                    check-views?
-                                    "return value"
-                                    next)]
-                                (if tc-atomic-arena-owner-seen?
-                                  (match (tc-selected-with-unjoined-thread-users
-                                    ctx
-                                    env
-                                    (tc-erased-func-thread-user-atomic-owners
+                                    (& value-ty))
+                                    [(ResultTcUnit.Err message)
+                                      (return
+                                        (TcSelectedResult.Err message next))]
+                                    [(ResultTcUnit.Ok) unit]))
+                                (let
+                                  [check-views? : bool
+                                    (and
+                                      (not view-move-out?)
+                                      (or
+                                        (tc-type-contains-region-tag-ref?
+                                          (& return-ty))
+                                        (not
+                                          (tc-type-copyable-ref?
+                                            ctx
+                                            (& value-ty)))))]
+                                  [flow-sink : (TcSelectedSink
+                                    store
+                                    lease
+                                    intern
+                                    bind)
+                                    (tc-selected-early-exit-flow
                                       ctx
                                       env
-                                      (& value-ty)
-                                      (& return-ty))
-                                    typed.TypedSyntax.Generated
-                                    (& source)
-                                    (TcSelectedResult.Ok
-                                      value-ty
+                                      value-id
+                                      regions
+                                      check-views?
+                                      "return value"
+                                      next)]
+                                  (if tc-atomic-arena-owner-seen?
+                                    (match (tc-selected-with-unjoined-thread-users
+                                      ctx
+                                      env
+                                      (tc-erased-func-thread-user-atomic-owners
+                                        ctx
+                                        env
+                                        (& value-ty)
+                                        (& return-ty))
+                                      typed.TypedSyntax.Generated
+                                      (& source)
+                                      (TcSelectedResult.Ok
+                                        value-ty
+                                        child
+                                        flow-sink))
+                                      [(TcSelectedResult.Err message after)
+                                        (TcSelectedResult.Err message after)]
+                                      [(TcSelectedResult.Ok _ checked after)
+                                        (tc-selected-return
+                                          checked
+                                          syntax
+                                          source
+                                          after)])
+                                    (tc-selected-return
                                       child
-                                      flow-sink))
-                                    [(TcSelectedResult.Err message after)
-                                      (TcSelectedResult.Err message after)]
-                                    [(TcSelectedResult.Ok _ checked after)
-                                      (tc-selected-return
-                                        checked
-                                        syntax
-                                        source
-                                        after)])
-                                  (tc-selected-return
-                                    child
-                                    syntax
-                                    source
-                                    flow-sink))))))])))])])])))
+                                      syntax
+                                      source
+                                      flow-sink)))))))])))])])])))
 
 (define (tc-variant-constructor-type-for-handle
   [ctx : TcContext]
@@ -102869,24 +102952,145 @@
         (TcLambdaSignature.Ok out-params out-ret)]
       [(TcLambdaSignature.Err message) (TcLambdaSignature.Err message)])))
 
+;; Whether KEY names a real value binder in `TcTypeEnv` rather than a checker
+;; marker. Internal markers use negative ids, newline-prefixed names
+;; (`compiler_builtin_ids.tl`), or structural arena-phase records; user names
+;; (including wildcard `_`) and hygienic local binders pass.
+(define (tc-env-value-binder-key?
+  [session : cis.InternStructuralSessionHandle]
+  [key : i64]) : bool
+  (cond
+    [(< key 0) false]
+    [(ci.intern-renderable-id? key)
+      (let
+        [text : String (ci.intern-str key)]
+        (or
+          (= (string.string-length text) 0)
+          (!= (cast (string.string-ref text 0) : i64) 10)))]
+    [else
+      (match (cis.intern-structural-session-arena-phase-record-for-raw
+        session
+        key)
+        [(cis.InternMaybeArenaPhaseRecord.Some _) false]
+        [(cis.InternMaybeArenaPhaseRecord.No) true])]))
+
+;; Whether ENV's local real value binders use REGION as an arena's brand and no
+;; loan's, so no view in scope has its tag.
+(define (tc-arena-only-lifetime?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [region : i64]
+  [owned? : bool]) : bool
+  (match (tc-type-env-marker-step env)
+    [(Done) owned?]
+    [(Cache rest) (tc-arena-only-lifetime? ctx rest region owned?)]
+    [(Bind key ty rest)
+      (if (tc-env-value-binder-key? (tc-type-env-structural-session env) key)
+        (let
+          [used? (tc-type-lifetime-use? ctx (& ty) region (Brand) Nil)]
+          (and
+            (not (tc-type-lifetime-use? ctx (& ty) region (Reference) Nil))
+            (tc-arena-only-lifetime? ctx rest region (or owned? used?))))
+        (tc-arena-only-lifetime? ctx rest region owned?))]))
+
+;; Whether every outer region tag on TY is an arena-only lifetime in ENV.
+(define (tc-outer-regions-arena-only?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ty : (& ty ast.AstType)]) : bool
+  (match ty
+    [(ast.AstType.Region region inner)
+      (and
+        (tc-arena-only-lifetime?
+          ctx
+          env
+          region
+          (tc-selected-arena-region? env region))
+        (tc-outer-regions-arena-only? ctx env (& (ast.ty-node-get inner))))]
+    [_ true]))
+
+;; Keep only non-arena-only regions from REGIONS so a borrowed view tag cannot
+;; satisfy an inner arena tag in a declared lambda result via outlives.
+(define (tc-non-arena-only-regions
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [regions : TcNameIdList]) : TcNameIdList
+  (let
+    [cursor : TcNameIdList regions]
+    [out : TcNameIdList Nil]
+    (while (not (tc-name-id-list-empty? cursor))
+      (let
+        [region : i64 (tc-name-id-list-head cursor)]
+        (unless
+          (tc-arena-only-lifetime?
+            ctx
+            env
+            region
+            (tc-selected-arena-region? env region))
+          (set! out (tc-name-id-list-add out region))))
+      (set! cursor (tc-name-id-list-rest cursor)))
+    out))
+
+;; Reject any region tag in BODY-TY that could name a borrowed view unless RET
+;; names a non-arena-only region it can flow into, holds no references, is Copy,
+;; or TAG is an arena-only lifetime in ENV.
+(define (tc-lambda-return-tags-ok
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ret : (& ret ast.AstType)]
+  [body-id : i64]
+  [body-ty : (& body-ty ast.AstType)]) : ResultTcUnit
+  (when
+    (or (not (tc-type-contains-reference? ret)) (tc-type-copyable-ref? ctx ret))
+    (return ResultTcUnit.Ok))
+  (let
+    [tags (tc-type-collect-names-into 0 body-ty 2 Nil Nil)]
+    [named
+      (tc-non-arena-only-regions
+        ctx
+        env
+        (tc-type-collect-names-into 0 ret 2 Nil Nil))]
+    (for [index (iterator.range 0 (tc-name-id-list-len tags))]
+      (let
+        [tag (tc-name-id-list-head (tc-name-id-list-skip tags index))]
+        (unless
+          (or
+            (tc-arena-only-lifetime?
+              ctx
+              env
+              tag
+              (tc-selected-arena-region? env tag))
+            (tc-region-can-flow-into-any env tag named false))
+          (return
+            (ResultTcUnit.Err
+              (tc-ctx-locate-error
+                ctx
+                body-id
+                (tc-kind-message
+                  (RegionEscape)
+                  (str_cat.str-cat
+                    "typecheck: the declared result does not name the view the lambda body gives; declare `(in "
+                    (tc-lifetime-name-render tag)
+                    " T)`"))))))))
+    ResultTcUnit.Ok))
+
 (define (tc-lambda-return-type
   [ctx : TcContext]
   [env : TcTypeEnv]
   [declared : ast.AstMaybeType]
+  [body-id : i64]
   [body-ty : ast.AstType]) : ResultTcType
   (if (and
     (tc-type-contains-any-region (& body-ty))
     (not (tc-type-regions-all-atomic-arena-owners? env body-ty))
-    ;; A reference result tied to an input is already governed by its
-    ;; signature and the ordinary return-lifetime checks.
+    ;; A result that can hold a reference is checked against its tags below.
     (not
       (match (& declared)
         [(ast.AstMaybeType.Some ret) (tc-type-contains-reference? (& ret))]
         [(ast.AstMaybeType.No) false])))
-    (ResultTcType.Err
-      (tc-kind-message
-        (RegionEscape)
-        "typecheck: lambda return value has region-tagged type; region value would escape"))
+    (tc-err-type
+      (RegionEscape)
+      "typecheck: lambda return value has region-tagged type; region value would escape")
     (match declared
       [(ast.AstMaybeType.Some ret)
         (match (tc-expect-noting-shadow
@@ -102904,12 +103108,7 @@
               (ResultTcType.Ok (tc-contextual-result-type ret body-ty))
               (let
                 [flow-result : ResultTcUnit
-                  (if (or
-                    (tc-type-contains-region-tag-ref? (& ret))
-                    (not (tc-type-copyable-ref? ctx (& body-ty)))
-                    (tc-regions-have-arena?
-                      env
-                      (tc-type-collect-names-into 0 (& body-ty) 2 Nil Nil)))
+                  (if (tc-type-contains-region-tag-ref? (& ret))
                     (tc-ensure-region-value-can-flow-into
                       env
                       (& ret)
@@ -102925,10 +103124,19 @@
                       (& body-ty)
                       (& ret)
                       "typecheck: lambda return type mismatch")
+                      [(ResultTcUnit.Err message) (ResultTcType.Err message)]
                       [(ResultTcUnit.Ok)
-                        (ResultTcType.Ok
-                          (tc-contextual-result-type ret body-ty))]
-                      [(ResultTcUnit.Err message) (ResultTcType.Err message)])])))]
+                        (match (tc-lambda-return-tags-ok
+                          ctx
+                          env
+                          (& ret)
+                          body-id
+                          (& body-ty))
+                          [(ResultTcUnit.Ok)
+                            (ResultTcType.Ok
+                              (tc-contextual-result-type ret body-ty))]
+                          [(ResultTcUnit.Err message)
+                            (ResultTcType.Err message)])])])))]
           [(ResultTcUnit.Err text)
             (ResultTcType.Err
               (if (tc-type-names-lambda-own-lifetime? (& ret))
@@ -103000,7 +103208,6 @@
             (set! tc-lambda-query-exit-atomic-regions saved-exit-regions))]
         [_macro-unsafe-restore : unit
           (tc-macro-unsafe-leave! ctx macro-unsafe-save)]
-        [result (try raw-result)]
         [return-ty
           (tc-preserve-region-tags
             (try
@@ -103008,7 +103215,8 @@
                 ctx
                 lambda-env
                 (deref (& input.ret))
-                result))
+                input.body-id
+                (try raw-result)))
             exit-atomic-regions)]
         (tc-infer-adapt-result
           ctx
