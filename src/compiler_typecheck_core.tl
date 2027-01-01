@@ -113557,6 +113557,14 @@
                             (+ (shl (+ site 1) 24) collector.declaration)]
                           [held : i64
                             (tc-arena-store-origin! (deref ctx) collector init)]
+                          [usage : i64
+                            (tc-res-body-usage
+                              (deref ctx)
+                              bindings
+                              (+ index 1)
+                              body
+                              name
+                              3)]
                           [mutated : i64
                             (bit-or
                               held
@@ -113565,10 +113573,12 @@
                                   collector
                                   (tc-flow-slot-key collector init)
                                   tc-flow-slot)
-                                (tc-flow-read!
-                                  collector
-                                  collector.function
-                                  tc-flow-aliased)))]
+                                (if (!= (bit-and usage 2) 0)
+                                  (tc-flow-read!
+                                    collector
+                                    collector.function
+                                    tc-flow-aliased)
+                                  0)))]
                           (tc-flow-add!
                             collector
                             clean-at
@@ -113593,22 +113603,7 @@
                             [clean-arg : i64
                               (if (or
                                 (!= mutated held)
-                                (and
-                                  (!= clean-fn -1)
-                                  (!=
-                                    (bit-and
-                                      (tc-flow-read!
-                                        collector
-                                        clean-fn
-                                        tc-flow-called)
-                                      1)
-                                    0)
-                                  (tc-res-body-mutates?
-                                    (deref ctx)
-                                    bindings
-                                    (+ index 1)
-                                    body
-                                    name)))
+                                (and (!= clean-fn -1) (!= (bit-and usage 1) 0)))
                                 -1
                                 init)]
                             (tc-flow-clean!
@@ -117593,28 +117588,451 @@
           (effect_words.push-ref! out (csym.compiler-symbol-handle-index h))))]
     [_ unit]))
 
-(define (tc-expr-mutates-name? [c : TcContext] [id : i64] [nm : i64]) : bool
-  (when (< id 0) (return false))
+(define (tc-name-is-or-starts-with? [c : TcContext] [t : i64] [nm : i64]) : bool
+  (or (= t nm) (= (tc-global-effect-name-part c t true) nm)))
+
+(define (tc-place-roots-at-name?
+  [c : TcContext]
+  [bs : i64]
+  [p : i64]
+  [nm : i64]) : bool
   (let
-    [bs (tc-context-expr-bases c)]
+    [pe (ast.ast-expr-segment-bases-get bs p)]
+    (match (tc-move-root-projection-var-id bs (& pe))
+      [(Some x) (tc-name-is-or-starts-with? c x nm)]
+      [(No) (tc-name-is-or-starts-with? c (tc-arena-store-head-name c p) nm)])))
+
+(define (tc-pattern-shadows-name?
+  [c : TcContext]
+  [p : (& ast.AstPattern)]
+  [nm : i64]
+  [nested? : bool]) : bool
+  (match p
+    [(Var name ann)
+      (and
+        (= name nm)
+        (or
+          nested?
+          (match ann
+            [(Some _) true]
+            [(No) (not (tc-bare-variant-declared-name? c name))])))]
+    [(Binding name)
+      (and
+        (= name nm)
+        (or nested? (not (tc-bare-variant-declared-name? c name))))]
+    [(or (Tuple items) (Array items) (Slice items _) (Or items) (Fields items)
+         (Field _ items) (Variant _ items))
+      (let
+        [list (& (deref items))]
+        [sub? : bool
+          (match p
+            [(Or _) nested?]
+            [_ true])]
+        (for [i (iterator.range 0 list.len)]
+          (let
+            [item : ast.AstPattern
+              (ast.ast-pattern-list-get list i (ast.ast-pattern-fallback))]
+            (when (tc-pattern-shadows-name? c (& item) nm sub?) (return true))))
+        false)]
+    [(or (Wildcard) (Literal _)) false]))
+
+(define (tc-expr-list-usage-with
+  [c : TcContext]
+  [bs : i64]
+  [items : (& ast.AstExprList)]
+  [nm : i64]
+  [in-lambda? : bool]
+  [want : i64]
+  [kids : (&mut kids ast.AstExprList)]) : i64
+  (let
+    [acc : i64 0]
+    (for [i (iterator.range 0 items.len)]
+      (set!
+        acc
+        (bit-or
+          acc
+          (tc-expr-usage-with
+            c
+            bs
+            (ast.ast-expr-list-get items i 0)
+            nm
+            in-lambda?
+            want
+            kids)))
+      (when (= (bit-and acc want) want) (return acc)))
+    acc))
+
+(define (tc-res-scope-usage-with
+  [c : TcContext]
+  [bs : i64]
+  [bindings : (& ast.AstResourceBindingList)]
+  [from : i64]
+  [body : (& ast.AstExprList)]
+  [nm : i64]
+  [in-lambda? : bool]
+  [want : i64]
+  [kids : (&mut kids ast.AstExprList)]) : i64
+  (let
+    [acc : i64 0]
+    [fb (ast.ast-resource-binding-fallback)]
+    [shadowed? : bool false]
+    (for [i (iterator.range from bindings.len)]
+      (match (ast.ast-resource-binding-list-get bindings i fb)
+        [(Binding bnm init cleanup _)
+          (set!
+            acc
+            (bit-or acc (tc-expr-usage-with c bs init nm in-lambda? want kids)))
+          (when (= (bit-and acc want) want) (return acc))
+          (set!
+            acc
+            (bit-or
+              acc
+              (tc-expr-usage-with c bs cleanup nm in-lambda? want kids)))
+          (when (= (bit-and acc want) want) (return acc))
+          (when (= bnm nm) (set! shadowed? true) (break))]))
+    (unless
+      shadowed?
+      (set!
+        acc
+        (bit-or acc (tc-expr-list-usage-with c bs body nm in-lambda? want kids))))
+    acc))
+
+;; Usage bits of local `nm` in expression `id`, stopping whenever a child scope
+;; shadows `nm`: bit 0 = mutated (or mutably borrowed / address-taken), bit 1 =
+;; aliased (mutably borrowed, address-taken, or captured free by a lambda).
+(define (tc-expr-usage-with
+  [c : TcContext]
+  [bs : i64]
+  [id : i64]
+  [nm : i64]
+  [in-lambda? : bool]
+  [want : i64]
+  [kids : (&mut kids ast.AstExprList)]) : i64
+  (when (< id 0) (return 0))
+  (let
     [e
       (ast.ast-expr-segment-bases-get bs (tc-global-effect-unwrapped-id bs id))]
-    [ks (ast.ast-expr-ref-child-ids (& e))]
+    [acc : i64 0]
     (match (& e)
-      [(Set t _) (when (= t nm) (return true))]
-      [(or (Replace p _) (StructSet p _ _) (ArraySet p _ _) (ArrayPush p _)
-           (BoxSet p _) (Borrow true _ p) (PtrAddrOf p))
+      [(or (Literal _) (Break) (Continue) (Quote _) (Quasiquote _) (Comptime _)
+           (TypeLiteral _) (PtrNull _) (BinaryData _) (ProgramArgc)
+           (ProgramArgv) (ProgramEnvp) (SpmdProgramIndex) (SpmdProgramCount))
+        (return 0)]
+      [(Var t)
+        (return
+          (if (and in-lambda? (tc-name-is-or-starts-with? c t nm))
+            2
+            0))]
+      [(Let payload)
+        (match (& (deref payload))
+          [(Let bindings body)
+            (let
+              [shadowed? : bool false]
+              (for [i (iterator.range 0 bindings.len)]
+                (match (ast.ast-let-binding-list-get
+                  bindings
+                  i
+                  (ast.ast-let-binding-fallback))
+                  [(Binding bnm _ init)
+                    (set!
+                      acc
+                      (bit-or
+                        acc
+                        (tc-expr-usage-with c bs init nm in-lambda? want kids)))
+                    (when (= (bit-and acc want) want) (return acc))
+                    (when (= bnm nm) (set! shadowed? true) (break))]))
+              (unless
+                shadowed?
+                (set!
+                  acc
+                  (bit-or
+                    acc
+                    (tc-expr-usage-with c bs body nm in-lambda? want kids))))
+              (return acc))])]
+      [(WithResource payload)
+        (match (& (deref payload))
+          [(WithResource bindings body)
+            (return
+              (tc-res-scope-usage-with
+                c
+                bs
+                bindings
+                0
+                body
+                nm
+                in-lambda?
+                want
+                kids))])]
+      [(Lambda payload)
+        (match (& (deref payload))
+          [(Lambda params _ body)
+            (for [i (iterator.range 0 params.len)]
+              (match (ast.ast-param-list-get params i (ast.ast-param-fallback))
+                [(Param pnm _ _) (when (= pnm nm) (return 0))]))
+            (return (tc-expr-usage-with c bs body nm true want kids))])]
+      [(Match payload)
+        (match (& (deref payload))
+          [(Match scrut arms)
+            (set! acc (tc-expr-usage-with c bs scrut nm in-lambda? want kids))
+            (when (= (bit-and acc want) want) (return acc))
+            (for [i (iterator.range 0 arms.len)]
+              (match (ast.ast-match-arm-list-get
+                arms
+                i
+                (ast.ast-match-arm-fallback))
+                [(Arm pat body)
+                  (unless
+                    (tc-pattern-shadows-name? c (& pat) nm false)
+                    (set!
+                      acc
+                      (bit-or
+                        acc
+                        (tc-expr-usage-with c bs body nm in-lambda? want kids)))
+                    (when (= (bit-and acc want) want) (return acc)))]))
+            (return acc)])]
+      [(WithRegion rnm items)
+        (when (= rnm nm) (return 0))
+        (return (tc-expr-list-usage-with c bs items nm in-lambda? want kids))]
+      [(ForOwnedState payload)
+        (set!
+          acc
+          (tc-expr-usage-with
+            c
+            bs
+            (ast.ast-for-owned-state-source payload)
+            nm
+            in-lambda?
+            want
+            kids))
+        (when (= (bit-and acc want) want) (return acc))
         (let
-          [pe (ast.ast-expr-segment-bases-get bs p)]
-          (match (tc-move-root-projection-var-id bs (& pe))
-            [(Some x) (when (= x nm) (return true))]
-            [(No) (when (= (tc-arena-store-head-name c p) nm) (return true))]))]
+          [snm
+            (tc-for-owned-name-id
+              bs
+              (ast.ast-for-owned-state-source-name payload))]
+          [inm
+            (tc-for-owned-name-id
+              bs
+              (ast.ast-for-owned-state-index-name payload))]
+          (unless
+            (or (= snm nm) (= inm nm))
+            (set!
+              acc
+              (bit-or
+                acc
+                (tc-expr-usage-with
+                  c
+                  bs
+                  (ast.ast-for-owned-state-body payload)
+                  nm
+                  in-lambda?
+                  want
+                  kids)))))
+        (return acc)]
+      [(ForOwnedStep payload)
+        (when
+          (=
+            (tc-for-owned-name-id
+              bs
+              (ast.ast-for-owned-step-binding-name payload))
+            nm)
+          (return 0))
+        (return
+          (tc-expr-usage-with
+            c
+            bs
+            (ast.ast-for-owned-step-body payload)
+            nm
+            in-lambda?
+            want
+            kids))]
+      [(Foreach payload)
+        (match (& (deref payload))
+          [(Foreach idx _ start end body)
+            (set! acc (tc-expr-usage-with c bs start nm in-lambda? want kids))
+            (when (= (bit-and acc want) want) (return acc))
+            (set!
+              acc
+              (bit-or acc (tc-expr-usage-with c bs end nm in-lambda? want kids)))
+            (when (= (bit-and acc want) want) (return acc))
+            (unless
+              (= idx nm)
+              (set!
+                acc
+                (bit-or
+                  acc
+                  (tc-expr-usage-with c bs body nm in-lambda? want kids))))
+            (return acc)]
+          [(Foreach2 outer _ a b inner _ c0 d0 body)
+            (for [child : i64 (array a b c0 d0)]
+              (set!
+                acc
+                (bit-or
+                  acc
+                  (tc-expr-usage-with c bs child nm in-lambda? want kids)))
+              (when (= (bit-and acc want) want) (return acc)))
+            (unless
+              (or (= outer nm) (= inner nm))
+              (set!
+                acc
+                (bit-or
+                  acc
+                  (tc-expr-usage-with c bs body nm in-lambda? want kids))))
+            (return acc)])]
+      [(SpmdReduce payload)
+        (match (& (deref payload))
+          [(Reduce _ idx _ start end init val)
+            (for [child : i64 (array start end init)]
+              (set!
+                acc
+                (bit-or
+                  acc
+                  (tc-expr-usage-with c bs child nm in-lambda? want kids)))
+              (when (= (bit-and acc want) want) (return acc)))
+            (unless
+              (= idx nm)
+              (set!
+                acc
+                (bit-or
+                  acc
+                  (tc-expr-usage-with c bs val nm in-lambda? want kids))))
+            (return acc)])]
+      [(SpmdScan payload)
+        (match (& (deref payload))
+          [(Scan _ idx _ start end pre _ init val body)
+            (for [child : i64 (array start end init)]
+              (set!
+                acc
+                (bit-or
+                  acc
+                  (tc-expr-usage-with c bs child nm in-lambda? want kids)))
+              (when (= (bit-and acc want) want) (return acc)))
+            (unless
+              (= idx nm)
+              (set!
+                acc
+                (bit-or
+                  acc
+                  (tc-expr-usage-with c bs val nm in-lambda? want kids)))
+              (when (= (bit-and acc want) want) (return acc))
+              (unless
+                (= pre nm)
+                (set!
+                  acc
+                  (bit-or
+                    acc
+                    (tc-expr-usage-with c bs body nm in-lambda? want kids)))))
+            (return acc)])]
+      [(SpmdCompact payload)
+        (match (& (deref payload))
+          [(Compact idx _ start end slot _ init keep body)
+            (for [child : i64 (array start end init)]
+              (set!
+                acc
+                (bit-or
+                  acc
+                  (tc-expr-usage-with c bs child nm in-lambda? want kids)))
+              (when (= (bit-and acc want) want) (return acc)))
+            (unless
+              (= idx nm)
+              (set!
+                acc
+                (bit-or
+                  acc
+                  (tc-expr-usage-with c bs keep nm in-lambda? want kids)))
+              (when (= (bit-and acc want) want) (return acc))
+              (unless
+                (= slot nm)
+                (set!
+                  acc
+                  (bit-or
+                    acc
+                    (tc-expr-usage-with c bs body nm in-lambda? want kids)))))
+            (return acc)])]
+      [(ForeachActive lane body)
+        (when (= lane nm) (return 0))
+        (return (tc-expr-usage-with c bs body nm in-lambda? want kids))]
+      [(Set t _)
+        (when
+          (tc-name-is-or-starts-with? c t nm)
+          (set!
+            acc
+            (bit-or
+              acc
+              (if in-lambda?
+                3
+                1))))]
+      [(or (Replace p _) (StructSet p _ _) (ArraySet p _ _) (ArrayPush p _)
+           (BoxSet p _))
+        (when
+          (tc-place-roots-at-name? c bs p nm)
+          (set!
+            acc
+            (bit-or
+              acc
+              (if in-lambda?
+                3
+                1))))]
+      [(or (Borrow true _ p) (PtrAddrOf p) (ArrayData p))
+        (when (tc-place-roots-at-name? c bs p nm) (set! acc (bit-or acc 3)))]
+      [(Call func args)
+        (when
+          (and
+            (> args.len 0)
+            (let
+              [h (tc-arena-store-head-name c func)]
+              (and
+                (>= h 0)
+                (tc-call-head-borrows-mutably? h)
+                (tc-place-roots-at-name?
+                  c
+                  bs
+                  (ast.ast-expr-list-get args 0 -1)
+                  nm))))
+          (set! acc (bit-or acc 3)))]
       [_ unit])
-    (for [i (iterator.range 0 ks.len)]
-      (when
-        (tc-expr-mutates-name? c (ast.ast-expr-list-get (& ks) i 0) nm)
-        (return true)))
-    false))
+    (when (= (bit-and acc want) want) (return acc))
+    (let
+      [start : i64 kids.len]
+      (ast.ast-expr-ref-child-ids-into! (& e) kids)
+      (let
+        [end : i64 kids.len]
+        (for [i (iterator.range start end)]
+          (set!
+            acc
+            (bit-or
+              acc
+              (tc-expr-usage-with
+                c
+                bs
+                (ast.ast-expr-list-get kids i 0)
+                nm
+                in-lambda?
+                want
+                kids)))
+          (when (= (bit-and acc want) want) (break))))
+      (ast.ast-expr-list-truncate! kids start))
+    acc))
+
+(define (tc-res-body-usage
+  [c : TcContext]
+  [bs : (& ast.AstResourceBindingList)]
+  [from : i64]
+  [bd : (& ast.AstExprList)]
+  [nm : i64]
+  [want : i64]) : i64
+  (let
+    [kids : ast.AstExprList (ast.ast-expr-list-empty-shared)]
+    (tc-res-scope-usage-with
+      c
+      (tc-context-expr-bases c)
+      bs
+      from
+      bd
+      nm
+      false
+      want
+      (&mut kids))))
 
 (define (tc-res-body-mutates?
   [c : TcContext]
@@ -117622,19 +118040,7 @@
   [from : i64]
   [bd : (& ast.AstExprList)]
   [nm : i64]) : bool
-  (let
-    [fb (ast.ast-resource-binding-fallback)]
-    (for [i (iterator.range from bs.len)]
-      (match (ast.ast-resource-binding-list-get bs i fb)
-        [(Binding _ a b _)
-          (when
-            (or (tc-expr-mutates-name? c a nm) (tc-expr-mutates-name? c b nm))
-            (return true))])))
-  (for [i (iterator.range 0 bd.len)]
-    (when
-      (tc-expr-mutates-name? c (ast.ast-expr-list-get bd i 0) nm)
-      (return true)))
-  false)
+  (!= (bit-and (tc-res-body-usage c bs from bd nm 1) 1) 0))
 
 (define (tc-res-mut?
   [c : TcContext]

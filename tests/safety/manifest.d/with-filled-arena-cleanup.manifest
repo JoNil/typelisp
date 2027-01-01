@@ -14,3 +14,8 @@ with_filled_arena_cleanup_non_arena_ok|run-exit|tests/safety/with_filled_arena_c
 with_filled_arena_cleanup_nop_ok|run-exit|tests/safety/with_filled_arena_cleanup_nop_ok.tl|42|-
 with_filled_arena_cleanup_nested_clean_ok|run-exit|tests/safety/with_filled_arena_cleanup_nested_clean_ok.tl|42|-
 with_filled_arena_cleanup_unmutated_cb_ok|run-exit|tests/safety/with_filled_arena_cleanup_unmutated_cb_ok.tl|42|-
+with_filled_arena_cleanup_unrelated_mut_ok|run-exit|tests/safety/with_filled_arena_cleanup_unrelated_mut_ok.tl|42|-
+with_filled_arena_cleanup_mut_borrow_reject|check-fail|tests/safety/with_filled_arena_cleanup_mut_borrow_reject.tl|-|arena `a` ends here while a value allocated in it is used later
+with_filled_arena_cleanup_mut_field_borrow_reject|check-fail|tests/safety/with_filled_arena_cleanup_mut_field_borrow_reject.tl|-|arena `a` ends here while a value allocated in it is used later
+with_filled_arena_cleanup_shadowed_cb_ok|run-exit|tests/safety/with_filled_arena_cleanup_shadowed_cb_ok.tl|42|-
+with_filled_arena_cleanup_mut_before_shadow_reject|check-fail|tests/safety/with_filled_arena_cleanup_mut_before_shadow_reject.tl|-|arena `a` ends here while a value allocated in it is used later
