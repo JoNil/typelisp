@@ -7947,17 +7947,18 @@ Type rules:
   as reduction types. `f32` remains rejected for `min`/`max`, as does `f64`.
 
 Backend coverage: scalar lowering covers every supported operator/type
-combination above. SIMD backend modes vectorize eligible contiguous array
-folds and checked gather-only folds through either an i64 index array or
-`i + offsets[program-index]`, and otherwise keep scalar semantics rather than
+combination above. SIMD backend modes vectorize eligible folds of contiguous
+elements and of checked gathers through an index array. A value with a lane
+identity form, an `spmd-broadcast` or an `spmd-shuffle`, such as a gather
+through `i + offsets[program-index]`, runs one lane at a time with the
+backend's gang width, and other values keep scalar semantics rather than
 changing source behavior. AVX2 and AVX-512 also vectorize a canonical
 range-wide `spmd-scan` whose value is `input[i]` and whose body directly stores
 `prefix` to `output[i]`: full gangs use an inclusive carry-seeded vector prefix
 and an in-order scalar tail resumes from the final gang prefix. Other scan
 shapes retain the scalar reference lowering. Per-backend matrices are specified
 in section 8. Eligible `spmd-shuffle` expressions over the numeric types above
-use native AVX2/AVX-512 permutations in `foreach` maps and reduction value
-plans.
+use native AVX2/AVX-512 permutations in `foreach` maps.
 
 Purity and varying rules:
 
@@ -12136,7 +12137,7 @@ in documentation passes.
   `spmd-reduce` folds; canonical contiguous range-wide AVX2/AVX-512
   `spmd-scan` prefixes over i32/i64 and bool lanes; native AVX2/AVX-512
   `spmd-shuffle` permutations for
-  i32/u32/i64/u64/f32/f64 maps and reduction values, including active-count
+  i32/u32/i64/u64/f32/f64 maps, including active-count
   preserving tails and ordered bounds traps; AVX2/AVX-512 masked varying `if` subsets including
   nested branch-mask composition, value-producing selects, and guarded native
   `i8`/`u8`/`i16`/`u16`/`i32`/`u32`/`i64`/`u64` direct and masked shifts with
