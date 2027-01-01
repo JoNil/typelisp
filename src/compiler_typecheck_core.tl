@@ -88304,8 +88304,7 @@
     [(or (MacroExpansion _ _ _) (Quote _) (Quasiquote _)) true]
     [_ false]))
 
-;; Whether `id` calls a bare string helper that neither `bound` nor the module
-;; binds: by the call's own lookup nothing claims the head, yet it is a builtin.
+;; Whether `id` calls a bare string helper that neither `bound` nor the module binds.
 (define (tc-foreign-helper?
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -169068,16 +169067,13 @@
             (tc-context-module-id ctx)))]
       [env (tc-hygiene-global-env module-env)]
       [head : i64 -1]
-      [at
+      [query : TcFreeVarQuery
         (unsafe
-          (ptr-addr-of head))]
-      [query : TcFreeVarQuery (ForeignHelper ctx env at)]
+          (ForeignHelper ctx env (ptr-addr-of head)))]
       [bound (tc-free-var-bound-add-params (& query) (& params) (Names (Nil)))]
       [ids : ast.AstExprList (ast.ast-expr-list-empty-shared)]
-      [bases : i64 (tc-context-expr-bases ctx)]
-      ;; No helper is a value, so the head alone gives the error.
       (if (tc-expr-id-uses-free-var-with?
-        bases
+        (tc-context-expr-bases ctx)
         (& query)
         (& bound)
         body
@@ -169118,6 +169114,10 @@
   (let
     [_ (try (tc-sealed-module-ok ctx decl))]
     [foreign (tc-foreign-helper-ok ctx decl)]
+    [_
+      (match (& foreign)
+        [(Ok) unit]
+        [_ (set! tile.allow? false)])]
     [js (tc-context-job-state ctx)]
     [prev (tc-macro-unsafe-enforcement-enter! js)]
     [pre
