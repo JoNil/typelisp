@@ -14275,6 +14275,15 @@
         (when (= (ir.compiler-ir-instr-dst instr) var) (return false))))
     false))
 
+(define (compiler-reg-ends-folding? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(BoundsCheck _ _ _) false]
+    [(BinOp _ op _ (I64 _) _)
+      (and
+        (not (ir.compiler-ir-binop-shift? op))
+        (compiler-reg-backend-clobber-binop? op))]
+    [_ (compiler-reg-backend-caller-clobber-instr? instr)]))
+
 ;; How many accesses of the block fold the gep at AT, 0 if it is also read otherwise or
 ;; if its base or index may no longer hold its value at the last one.
 (define (compiler-reg-folded-access-count
@@ -14301,12 +14310,15 @@
               (return 0))
             (set! last k)))
         (when (= last k) (when (> k at) (+= accesses 1)))
-        ;; An access may load over its own index.
+        ;; An access may load over its own index. The backend forms the address when
+        ;; a call, a division or a shift by a variable comes before the last one.
         (when
           (and
             (> k at)
             (= stepped instrs.len)
-            (= (ir.compiler-ir-instr-dst instr) index))
+            (or
+              (= (ir.compiler-ir-instr-dst instr) index)
+              (compiler-reg-ends-folding? instr)))
           (set! stepped k))))
     (if (and
       (> accesses 0)

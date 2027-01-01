@@ -115,4 +115,19 @@ exit:
       "the address holds no register")
     (test.assert-false
       (folded-address-test-second? "" 0)
-      "an address of one access weighs no more than its base")))
+      "an address of one access weighs no more than its base")
+    (test.assert-true
+      (folded-address-test-second?
+        "  %9 = shl %6, 3 : i64\n  store_ptr %4, %9 : i64\n"
+        0)
+      "a shift by a literal leaves the address foldable")
+    (test.assert-false
+      (folded-address-test-second?
+        "  %9 = shl %6, %5 : i64\n  store_ptr %4, %9 : i64\n"
+        0)
+      "the backend forms an address that lives past a shift by a variable")
+    (test.assert-false
+      (folded-address-test-second?
+        "  %9 = div %6, %5 : i64\n  store_ptr %4, %9 : i64\n"
+        0)
+      "nor past a division")))
