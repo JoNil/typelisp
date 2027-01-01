@@ -18,7 +18,8 @@ source tests/spmd/reduce_literals_compares.tl
 mode avx2
 opt 2
 in fn _tl_reduce_literals_compares_greatest_at
-narrow ranges:^[.]L[^ ]*_foreach_group_body[.][0-9]+:$~jmp [.]L[^ ]*_foreach_group_header
-count = 16 vpbroadcastq
+narrow ranges:^[.]L[^ ]*_foreach_group_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_fold[.][0-9]+:$
+# Sixteen loads in the group of four gangs, four in the gang on its own.
+count = 20 vpbroadcastq
 not-match vmovdqu
 not-match %rsp
