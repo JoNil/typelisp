@@ -1,0 +1,720 @@
+# Loops whose helpers are copied into the gangs as scalar IR. Exit codes are those of the
+# loop in scalar mode. The scalar loop behind the gangs still calls the helpers.
+target -
+opt 0 1 2 s
+
+file arms.tl
+(define (pick [x : i32] [k : i32]) : i32
+  (if (> x 60) (- x k) (if (< x 7) (* x k) (let [y : i32 (+ x 1)] (if (= y 33) 9 (+ y y))))))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (pick (array-ref a i) 5))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file order.tl
+(define (bump [o : (&mut (Slice i32))] [i : i64] [k : i32]) : i32
+  (begin (set! (array-ref o i) (+ (* (array-ref o i) 3) k)) (array-ref o i)))
+(define (mix [x : i32] [y : i32] [z : i32]) : i32 (- (* x 7) (+ y (* z 2))))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (> (array-ref a i) 40)
+      (let [m : i32 (mix (bump o i 1) (bump o i 2) (bump o i 3))] (set! (array-ref o i) (+ (array-ref o i) m)))
+      (set! (array-ref o i) 2))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file put.tl
+(define (put [o : (&mut (Slice i32))] [i : i64] [x : i32]) : unit
+  (if (> x 50) (set! (array-ref o i) (- x 50)) (set! (array-ref o i) (* x 2))))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (put o i (array-ref a i))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file ahead.tl
+(define (pull [o : (&mut (Slice i32))] [i : i64] [x : i32]) : unit
+  (set! (array-ref o i) (+ (array-ref o (+ i 1)) x)))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (pull o i (array-ref a i))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file behind.tl
+(define (push [o : (&mut (Slice i32))] [i : i64] [x : i32]) : unit
+  (set! (array-ref o (+ i 1)) (+ (array-ref o i) x)))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (push o i (array-ref a i))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file unseen.tl
+(defstruct Cell (p (MutPtr i64)))
+(define (get [c : (& Cell)]) : i64 (unsafe (ptr-read c.p)))
+(define (run [c : (& Cell)] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref o i) (+ (get c) (array-ref o i)))))
+(define (main) : i64
+  (let [o : (Array i64 40) (make-array i64 40)] [k : i64 0] [s : i64 0]
+    (while (< k 40) (set! (array-ref o k) k) (set! k (+ k 1)))
+    (run (& (Cell (unsafe (ptr-addr-of (array-ref o 3))))) (&mut o) 40)
+    (set! k 0)
+    (while (< k 40) (set! s (+ s (array-ref o k))) (set! k (+ k 1)))
+    (% s 251)))
+end-file
+
+file trap.tl
+(define (at [a : (& (Slice i32))] [i : i64] [x : i32]) : i32
+  (if (< x 9) x (array-ref a (+ i 3))))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (at a i (array-ref a i)))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file chain6.tl
+(define (h0 [x : i32]) : i32 (- (* x 3) 1))
+(define (h1 [x : i32]) : i32 (if (> x 1) (h0 (+ x 1)) (h0 x)))
+(define (h2 [x : i32]) : i32 (if (> x 2) (h1 (+ x 1)) (h1 x)))
+(define (h3 [x : i32]) : i32 (if (> x 3) (h2 (+ x 1)) (h2 x)))
+(define (h4 [x : i32]) : i32 (if (> x 4) (h3 (+ x 1)) (h3 x)))
+(define (h5 [x : i32]) : i32 (if (> x 5) (h4 (+ x 1)) (h4 x)))
+(define (h6 [x : i32]) : i32 (if (> x 6) (h5 (+ x 1)) (h5 x)))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (h6 (array-ref a i)))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file chain8.tl
+(define (h0 [x : i32]) : i32 (- (* x 3) 1))
+(define (h1 [x : i32]) : i32 (if (> x 1) (h0 (+ x 1)) (h0 x)))
+(define (h2 [x : i32]) : i32 (if (> x 2) (h1 (+ x 1)) (h1 x)))
+(define (h3 [x : i32]) : i32 (if (> x 3) (h2 (+ x 1)) (h2 x)))
+(define (h4 [x : i32]) : i32 (if (> x 4) (h3 (+ x 1)) (h3 x)))
+(define (h5 [x : i32]) : i32 (if (> x 5) (h4 (+ x 1)) (h4 x)))
+(define (h6 [x : i32]) : i32 (if (> x 6) (h5 (+ x 1)) (h5 x)))
+(define (h7 [x : i32]) : i32 (if (> x 7) (h6 (+ x 1)) (h6 x)))
+(define (h8 [x : i32]) : i32 (if (> x 8) (h7 (+ x 1)) (h7 x)))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (h8 (array-ref a i)))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file lib2.tl
+(define k : i32 3)
+(define (inner [x : i32]) : i32 (* x k))
+end-file
+
+file lib.tl
+(import lib2 as deep)
+(define k : i32 40)
+(define (inner [x : i32]) : i32 (- x k))
+(define (outer [x : i32]) : i32 (if (> x 30) (inner x) (+ (deep.inner 1) x)))
+(define (at [a : (& (Slice i32))] [i : i64]) : i32
+  (inner (array-ref a (+ i 3))))
+end-file
+
+file imported.tl
+(import lib as m)
+(define k : i32 1000)
+(define (inner [x : i32]) : i32 (* x 7))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (+ (inner 2) (m.outer (array-ref a i))))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file imported_trap.tl
+(import lib as m)
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (m.at a i))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file uniform.tl
+(define (mix [x : i32] [k : i64] [on : bool]) : i32 (if on (+ x (cast k : i32)) x))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (mix (array-ref a i) (* n 3) true))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file paths.tl
+(defstruct Inner (a (__tl_dyn-array i64)))
+(defstruct Outer (y Inner))
+(define (put [a : (&mut (__tl_dyn-array i64))] [i : i64] [v : i64]) : unit (set! (array-ref a i) v))
+(define (put-in [t : (&mut Outer)] [i : i64] [v : i64]) : unit (set! (array-ref t.y.a i) v))
+(define (get [a : (& (__tl_dyn-array i64))] [i : i64]) : i64
+  (+ (+ (+ (+ (+ (+ (+ (array-ref a i) 1) 2) 3) 4) 5) 6) 7))
+(define (get-in [t : (& Outer)] [i : i64]) : i64
+  (+ (+ (+ (+ (+ (+ (+ (array-ref t.y.a i) 1) 2) 3) 4) 5) 6) 7))
+(define (run [t : (&mut Outer)] [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [x : i64 (cfg read-field (array-ref t.y.a i) (cfg read-param (get (& t.y.a) i) (get-in t i)))]
+      (cfg store-field (set! (array-ref t.y.a i) (+ x 5)) (cfg store-param (put (&mut t.y.a) i (+ x 5)) (put-in t i (+ x 5))))
+      (set! (array-ref o i)
+        (+ (* 1000 x) (cfg read-field (array-ref t.y.a i) (cfg read-param (get (& t.y.a) i) (get-in t i))))))))
+(define (main) : i64
+  (let [t : Outer (Outer (Inner (__tl_make-array i64 23)))] [o : (__tl_dyn-array i64) (__tl_make-array i64 23)]
+       [k : i64 0] [h : i64 (cfg read-field 0 28)]
+    (while (< k 23) (set! (array-ref t.y.a k) (* k 3)) (set! k (+ k 1)))
+    (run (&mut t) (&mut o) 21)
+    (set! k 0)
+    (while (< k 21)
+      (let [x : i64 (+ (* k 3) h)]
+        (when (!= (array-ref o k) (+ (* 1000 x) (+ x (+ h 5)))) (return (+ k 1))))
+      (set! k (+ k 1)))
+    42))
+end-file
+
+file far.tl
+(define H : (Array i64 64) (make-array i64 64))
+(define (put [i : i64] [v : i64]) : unit (set! (array-ref H i) v))
+(define (put-more [i : i64] [v : i64]) : unit (put i (+ v 1)))
+(define (first [x : i64]) : i64 (+ x (array-ref H 0)))
+(define (next [x : i64] [i : i64]) : i64 (- (array-ref H (+ i 1)) x))
+(define (fill [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref H i) (first (array-ref a i)))))
+end-file
+
+file globals.tl
+(import far)
+(defstruct Owner (p i64) (d (__tl_dyn-array i64)))
+(define F : (Array i64 64) (make-array i64 64))
+(define (fixed-put [i : i64] [v : i64]) : unit (set! (array-ref F i) v))
+(define (fixed-put-more [i : i64] [v : i64]) : unit (fixed-put i (+ v 1)))
+(define (fixed-first [x : i64]) : i64 (+ x (array-ref F 0)))
+(define (fixed-at [x : i64] [i : i64]) : i64 (+ x (array-ref F i)))
+(define (fixed-length [x : i64]) : i64 (+ x (array-length F)))
+(define D : (__tl_dyn-array i64) (__tl_make-array i64 64))
+(define (dyn-put [i : i64] [v : i64]) : unit (set! (array-ref D i) v))
+(define (dyn-put-more [i : i64] [v : i64]) : unit (dyn-put i (+ v 1)))
+(define (dyn-at [x : i64] [i : i64]) : i64 (+ x (array-ref D i)))
+(define (dyn-length [x : i64]) : i64 (+ x (array-length D)))
+(define O : Owner (Owner 3 (__tl_make-array i64 64)))
+(define (owner-put [i : i64] [v : i64]) : unit (set! (array-ref O.d i) v))
+(define (owner-put-more [i : i64] [v : i64]) : unit (owner-put i (+ v 1)))
+(define (owner-at [x : i64] [i : i64]) : i64 (+ x (array-ref O.d i)))
+(define (owner-length [x : i64]) : i64 (+ x (array-length O.d)))
+(define (owner-field [x : i64]) : i64 (* x O.p))
+(define (fixed-first-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref F i) (fixed-first (array-ref a i)))))
+(define (fixed-next-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref F i) (fixed-at (array-ref a i) (+ i 1)))))
+(define (fixed-next-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (fixed-put i (fixed-at (array-ref a i) (+ i 1)))))
+(define (fixed-next-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (fixed-put-more i (fixed-at (array-ref a i) (+ i 1)))))
+(define (fixed-last-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref F i) (fixed-at (array-ref a i) (- n 4)))))
+(define (fixed-length-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref F i) (fixed-length (array-ref a i)))))
+(define (fixed-length-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (fixed-put i (fixed-length (array-ref a i)))))
+(define (fixed-length-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (fixed-put-more i (fixed-length (array-ref a i)))))
+(define (dyn-next-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref D i) (dyn-at (array-ref a i) (+ i 1)))))
+(define (dyn-next-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (dyn-put i (dyn-at (array-ref a i) (+ i 1)))))
+(define (dyn-next-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (dyn-put-more i (dyn-at (array-ref a i) (+ i 1)))))
+(define (dyn-length-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref D i) (dyn-length (array-ref a i)))))
+(define (dyn-length-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (dyn-put i (dyn-length (array-ref a i)))))
+(define (dyn-length-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (dyn-put-more i (dyn-length (array-ref a i)))))
+(define (owner-next-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref O.d i) (owner-at (array-ref a i) (+ i 1)))))
+(define (owner-next-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (owner-put i (owner-at (array-ref a i) (+ i 1)))))
+(define (owner-next-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (owner-put-more i (owner-at (array-ref a i) (+ i 1)))))
+(define (owner-length-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref O.d i) (owner-length (array-ref a i)))))
+(define (owner-length-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (owner-put i (owner-length (array-ref a i)))))
+(define (owner-length-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (owner-put-more i (owner-length (array-ref a i)))))
+(define (owner-field-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref O.d i) (owner-field (array-ref a i)))))
+(define (owner-field-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (owner-put i (owner-field (array-ref a i)))))
+(define (owner-field-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (owner-put-more i (owner-field (array-ref a i)))))
+(define (far-next [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (far.put i (far.next (array-ref a i) i))))
+(define (far-next-named [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (far.put-more i (+ (array-ref a i) (array-ref far.H (+ i 1))))))
+;; The arrays after LOOP, as one number.
+(define (after [loop : (-> (& (Slice i64)) i64 unit)] [a : (& (Slice i64))] [h : i64]) : i64
+  (let [k : i64 0]
+    (while (< k 64)
+      (set! (array-ref F k) (+ k 9))
+      (set! (array-ref D k) (+ k 9))
+      (set! (array-ref O.d k) (+ k 9))
+      (far.put k (+ k 9))
+      (set! k (+ k 1)))
+    (loop a 37)
+    (set! k 0)
+    (while (< k 64)
+      (set! h (% (+ (* h 31) (+ (array-ref F k) (+ (* 3 (array-ref D k)) (+ (* 5 (array-ref O.d k)) (* 7 (array-ref far.H k)))))) 1000003))
+      (set! k (+ k 1)))
+    h))
+(define (main) : i64
+  (let [a (make-array i64 40)] [k : i64 0] [h : i64 7]
+    (while (< k 40) (set! (array-ref a k) (% (+ 3 (* k 7)) 53)) (set! k (+ k 1)))
+    (set! h (after fixed-first-set (& a) h))
+    (set! h (after fixed-next-set (& a) h))
+    (set! h (after fixed-next-put (& a) h))
+    (set! h (after fixed-next-more (& a) h))
+    (set! h (after fixed-last-set (& a) h))
+    (set! h (after fixed-length-set (& a) h))
+    (set! h (after fixed-length-put (& a) h))
+    (set! h (after fixed-length-more (& a) h))
+    (set! h (after dyn-next-set (& a) h))
+    (set! h (after dyn-next-put (& a) h))
+    (set! h (after dyn-next-more (& a) h))
+    (set! h (after dyn-length-set (& a) h))
+    (set! h (after dyn-length-put (& a) h))
+    (set! h (after dyn-length-more (& a) h))
+    (set! h (after owner-next-set (& a) h))
+    (set! h (after owner-next-put (& a) h))
+    (set! h (after owner-next-more (& a) h))
+    (set! h (after owner-length-set (& a) h))
+    (set! h (after owner-length-put (& a) h))
+    (set! h (after owner-length-more (& a) h))
+    (set! h (after owner-field-set (& a) h))
+    (set! h (after owner-field-put (& a) h))
+    (set! h (after owner-field-more (& a) h))
+    (set! h (after far-next (& a) h))
+    (set! h (after far-next-named (& a) h))
+    (set! h (after far.fill (& a) h))
+    (if (= h 640201) 42 1)))
+end-file
+
+file globals_first.tl
+(import far)
+(defstruct Owner (p i64) (d (__tl_dyn-array i64)))
+(define F : (Array i64 64) (make-array i64 64))
+(define (fixed-put [i : i64] [v : i64]) : unit (set! (array-ref F i) v))
+(define (fixed-put-more [i : i64] [v : i64]) : unit (fixed-put i (+ v 1)))
+(define (fixed-first [x : i64]) : i64 (+ x (array-ref F 0)))
+(define (fixed-at [x : i64] [i : i64]) : i64 (+ x (array-ref F i)))
+(define (fixed-if [x : i64]) : i64 (let [y : i64 (array-ref F 2)] (if (> x 20) (+ x y) x)))
+(define (fixed-before [x : i64] [i : i64]) : i64 (if (> i 0) (+ x (array-ref F (- i 1))) x))
+(define D : (__tl_dyn-array i64) (__tl_make-array i64 64))
+(define (dyn-put [i : i64] [v : i64]) : unit (set! (array-ref D i) v))
+(define (dyn-put-more [i : i64] [v : i64]) : unit (dyn-put i (+ v 1)))
+(define (dyn-first [x : i64]) : i64 (+ x (array-ref D 0)))
+(define (dyn-at [x : i64] [i : i64]) : i64 (+ x (array-ref D i)))
+(define (dyn-if [x : i64]) : i64 (let [y : i64 (array-ref D 2)] (if (> x 20) (+ x y) x)))
+(define (dyn-before [x : i64] [i : i64]) : i64 (if (> i 0) (+ x (array-ref D (- i 1))) x))
+(define O : Owner (Owner 3 (__tl_make-array i64 64)))
+(define (owner-put [i : i64] [v : i64]) : unit (set! (array-ref O.d i) v))
+(define (owner-put-more [i : i64] [v : i64]) : unit (owner-put i (+ v 1)))
+(define (owner-first [x : i64]) : i64 (+ x (array-ref O.d 0)))
+(define (owner-at [x : i64] [i : i64]) : i64 (+ x (array-ref O.d i)))
+(define (owner-if [x : i64]) : i64 (let [y : i64 (array-ref O.d 2)] (if (> x 20) (+ x y) x)))
+(define (fixed-first-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (fixed-put i (fixed-first (array-ref a i)))))
+(define (fixed-first-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (fixed-put-more i (fixed-first (array-ref a i)))))
+(define (fixed-last-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (fixed-put i (fixed-at (array-ref a i) (- n 4)))))
+(define (fixed-last-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (fixed-put-more i (fixed-at (array-ref a i) (- n 4)))))
+(define (fixed-if-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref F i) (fixed-if (array-ref a i)))))
+(define (fixed-if-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (fixed-put i (fixed-if (array-ref a i)))))
+(define (fixed-if-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (fixed-put-more i (fixed-if (array-ref a i)))))
+(define (fixed-before-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref F i) (fixed-before (array-ref a i) i))))
+(define (fixed-before-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (fixed-put i (fixed-before (array-ref a i) i))))
+(define (fixed-before-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (fixed-put-more i (fixed-before (array-ref a i) i))))
+(define (dyn-first-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref D i) (dyn-first (array-ref a i)))))
+(define (dyn-first-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (dyn-put i (dyn-first (array-ref a i)))))
+(define (dyn-first-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (dyn-put-more i (dyn-first (array-ref a i)))))
+(define (dyn-last-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref D i) (dyn-at (array-ref a i) (- n 4)))))
+(define (dyn-last-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (dyn-put i (dyn-at (array-ref a i) (- n 4)))))
+(define (dyn-last-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (dyn-put-more i (dyn-at (array-ref a i) (- n 4)))))
+(define (dyn-if-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref D i) (dyn-if (array-ref a i)))))
+(define (dyn-if-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (dyn-put i (dyn-if (array-ref a i)))))
+(define (dyn-if-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (dyn-put-more i (dyn-if (array-ref a i)))))
+(define (dyn-before-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref D i) (dyn-before (array-ref a i) i))))
+(define (dyn-before-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (dyn-put i (dyn-before (array-ref a i) i))))
+(define (dyn-before-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (dyn-put-more i (dyn-before (array-ref a i) i))))
+(define (owner-first-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref O.d i) (owner-first (array-ref a i)))))
+(define (owner-first-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (owner-put i (owner-first (array-ref a i)))))
+(define (owner-first-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (owner-put-more i (owner-first (array-ref a i)))))
+(define (owner-last-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref O.d i) (owner-at (array-ref a i) (- n 4)))))
+(define (owner-last-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (owner-put i (owner-at (array-ref a i) (- n 4)))))
+(define (owner-last-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (owner-put-more i (owner-at (array-ref a i) (- n 4)))))
+(define (owner-if-set [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (set! (array-ref O.d i) (owner-if (array-ref a i)))))
+(define (owner-if-put [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (owner-put i (owner-if (array-ref a i)))))
+(define (owner-if-more [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (owner-put-more i (owner-if (array-ref a i)))))
+(define (far-first [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (far.put i (far.first (array-ref a i)))))
+(define (far-first-named [a : (& (Slice i64))] [n : i64]) (:cold) : unit (foreach ([i : i64 0 n]) (far.put-more i (+ (array-ref a i) (array-ref far.H 0)))))
+;; The arrays after LOOP, as one number.
+(define (after [loop : (-> (& (Slice i64)) i64 unit)] [a : (& (Slice i64))] [h : i64]) : i64
+  (let [k : i64 0]
+    (while (< k 64)
+      (set! (array-ref F k) (+ k 9))
+      (set! (array-ref D k) (+ k 9))
+      (set! (array-ref O.d k) (+ k 9))
+      (far.put k (+ k 9))
+      (set! k (+ k 1)))
+    (loop a 37)
+    (set! k 0)
+    (while (< k 64)
+      (set! h (% (+ (* h 31) (+ (array-ref F k) (+ (* 3 (array-ref D k)) (+ (* 5 (array-ref O.d k)) (* 7 (array-ref far.H k)))))) 1000003))
+      (set! k (+ k 1)))
+    h))
+(define (main) : i64
+  (let [a (make-array i64 40)] [k : i64 0] [h : i64 7]
+    (while (< k 40) (set! (array-ref a k) (% (+ 3 (* k 7)) 53)) (set! k (+ k 1)))
+    (set! h (after fixed-first-put (& a) h))
+    (set! h (after fixed-first-more (& a) h))
+    (set! h (after fixed-last-put (& a) h))
+    (set! h (after fixed-last-more (& a) h))
+    (set! h (after fixed-if-set (& a) h))
+    (set! h (after fixed-if-put (& a) h))
+    (set! h (after fixed-if-more (& a) h))
+    (set! h (after fixed-before-set (& a) h))
+    (set! h (after fixed-before-put (& a) h))
+    (set! h (after fixed-before-more (& a) h))
+    (set! h (after dyn-first-set (& a) h))
+    (set! h (after dyn-first-put (& a) h))
+    (set! h (after dyn-first-more (& a) h))
+    (set! h (after dyn-last-set (& a) h))
+    (set! h (after dyn-last-put (& a) h))
+    (set! h (after dyn-last-more (& a) h))
+    (set! h (after dyn-if-set (& a) h))
+    (set! h (after dyn-if-put (& a) h))
+    (set! h (after dyn-if-more (& a) h))
+    (set! h (after dyn-before-set (& a) h))
+    (set! h (after dyn-before-put (& a) h))
+    (set! h (after dyn-before-more (& a) h))
+    (set! h (after owner-first-set (& a) h))
+    (set! h (after owner-first-put (& a) h))
+    (set! h (after owner-first-more (& a) h))
+    (set! h (after owner-last-set (& a) h))
+    (set! h (after owner-last-put (& a) h))
+    (set! h (after owner-last-more (& a) h))
+    (set! h (after owner-if-set (& a) h))
+    (set! h (after owner-if-put (& a) h))
+    (set! h (after owner-if-more (& a) h))
+    (set! h (after far-first (& a) h))
+    (set! h (after far-first-named (& a) h))
+    (if (= h 285321) 42 1)))
+end-file
+
+file frame.tl
+(define (at [p : (& (Array i64 64))] [i : i64] [x : i64]) : i64 (+ x (array-ref p i)))
+(define (put [p : (&mut (Array i64 64))] [i : i64] [v : i64]) : unit (set! (array-ref p i) v))
+(define (run [a : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (let [f : (Array i64 64) (make-array i64 64)] [k : i64 0] [h : i64 7]
+    (while (< k 64) (set! (array-ref f k) (+ k 9)) (set! k (+ k 1)))
+    (cfg first
+      (begin
+        (foreach ([i : i64 0 n]) (set! (array-ref f i) (at (& f) 0 (array-ref a i))))
+        (foreach ([i : i64 0 n]) (put (&mut f) i (at (& f) 2 (array-ref a i)))))
+      (begin
+        (foreach ([i : i64 0 n]) (set! (array-ref f i) (at (& f) (+ i 1) (array-ref a i))))
+        (foreach ([i : i64 0 n]) (put (&mut f) i (at (& f) (+ i 2) (array-ref a i))))))
+    (set! k 0)
+    (while (< k 64) (set! h (% (+ (* h 31) (array-ref f k)) 1000003)) (set! k (+ k 1)))
+    h))
+(define (main) : i64
+  (let [a (make-array i64 40)] [k : i64 0]
+    (while (< k 40) (set! (array-ref a k) (% (+ 3 (* k 7)) 53)) (set! k (+ k 1)))
+    (% (run (& a) 37) 251)))
+end-file
+
+file templates.tl
+(define scale : i64 3)
+(define (pick [comptime T : type] [x : T] [y : T]) : T (if (> x y) (- x y) (+ x y)))
+(define (step [comptime k : i64] [x : i64]) : i64 (+ (* (pick (type i64) x 20) k) scale))
+(define (twice [comptime k : i64] [x : i64]) : i64 (step (+ k 1) (step k x)))
+end-file
+
+file instances.tl
+(import templates as t)
+(define scale : i64 100)
+(define (low [comptime k : i64] [x : i64]) : i64 (if (< x k) k (- x scale)))
+(define (wide [a : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (+ (t.twice 2 (array-ref a i)) (+ (low 30 (array-ref a i)) (low 10 (t.twice 5 (array-ref a i))))))))
+(define (narrow [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (t.pick (type i32) (array-ref a i) 20))))
+(define (main) : i64
+  (let [a (make-array i64 40)] [o (make-array i64 40)] [b (make-array i32 40)] [p (make-array i32 40)] [k : i64 0] [h : i64 7]
+    (while (< k 40)
+      (set! (array-ref a k) (% (+ 3 (* k 7)) 53))
+      (set! (array-ref b k) (cast (array-ref a k) : i32))
+      (set! k (+ k 1)))
+    (wide (& a) (&mut o) 37)
+    (narrow (& b) (&mut p) 37)
+    (set! k 0)
+    (while (< k 40)
+      (set! h (% (+ (* h 31) (+ (array-ref o k) (* 5 (cast (array-ref p k) : i64)))) 1000003))
+      (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+# Several returns under a varying `if`; arguments with an effect, from left to right in
+# the active lanes; a unit helper; a store behind a read of the next element, both in a
+# helper; names that three modules share; six levels that each call the next one twice.
+case gang-helper-arms
+source {{work}}/arms.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 202
+
+case gang-helper-order
+source {{work}}/order.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 242
+
+case gang-helper-put
+source {{work}}/put.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 15
+
+case gang-helper-ahead
+source {{work}}/ahead.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 113
+
+case gang-helper-imported
+source {{work}}/imported.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 16
+
+case gang-helper-chain6
+source {{work}}/chain6.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 98
+
+case gang-helper-gang
+source {{work}}/{{each}}.tl
+each arms order put ahead imported chain6
+do compile
+opt 0
+mode sse2 avx2 avx512
+in fn _tl_{{each}}_run
+contains foreach_gang_ready
+
+# The gang blends the two arms by the mask of the first one. The three complements are the
+# mask itself, ahead of the loop, and two in the tail.
+case gang-helper-uniform
+source {{work}}/uniform.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 51
+
+case gang-helper-one-mask
+source {{work}}/uniform.tl
+do compile
+opt 2
+mode avx2
+in fn _tl_uniform_run
+contains foreach_gang_ready
+count = 3 vpcmpeqd %ymm0, %ymm0, %ymm0
+
+# An array read before and after a store to it, each through a helper's own parameter, a
+# helper that takes the struct around it, or its field in the loop itself.
+case gang-helper-paths-read-field-store-{{each}}
+source {{work}}/paths.tl
+each param outer
+args --cfg read-field --cfg store-{{each}}
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case gang-helper-paths-read-param-store-{{each}}
+source {{work}}/paths.tl
+each field param outer
+args --cfg read-param --cfg store-{{each}}
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case gang-helper-paths-read-outer-store-{{each}}
+source {{work}}/paths.tl
+each field param outer
+args --cfg read-outer --cfg store-{{each}}
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case gang-helper-paths-gang-{{each}}
+source {{work}}/paths.tl
+each field param outer
+args --cfg read-param --cfg store-{{each}}
+mode sse2 avx2 avx512
+opt 0
+do compile
+in fn _tl_paths_run
+contains foreach_gang_ready
+
+# A loop stores to a global that a helper reads by its name: a fixed array, a dynamic one,
+# one in a struct, and one of another module. The store is in the loop, in a helper, or in
+# the helper of a helper, and the read is of one element, of an element ahead or behind,
+# under an `if`, or of the length.
+case gang-helper-globals
+source {{work}}/globals.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case gang-helper-globals-first
+source {{work}}/globals_first.tl
+mode scalar sse2
+do link-run
+exit 42
+
+# Every lane reads the one element that an iteration stores, at a literal index or at an
+# argument's: no gang.
+case gang-helper-globals-{{each}}-no-gang
+source {{work}}/globals.tl
+each first last
+do compile
+opt 0
+mode sse2 avx2 avx512
+in fn _tl_globals_fixed_{{each}}_set
+not-contains foreach_gang_ready
+
+case gang-helper-globals-{{each}}-gang
+source {{work}}/globals.tl
+each fixed_next_set fixed_next_put fixed_next_more dyn_next_more owner_next_more owner_field_more far_next far_next_named
+do compile
+opt 0
+mode sse2 avx2 avx512
+in fn _tl_globals_{{each}}
+contains foreach_gang_ready
+
+# The same for a fixed array of the frame, which the helpers borrow.
+case gang-helper-frame
+source {{work}}/frame.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 20
+
+case gang-helper-frame-first
+source {{work}}/frame.tl
+args --cfg first
+mode scalar sse2
+do link-run
+exit 230
+
+# Instances of a function with a type or a value as a compile-time argument.
+case gang-helper-instances
+source {{work}}/instances.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 236
+
+case gang-helper-instances-{{each}}
+source {{work}}/instances.tl
+each wide narrow
+do compile
+opt 0
+mode sse2 avx2 avx512
+in fn _tl_instances_{{each}}
+contains foreach_gang_ready
+
+# Each iteration reads what the last one stored.
+case gang-helper-behind
+source {{work}}/behind.tl
+mode scalar sse2
+do link-run
+exit 115
+
+# The helper's body reads through a raw pointer, which may lead to an element that the
+# loop stores.
+case gang-helper-unseen
+source {{work}}/unseen.tl
+mode scalar sse2
+do link-run
+exit 4
+
+case gang-helper-no-gang
+source {{work}}/{{each}}.tl
+each behind unseen
+do compile
+opt 0
+mode sse2
+in asm
+not-contains foreach_gang_ready
+
+# Past the size limit, another route takes the loop.
+case gang-helper-large
+source {{work}}/chain8.tl
+opt 0 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 147
+
+case gang-helper-trap
+source {{work}}/trap.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 134
+in stderr
+match trap\.tl:2:30: array index out of bounds: index=101 length=101
+
+# Scalar mode inlines a helper this small, and then names the caller's file.
+case gang-helper-imported-trap
+source {{work}}/imported_trap.tl
+mode sse2 avx2 avx512
+do link-run
+exit 134
+in stderr
+match lib\.tl:6:[0-9]+: array index out of bounds: index=101 length=101

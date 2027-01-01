@@ -1,3 +1,5 @@
+;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; takes in the helper's code.
 ;; Out-of-line direct SPMD helper call with a varying i64 argument/result.
 (define (inner-heavy [x : i64]) : i64
   (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7))
@@ -6,7 +8,11 @@
   (+ (+ (+ (+ (+ (+ (+ (inner-heavy x) 1) 2) 3) 4) 5) 6) 7))
 
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
-  (foreach ([i : i64 0 n]) (set! (array-ref out i) (heavy i))))
+  (foreach
+    ([i : i64 0 n])
+    (let
+      [_ (cfg call (program-index) 0)]
+      (set! (array-ref out i) (heavy i)))))
 
 (define (sum-array [xs : (& xs (__tl_dyn-array i64))] [n : i64]) : i64
   (let

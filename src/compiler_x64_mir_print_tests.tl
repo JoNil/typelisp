@@ -2459,8 +2459,6 @@
         (array
           (array (cast 5 : i64) reg no-reg)
           (array 6 no-reg reg)
-          (array 6 reg 1)
-          (array 6 1 reg)
           (array 7 reg no-reg))]
         (push-op!
           (&mut b)

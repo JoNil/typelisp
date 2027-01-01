@@ -160,7 +160,7 @@
     (OpRow 4 no rw no 0 0x800 (Logic) wr 8)
     ;; Load, store and address of a thread-local variable.
     (OpRow 5 wr no no 0 0 (Keep) rd 8)
-    (OpRow 6 wr no rd 0 0 (Keep) wr 8)
+    (OpRow 6 no no rd 0 0 (Keep) wr 8)
     (OpRow 7 wr no no 0 0 (Arith) rd 8)
     ;; xchg, lock add, lock xadd, lock cmpxchg.
     (OpRow 0 rw ad ad 0 0 (Keep) rw 0)
@@ -335,7 +335,7 @@
 ;; a merging opmask the old result. Not `dst` where it writes only some of its
 ;; bytes and keeps the others: `setcc`, and between registers `movss`, `movsd`,
 ;; `sqrtss`, `sqrtsd`, `cvtss2sd`, `cvtsd2ss` and `cvtsi2s*`, the last five from
-;; memory too.
+;; memory too; the VEX forms name those bytes' register as a source.
 (define (mir-instr-reads [ins : (& mo.MirInstr)]) : i64
   (if (vec? ins)
     (vec-regs ins rd)
@@ -539,7 +539,7 @@
       [(!= op mo.mir-op-fp) (mo.mir-store-width w)]
       [(and
           (<= cc mo.mir-fp-store)
-          (= (cast ins.flags : i64) mo.mir-fp-vec-flag))
+          (!= (bit-and (cast ins.flags : i64) mo.mir-fp-vec-flag) 0))
         16]
       ;; The width is the result's.
       [(= cc mo.mir-fp-cvt-ff) (- 12 w)]

@@ -1,0 +1,13 @@
+# Cleanup scopes whose owner's name shadows another binding (#13444).
+shadowed_scope_owner_let_reject|check-fail|tests/safety/shadowed_scope_owner_let_reject.tl|-|E0212]: typecheck: arena.destroy-safe! cannot invalidate `s` while `with` cleanup owner `k` holds values from it
+shadowed_scope_owner_parameter_reject|check-fail|tests/safety/shadowed_scope_owner_parameter_reject.tl|-|E0212]: typecheck: arena.destroy-safe! cannot invalidate `s` while `with` cleanup owner `k` holds values from it
+shadowed_scope_owner_for_reject|check-fail|tests/safety/shadowed_scope_owner_for_reject.tl|-|E0212]: typecheck: arena.destroy-safe! cannot invalidate `s` while `with` cleanup owner `k` holds values from it
+shadowed_scope_owner_match_reject|check-fail|tests/safety/shadowed_scope_owner_match_reject.tl|-|E0212]: typecheck: arena.destroy-safe! cannot invalidate `s` while `with` cleanup owner `k` holds values from it
+shadowed_scope_owner_rewind_reject|check-fail|tests/safety/shadowed_scope_owner_rewind_reject.tl|-|E0212]: typecheck: arena.rewind-safe! cannot invalidate `s` while `with` cleanup owner `k` holds values from it
+shadowed_scope_owner_invalidate_reject|check-fail|tests/safety/shadowed_scope_owner_invalidate_reject.tl|-|E0212]: typecheck: an :invalidate call cannot invalidate `s` while `with` cleanup owner `k` holds values from it
+shadowed_scope_owner_outer_reject|check-fail|tests/safety/shadowed_scope_owner_outer_reject.tl|-|E0212]: typecheck: arena.destroy-safe! cannot invalidate `s` while `with` cleanup owner `k` holds values from it
+shadowed_scope_owner_inner_reject|check-fail|tests/safety/shadowed_scope_owner_inner_reject.tl|-|E0212]: typecheck: arena.destroy-safe! cannot invalidate `s` while `with` cleanup owner `k` holds values from it
+shadowed_scope_owner_reference_reject|check-fail|tests/safety/shadowed_scope_owner_reference_reject.tl|-|E0212]: typecheck: arena.destroy-safe! cannot invalidate `s` while `with` cleanup owner `k` holds values from it
+shadowed_with_owner_cleaned_twice_reject|check-fail|tests/safety/shadowed_with_owner_cleaned_twice_reject.tl|-|E0211]: typecheck: cleanup-required resource already has a cleanup owner
+macro_scope_parent_ended_foreign_view_reject|check-fail|tests/safety/macro_scope_parent_ended_foreign_view_reject.tl|-|cleanup owner `k` ended before its scope cleans it
+shadowed_scope_owner_ok|run-exit|tests/safety/shadowed_scope_owner_ok.tl|228|-

@@ -669,8 +669,6 @@
                 "movq")
               (reg-name src1 width)
               (reg-name dst 16))]
-          [(and (= width 8) (= flags mir_obj.mir-fp-vex-movq-flag))
-            (line2 "vmovq" (reg-name src1 8) (reg-name dst 16))]
           [else ""])]
       [(= cc mir_obj.mir-fp-x2g)
         (cond
@@ -683,8 +681,6 @@
               (reg-name dst width))]
           [(and (= width 4) (= flags mir_obj.mir-fp-vec-flag))
             (line2 "pmovmskb" (reg-name src1 16) (reg-name dst 4))]
-          [(and (= width 8) (= flags mir_obj.mir-fp-vex-movq-flag))
-            (line2 "vmovq" (reg-name src1 16) (reg-name dst 8))]
           [else ""])]
       [(= cc mir_obj.mir-fp-logic)
         (if (and w48? (or (= flags 0) (= flags 1)))
@@ -732,6 +728,17 @@
           (line2 "btsq" (imm-text imm) (reg-name dst 8))
           "")]
       [else ""])))
+
+;; `text`, a legacy SSE instruction, as its VEX form if `flags` has
+;; `mir-vex-flag`. `also` is the destination again, if that is a source too.
+(define (vex-text [text : (& str)] [flags : i64] [also : (& str)]) : String
+  (cond
+    [(or
+        (= (bit-and flags mir_obj.mir-vex-flag) 0)
+        (= (string.string-length text) 0))
+      (string.copy text)]
+    [(= (string.string-length also) 0) (str_cat.str-cat "v" text)]
+    [else (str_cat.str-cat "v" text ", " also)]))
 
 ;; Format one non-layout MIR instruction using explicit symbol name `sym-name`
 ;; and RIP displacement `rip-disp`. Returns "" when a register field does not
@@ -927,19 +934,30 @@
               (reg-name src1 bw)
               (reg-name dst bw))))]
       [(= opcode mir_obj.mir-op-xorps-zero)
-        (line2 "xorps" (reg-name dst 16) (reg-name dst 16))]
+        (vex-text
+          (& (line2 "xorps" (reg-name dst 16) (reg-name dst 16)))
+          flags
+          (& (reg-name dst 16)))]
       [(= opcode mir_obj.mir-op-store-xmm)
-        (line2
-          "movups"
-          (reg-name src2 16)
-          (if (and (= src1 4) (= dst mir_obj.mir-no-reg) (= imm 0))
-            (string.copy "(%rsp)")
-            (mem-text-ext src1 dst scale imm sym-name rip-disp true false)))]
+        (vex-text
+          (&
+            (line2
+              "movups"
+              (reg-name src2 16)
+              (if (and (= src1 4) (= dst mir_obj.mir-no-reg) (= imm 0))
+                (string.copy "(%rsp)")
+                (mem-text-ext src1 dst scale imm sym-name rip-disp true false))))
+          flags
+          "")]
       [(= opcode mir_obj.mir-op-load-xmm)
-        (line2
-          "movups"
-          (mem-text src1 src2 scale imm sym-name rip-disp)
-          (reg-name dst 16))]
+        (vex-text
+          (&
+            (line2
+              "movups"
+              (mem-text src1 src2 scale imm sym-name rip-disp)
+              (reg-name dst 16)))
+          flags
+          "")]
       [(= opcode mir_obj.mir-op-alu-mi)
         (line2
           (alu-name cc width)
@@ -1033,22 +1051,11 @@
               "movq"
               (str_cat.str-cat "%fs:" (string.copy sym-name) "@tpoff")
               (reg-name dst 8))]
-          [(and (= cc 6) (= dst mir_obj.mir-no-reg))
+          [(= cc 6)
             (line2
               "movq"
               (reg-name src2 8)
               (str_cat.str-cat "%fs:" (string.copy sym-name) "@tpoff"))]
-          [(= cc 6)
-            (str_cat.str-cat
-              (line2
-                "movq"
-                (str_cat.str-cat (string.copy sym-name) "@gottpoff(%rip)")
-                (reg-name dst 8))
-              "\n    "
-              (line2
-                "movq"
-                (reg-name src2 8)
-                (str_cat.str-cat "%fs:(" (reg-name dst 8) ")")))]
           [(= cc 7)
             (str_cat.str-cat
               (line2 "movq" "%fs:0" (reg-name dst 8))
@@ -1099,6 +1106,25 @@
           [(or (= cc mir_obj.mir-fp-vec) (= cc mir_obj.mir-fp-vec-mem))
             (format-vec-instr ins sym-name rip-disp)]
           [(= cc mir_obj.mir-fp-vzeroupper) "vzeroupper"]
+          [(mir_obj.mir-sse? ins)
+            (vex-text
+              (&
+                (format-fp-instr
+                  width
+                  cc
+                  dst
+                  src1
+                  src2
+                  scale
+                  (bit-and flags (bit-not mir_obj.mir-vex-flag))
+                  imm
+                  sym-name
+                  rip-disp))
+              flags
+              (&
+                (if (mir_obj.mir-fp-dst-source? cc flags)
+                  (reg-name dst 16)
+                  "")))]
           [else
             (format-fp-instr
               width
@@ -1963,6 +1989,9 @@
       (push-str! out "    .balign ")
       (push-i64! out fn-unit.align)
       (push-nl! out))
+    (when
+      (mir_obj.mir-function-line-0? object-unit fn-unit)
+      (push-str! out "    .loc 1 0 0\n"))
     (let
       [helper? : bool (>= fn-unit.helper 0)]
       [fn-sym : String
@@ -2548,15 +2577,17 @@
         (begin
           (push-char! out 'a')
           (when (!= (bit-and flags 1) 0) (push-char! out 'w'))
-          (when (!= (bit-and flags 128) 0) (push-char! out 'o'))))
+          (when (!= (bit-and flags 128) 0) (push-char! out 'o'))
+          (when (!= (bit-and flags 1024) 0) (push-char! out 'T'))))
       (push-char! out '"')
       (unless
         coff
         (push-str!
           out
-          (if (= ty 14)
-            ",@init_array"
-            ",@progbits")))
+          (cond
+            [(= ty 8) ",@nobits"]
+            [(= ty 14) ",@init_array"]
+            [else ",@progbits"])))
       (when
         (> (string.string-length link) 0)
         (push-char! out ',')

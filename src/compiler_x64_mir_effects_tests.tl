@@ -441,7 +441,11 @@
 ;; general register just when the text has it.
 (define (check-masks [ins : (& mo.MirInstr)]) : String
   (let
-    [text : String (mir_print.format-non-layout-instr ins "sym" 0)]
+    [printed : String (mir_print.format-non-layout-instr ins "sym" 0)]
+    [text : String
+      (if (vec? ins)
+        printed
+        (legacy-text printed))]
     [named : i64 (named-in (& text))]
     [uses : i64 (fx.mir-instr-uses ins)]
     [writes : i64 (fx.mir-instr-writes ins)]
@@ -478,6 +482,36 @@
         " fields"
         (spell fields)
         "\n"))))
+
+;; The legacy form of the VEX instruction `text`, any other as it is: without the
+;; `v` and, of a destination named twice, the source that is what the legacy form
+;; keeps or reads of it.
+(define (legacy-text [text : String]) : String
+  (let
+    [n : i64 (string.string-length (& text))]
+    [last : i64 -1]
+    (unless (string.is-string-prefix-at (& text) "v" 0) (return text))
+    (for [i (iterator.range 0 n)]
+      (when (= (string.string-ref (& text) i) ',') (set! last i)))
+    (let
+      [dst : String
+        (if (< last 0)
+          ""
+          (string.substring (& text) last (- n last)))]
+      [size : i64 (string.string-length (& dst))]
+      [twice? : bool
+        (and
+          (> size 0)
+          (>= last size)
+          (string.is-string-prefix-at (& text) (& dst) (- last size)))]
+      (string.substring
+        (& text)
+        1
+        (-
+          (if twice?
+            last
+            n)
+          1)))))
 
 ;; Registers in the text that no field holds: %cl, %rax and %r11 of the arena.
 (define (unfielded [ins : (& mo.MirInstr)]) : i64
@@ -518,7 +552,7 @@
   ;; `x64-mir-fp-all-subops-match-text-encoder`, where they encode. Each sub-op
   ;; is seen, but for the `imul` the encoder has only as opcode 27.
   (let
-    [regs : (Array (Array i64 3) 13)
+    [regs : (Array (Array i64 3) 12)
       (array
         (array 0 1 2)
         (array 4 5 6)
@@ -528,7 +562,6 @@
         (array 15 7 255)
         (array 1 mo.mir-rip-reg 255)
         (array 255 mo.mir-rip-reg 9)
-        (array 10 mo.mir-rip-reg 9)
         (array 6 13 255)
         (array 12 4 255)
         (array 255 4 11)
@@ -541,8 +574,8 @@
           [seen? : bool false]
           [wrong : String ""]
           (for [w (array (cast 1 : i64) 2 4 8)]
-            (for [flags (iterator.range 0 17)]
-              (for [r (iterator.range 0 13)]
+            (for [flags (iterator.range 0 (+ mo.mir-vex-flag 8))]
+              (for [r (iterator.range 0 12)]
                 (for [imm (array (cast 0 : i64) 1 7 -16 0x800000010)]
                   (let
                     [t (array-ref regs r)]
@@ -991,16 +1024,13 @@
     (spot-reads
       (mk mo.mir-op-sys 8 4 0 7 0 0 4 0)
       "leaq .L_tl_null_arena(%rip), %r11\n    testq %rdi, %rdi\n    cmovzq %r11, %rdi\n    movq %rdi, %fs:tl_current_arena@tpoff | %rdi > %rax %rdi %r11")
-    ;; A thread-local: load, store, the store of a shared object, address.
+    ;; A thread-local: load, store, address.
     (spot-reads
       (mk mo.mir-op-sys 8 5 3 mo.mir-rip-reg no-reg 0 0 0x100000000)
       "movq %fs:sym@tpoff, %rbx | > %rbx")
     (spot-reads
       (mk mo.mir-op-sys 8 6 no-reg mo.mir-rip-reg 9 0 0 0x100000000)
       "movq %r9, %fs:sym@tpoff | %r9 >")
-    (spot-reads
-      (mk mo.mir-op-sys 8 6 10 mo.mir-rip-reg 9 0 0 0x100000000)
-      "movq sym@gottpoff(%rip), %r10\n    movq %r9, %fs:(%r10) | %r9 > %r10")
     (for [dst (array (cast 0 : i64) 9)]
       (spot-reads
         (mk mo.mir-op-sys 8 7 dst mo.mir-rip-reg no-reg 0 0 0x100000000)

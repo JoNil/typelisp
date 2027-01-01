@@ -223,8 +223,10 @@ do link-run
 exit 32
 
 # Out-of-line helpers that load and store the array they are given.
-case c420-helper-overlap-run
+case c420-helper-overlap-run-{{each}}
 source tests/spmd/helper_overlap.tl
+each gangs call
+args --cfg {{each}}
 do link-run
 exit 42
 
@@ -260,6 +262,7 @@ contains helper_trap.tl:2:66: array index out of bounds: index=16 length=16
 # A helper that only reaches the element at the index keeps the gang.
 case c420-helper-same-element-gang
 source tests/spmd/helper_overlap.tl
+args --cfg call
 mode sse2 avx2 avx512
 do compile
 in fn _tl___tl_spmd_ret_varying___tl_lambda_helper_overlap_add_here_0

@@ -1293,7 +1293,8 @@
         true
         false
         "(set! $O (match (array-ref e i) [N_$T u] [(P_$T x) x] [(Q_$T x y) y]))")]
-    ;; Whether any lane is active: loops, shift count checks, uniform calls.
+    ;; Whether any lane is active: loops and shift count checks. A call with uniform
+    ;; arguments.
     [12
       (each-form
         8
@@ -1345,7 +1346,7 @@
         8
         "uniform_call"
         (types-kind)
-        "mask_reduce_any,predicated_store:$T"
+        "predicated_store:$T"
         false
         true
         "(when (h_$ID u v u) (set! $O $B))")]

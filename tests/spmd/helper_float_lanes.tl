@@ -1,3 +1,5 @@
+;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; takes in the helper's code.
 ;; Helpers over f32 and f64 lanes, with lane masks as arguments and results: 4 of
 ;; them in an SSE2 register for f32. More vectors live across the calls than there
 ;; are registers, and each call takes one defined right before it, which stays in
@@ -176,7 +178,9 @@
   [k : f64]) : unit
   (foreach
     ([i : i64 0 n])
-    (set! (array-ref out i) (lane-f64 (array-ref a i) (array-ref b i) k))))
+    (let
+      [_ (cfg call (program-index) 0)]
+      (set! (array-ref out i) (lane-f64 (array-ref a i) (array-ref b i) k)))))
 
 (define (run-f64 [n : i64]) : i64
   (let

@@ -26,7 +26,17 @@ end-file
 
 case bounds-narrow-local-bound
 source {{work}}/bounds_narrow_local.tl
+target linux-x86_64 windows-x86_64
 in fn main
 count = 1 __bn_join:$
-count = 1 ^[[:space:]]+jb [.]L[^ ]*while_body[^ ]*$
+# The compare leaves the loop and else falls into its body; the only check is
+# past that exit.
+after ^[[:space:]]+jae [.]L[^ ]*__bn_exit$
+next-line ^[.]L[^ ]*while_body[.]1:$
+count = 1 ^[[:space:]]+jae [.]L[^ ]*__bn_exit$
 count = 1 ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
+order __bn_exit: || __bn_trap: || bounds_ok.3.cold
+# The whole loop, from the rare arm to its exit, has no other unsigned test.
+narrow ranges:^[.]L[^ ]*if_then[.]4:$~^[.]L[^ ]*__bn_exit:$
+match ^[.]L[^ ]*while_body[.]1:$
+count = 1 ^[[:space:]]+j(a|ae|b|be)[[:space:]]

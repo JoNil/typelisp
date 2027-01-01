@@ -155,6 +155,8 @@
       compiler_ir_types.CompilerSpmdReason.ForeachActive]
     [(compiler_ir_types.CompilerSpmdReason.PrivateHelper)
       compiler_ir_types.CompilerSpmdReason.PrivateHelper]
+    [(compiler_ir_types.CompilerSpmdReason.HelperSize)
+      compiler_ir_types.CompilerSpmdReason.HelperSize]
     [(compiler_ir_types.CompilerSpmdReason.NotLowered)
       compiler_ir_types.CompilerSpmdReason.NotLowered]
     [(compiler_ir_types.CompilerSpmdReason.UnsupportedSource)

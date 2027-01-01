@@ -75,59 +75,28 @@ do build-run
 exit 0
 
 # --- #12105: a hygienic macro reading a module global named like a masked
-# index rejects in SIMD modes exactly like an ordinary global, and scalar
-# reads the global value.
+# index reads the global value, exactly like an ordinary global.
 
 case c420-macro-global-foreach-runtime
 source tests/spmd/c420_macro_global_foreach.tl
 opt 0 2
-mode scalar
+mode scalar sse2 avx2 avx512
 do link-run
 exit 77
-
-case c420-macro-global-foreach-reject
-source tests/spmd/c420_macro_global_foreach.tl
-opt 0 2
-mode sse2 avx2 avx512
-do compile
-exit 1
-in stderr
-contains error[E0711]
-contains does not support unbound values inside masked vector expressions
 
 case c420-macro-global-helper-runtime
 source tests/spmd/c420_macro_global_helper.tl
 opt 0 2
-mode scalar
+mode scalar sse2 avx2 avx512
 do link-run
 exit 78
-
-case c420-macro-global-helper-reject
-source tests/spmd/c420_macro_global_helper.tl
-opt 0 2
-mode sse2 avx2 avx512
-do compile
-exit 1
-in stderr
-contains error[E0711]
-contains does not support unbound values inside masked vector expressions
 
 case c420-global-foreach-control-runtime
 source tests/spmd/c420_global_foreach.tl
 opt 0 2
-mode scalar
+mode scalar sse2 avx2 avx512
 do link-run
 exit 77
-
-case c420-global-foreach-control-reject
-source tests/spmd/c420_global_foreach.tl
-opt 0 2
-mode sse2 avx2 avx512
-do compile
-exit 1
-in stderr
-contains error[E0711]
-contains does not support unbound values inside masked vector expressions
 
 case c420-macro-global-foreach-full-runtime
 source tests/spmd/c420_macro_global_foreach_full.tl

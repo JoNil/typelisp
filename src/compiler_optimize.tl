@@ -4587,8 +4587,8 @@
     [at : i64 (+ from 1)]
     [stable : bool true]
     (while (and stable (< at to))
-      (match (ir.compiler-ir-instr-effect (& (array-ref slots at)))
-        [(or (Pure) (MemoryRead)) unit]
+      (match (ir.compiler-ir-instr-mem-access (& (array-ref slots at)))
+        [(or (None) (Read)) unit]
         [_ (set! stable false)])
       (when
         stable
@@ -5198,8 +5198,7 @@
 ;; Address creation (`AddrOf`, `Lend`), address arithmetic
 ;; (`CompilerIrInstr.Gep`), value conversions (`CompilerIrInstr.Cast`), and
 ;; non-volatile reads (`CompilerIrInstr.Load`) are pure or read-only
-;; (`compiler-ir-instr-effect` classes `CompilerIrEffect.Pure` /
-;; `CompilerIrEffect.MemoryRead`): a dead address calculation/read never writes
+;; (`compiler-ir-instr-mem-access`): a dead address calculation/read never writes
 ;; state and only ever feeds its result var, so when that var is unused the
 ;; whole computation is dead. These arms drop the dead length-load/address chain
 ;; that bounds-check elimination strands once a check is proven redundant.
@@ -8967,7 +8966,10 @@
                                     (& ,a-place)
                                     (& ,b-place))]
                                 ["ir-type"
-                                  `(opt-ir-type-eq ,bases ,a-place ,b-place)]
+                                  `(opt-ir-type-eq
+                                    ,bases
+                                    (deref (& ,a-place))
+                                    (deref (& ,b-place)))]
                                 ["binop"
                                   `(opt-binop-eq (& ,a-place) (& ,b-place))]
                                 ["unop"
@@ -9109,7 +9111,7 @@
       (VectorStore value value value = type)
       (PredicatedStore value value value value = type)
       (CallCAbiStoreResult value symbol call-args c-abi-slots)
-      (CallIndirectCAbiStoreResult value value call-args c-abi-slots)
+      (CallIndirectCAbiStoreResult value value call-args c-abi-slots ir-type)
       (TailCall symbol call-args type)
       (Store symbol value type)
       (Jump =)
@@ -9130,7 +9132,7 @@
       (VectorShuffle = value value maybe-value value = type)
       (VectorConvert = value maybe-value = = type type)
       (CallIndirect = value call-args type type)
-      (CallIndirectC = value call-args type)
+      (CallIndirectC = value call-args ir-type)
       (SpmdCall))))
 
 (define (opt-instr-seq-eq
@@ -11096,7 +11098,7 @@
                         [(ast.AstType.Never) (set! step-term? true)]
                         [_ unit])]
                     [(CallIndirectC payload)
-                      (match (& payload.ty)
+                      (match (ir.compiler-ir-c-call-result payload)
                         [(ast.AstType.Never) (set! step-term? true)]
                         [_ unit])]
                     [_ unit])
@@ -13686,7 +13688,7 @@
         proof
         (& payload.callee)
         (& payload.args)
-        (& payload.ty)
+        (& (ir.compiler-ir-c-call-result payload))
         block-id
         pos
         check-dominance?)]
@@ -14156,7 +14158,7 @@
 ;; A direct call names only its callee, so its arguments are checked against the
 ;; callee's own parameters. Their type codes are computed once per program. A check
 ;; only reads them: it can run in a scratch arena, which would take back a row added
-;; there. A closure call carries a signature.
+;; there. A call through a closure or a C function value carries a signature.
 ;;
 ;; Every stage check from lowering up to argument specialization
 ;; (`opt-lga-specialize-program`) judges calls. That pass and later ones change
@@ -14167,7 +14169,6 @@
 ;;
 ;; Not judged, for want of a stated type:
 ;; - a callee that is neither in the program nor in `opt-call-helper-params`;
-;; - a call through a C function value, whose signature the call does not carry;
 ;; - what a variadic C call passes after its declared parameters;
 ;; - arguments of a private SPMD helper, whose lanes its ABI alone names.
 ;; The code of a System V C struct in memory.
@@ -14396,9 +14397,10 @@
   (Err
     (str_cat.str-cat
       reason
-      " in a call to `"
-      (ir.compiler-ir-symbol-text callee)
-      "`")))
+      " in a call to "
+      (if (< callee 0)
+        "a function value"
+        (str_cat.str-cat "`" (ir.compiler-ir-symbol-text callee) "`")))))
 
 (define (opt-verify-call-arg
   [types : (& OptOperandTypes)]
@@ -14545,35 +14547,52 @@
                 (+= at 1)))))
         (Ok))]))
 
-;; The arguments of a closure call against the signature it carries.
-(define (opt-verify-closure-call
+;; The arguments of a call against the signature it carries.
+(define (opt-verify-signature-call
   [types : (& OptOperandTypes)]
+  [c? : bool]
   [signature : (& ast.AstType)]
   [args : (& ir.CompilerIrCallArgs)]) : ResultCompilerOptimizeVerify
   (match signature
     [(Func params _)
       (let
-        [count : i64 (ast.ast-type-list-store-len types.bases params)]
-        (unless
-          (= count (ir.compiler-ir-call-args-count args))
-          (return
-            (Err
-              "optimizer verify: a closure call and its signature differ in length")))
-        (for [index (iterator.range 0 count)]
+        [count : i64 (ir.compiler-ir-call-args-count args)]
+        [at : i64 0]
+        (for [index
+          (iterator.range 0 (ast.ast-type-list-store-len types.bases params))]
           (let
-            [value : ir.CompilerIrValue (opt-call-arg args index)]
-            (try
-              (opt-verify-operand-type
-                types
-                (opt-vty-of
-                  types.bases
-                  (&
-                    (ast.ast-type-segment-bases-get
-                      types.bases
-                      (ast.ast-type-list-store-get types.bases params index))))
-                (& value)))))
-        (Ok))]
-    [_ (Ok)]))
+            [code : i64
+              (opt-call-param-code
+                types.bases
+                c?
+                (&
+                  (ast.ast-type-segment-bases-get
+                    types.bases
+                    (ast.ast-type-list-store-get types.bases params index))))]
+            [struct? : bool (= code opt-vty-c-memory)]
+            [next : i64
+              (+
+                at
+                (if struct?
+                  3
+                  1))]
+            (when
+              (<= next count)
+              (try
+                (if struct?
+                  (opt-verify-call-struct types -1 args at)
+                  (opt-verify-call-arg types -1 code args at))))
+            (set! at next)))
+        (if (= at count)
+          (Ok)
+          (Err
+            (if c?
+              "optimizer verify: a C call and its signature differ in length"
+              "optimizer verify: a closure call and its signature differ in length"))))]
+    [_
+      (if c?
+        (Err "optimizer verify: a C call without a signature")
+        (Ok))]))
 
 ;; What an instruction that `opt-verify-instr-types` does not list states for an
 ;; operand in `role`.
@@ -14676,10 +14695,29 @@
         (& payload.args))]
     [(CallIndirect payload)
       (try (opt-verify-operand-type types 0 (& payload.callee)))
-      (opt-verify-closure-call types (& payload.signature) (& payload.args))]
+      (opt-verify-signature-call
+        types
+        false
+        (& payload.signature)
+        (& payload.args))]
     [(TailCallIndirect callee args signature)
       (try (opt-verify-operand-type types 0 callee))
-      (opt-verify-closure-call types (& (ir-ty signature)) args)]
+      (opt-verify-signature-call types false (& (ir-ty signature)) args)]
+    [(CallIndirectC payload)
+      (try (opt-verify-operand-type types 0 (& payload.callee)))
+      (opt-verify-signature-call
+        types
+        true
+        (& (ir-ty (deref (& payload.signature))))
+        (& payload.args))]
+    [(CallIndirectCAbiStoreResult payload)
+      (try (opt-verify-operand-type types 0 (& payload.base)))
+      (try (opt-verify-operand-type types 0 (& payload.callee)))
+      (opt-verify-signature-call
+        types
+        true
+        (& (ir-ty (deref (& payload.signature))))
+        (& payload.args))]
     ;; The kernel reads whole registers.
     [(Syscall _ args)
       (for [index (iterator.range 0 (ir.compiler-ir-call-args-count args))]
@@ -26163,7 +26201,7 @@
   ;; OptGlobalModRef index. `global-write?` above answers "some cell"; this
   ;; answers "which", and the two are contributed by exactly the same terms --
   ;; a `Store g` names g, a direct call contributes its callee's row, an
-  ;; indirect call and an unknown effect contribute "any cell", and everything
+  ;; indirect call and a barrier contribute "any cell", and everything
   ;; that leaves `global-write?` alone contributes nothing. When the program
   ;; carries no table the loop is seeded with "any cell", so every consumer
   ;; falls back to the loop-wide answer.
@@ -26766,7 +26804,7 @@
         (opt-direct-call-clean-header-bit)))))
 
 ;; Direct callees that DO return, as every callee in a loop body does: the `_` arm
-;; below means an ordinary direct call of unknown effect.
+;; below means a direct call that may write anything.
 ;;
 ;; The element-only tier is the middle rung between "writes nothing" and "may
 ;; write anything". Such a callee gets the same MEMORY verdict an in-function
@@ -26793,9 +26831,9 @@
     (opt-licm-store-summary-empty)
     (if (opt-direct-call-header-clean? direct-call-clean name)
       (opt-licm-store-summary-element-only-call)
-      (match (opt-direct-call-effect name)
-        [(MemoryRead) (opt-licm-store-summary-empty)]
-        [(MemoryWrite) (opt-licm-store-summary-header-or-unknown-store)]
+      (match (opt-direct-call-mem-access name)
+        [(Read) (opt-licm-store-summary-empty)]
+        [(Write _) (opt-licm-store-summary-header-or-unknown-store)]
         [_ (opt-licm-store-summary-call-or-unknown)]))))
 
 (define (opt-licm-ptr-env-new) : OptLicmPtrEnv
@@ -26847,7 +26885,10 @@
     [(CallIndirect payload)
       (opt-ssa-var-types-set! types payload.dst (deref (& payload.ty)))]
     [(CallIndirectC payload)
-      (opt-ssa-var-types-set! types payload.dst (deref (& payload.ty)))]
+      (opt-ssa-var-types-set!
+        types
+        payload.dst
+        (ir.compiler-ir-c-call-result payload))]
     [(AddrOf dst _ _ ty)
       (match ty
         [(or (Ref _ _) (MutRef _ _) (Ptr _) (MutPtr _) (Region _ _)) unit]
@@ -28587,7 +28628,7 @@
     [(Store name _ _)
       (let
         [cell-mask : i64
-          (opt-global-mod-ref-instr-store-mask global-cells.mod-ref name)]
+          (opt-global-mod-ref-store-mask (& global-cells.mod-ref.index) name)]
         ;; IAG-2: `(set! g v)` copies a whole struct over g's cell, so it
         ;; writes g's own storage as well as changing what the cell holds.
         [obj : (& cells OptGlobalModRef) (& global-cells.obj-mod-ref)]
@@ -28604,16 +28645,17 @@
           (opt-licm-store-summary-element-only-store false)))]
     [_
       (let
-        [effect (ir.compiler-ir-instr-effect instr)]
-        [mask (opt-global-mod-ref-effect-mask effect)]
+        [access (ir.compiler-ir-instr-mem-access instr)]
+        [mask
+          (opt-global-mod-ref-access-mask (& global-cells.mod-ref.index) access)]
         (opt-licm-store-state-add-summary
           (opt-licm-store-state-add-obj-writes
             (opt-licm-store-state-add-cell-writes state mask)
             mask)
-          (match effect
-            [(MemoryWrite) (opt-licm-store-summary-header-or-unknown-store)]
-            [(or (CpuProbe) (Unknown)) (opt-licm-store-summary-call-or-unknown)]
-            [_ (opt-licm-store-summary-empty)])))]))
+          (match access
+            [(Write _) (opt-licm-store-summary-header-or-unknown-store)]
+            [(or (Call) (Barrier)) (opt-licm-store-summary-call-or-unknown)]
+            [(or (None) (Read) (Exit)) (opt-licm-store-summary-empty)])))]))
 
 (define (opt-licm-store-state-blocks
   [type-segment-bases : i64]
@@ -32458,7 +32500,7 @@
       (str_cat.str-cat "store=" (ir.compiler-ir-symbol-text blame.name))]
     [(= blame.code 4) "store=ptr"]
     [(= blame.code 5) "store=copy"]
-    [(= blame.code 6) "effect=unknown"]
+    [(= blame.code 6) "barrier"]
     [else "none"]))
 
 ;; The context one loop hands the walk. It is the same set of facts
@@ -32512,6 +32554,28 @@
       (OptLicmRefuseBlame 0 0)]
     [else (OptLicmRefuseBlame 4 0)]))
 
+;; An instruction that is no direct call and no write through a pointer. LICM counts
+;; an indirect call whether it comes back or not, so the fault row finds it here.
+(define (opt-licm-refuse-blame-other
+  [mode : i64]
+  [instr : (& ir.CompilerIrInstr)]) : OptLicmRefuseBlame
+  (match (ir.compiler-ir-instr-mem-access instr)
+    [(Write (Cell target))
+      (if (= mode 2)
+        (OptLicmRefuseBlame 0 0)
+        (OptLicmRefuseBlame 3 target))]
+    [(Barrier)
+      (if (= mode 3)
+        (OptLicmRefuseBlame 0 0)
+        (OptLicmRefuseBlame 6 0))]
+    [_
+      (match (ir.compiler-ir-instr-fault instr)
+        [(Call)
+          (if (= mode 3)
+            (OptLicmRefuseBlame 0 0)
+            (OptLicmRefuseBlame 2 0))]
+        [_ (OptLicmRefuseBlame 0 0)])]))
+
 (define (opt-licm-refuse-blame-instr
   [ctx : (& ctx (OptLicmRefuseCtx facts analysis context calls cells body))]
   [mode : i64]
@@ -32543,15 +32607,6 @@
             0)
             (OptLicmRefuseBlame 0 0)
             (OptLicmRefuseBlame 1 callee))])]
-    [(or (CallIndirect _) (CallIndirectC _) (CallCAbiStoreResult _)
-         (CallIndirectCAbiStoreResult _) (SpmdCall _) (TailCallIndirect _ _ _))
-      (if (= mode 3)
-        (OptLicmRefuseBlame 0 0)
-        (OptLicmRefuseBlame 2 0))]
-    [(Store target _ _)
-      (if (= mode 2)
-        (OptLicmRefuseBlame 0 0)
-        (OptLicmRefuseBlame 3 target))]
     [(or (StorePtr ptr _ _) (StoreOwned ptr _ _))
       (opt-licm-refuse-blame-store ctx mode name (& ptr))]
     [(CopyBytes dst _ _)
@@ -32562,7 +32617,7 @@
             (& dst))
           (OptLicmRefuseBlame 0 0)]
         [else (OptLicmRefuseBlame 5 0)])]
-    [_ (OptLicmRefuseBlame 0 0)]))
+    [_ (opt-licm-refuse-blame-other mode instr)]))
 
 (define (opt-licm-refuse-blame-at
   [ctx : (& ctx (OptLicmRefuseCtx facts analysis context calls cells body))]
@@ -37929,14 +37984,6 @@
         [_ (No)])]
     [_ (No)]))
 
-(define (opt-flag-exit-writes-nothing? [instr : (& ir.CompilerIrInstr)]) : bool
-  (or
-    (opt-flag-exit-pure-instr? instr)
-    (match instr
-      ;; A fault ends the run before the second read; no operator writes.
-      [(or (Load _ _ _) (BoundsCheck _ _ _) (BinOp _ _ _ _ _)) true]
-      [_ false])))
-
 ;; Two reads of one global with nothing between them that could have written
 ;; it read one value. Both are outside the loop and in the same block, so the
 ;; window is a straight line and this is the whole of the argument -- and it is
@@ -37975,7 +38022,7 @@
               [(No) false]
               [(Some other) (opt-value-eq (& global) (& other))])
             (and
-              (opt-flag-exit-writes-nothing? instr)
+              (not (ir.compiler-ir-instr-may-write? instr))
               (opt-flag-exit-same-global-scan? instrs (+ pos 1) a b want)))]))))
 
 (define (opt-flag-exit-same-global-read?
@@ -42158,20 +42205,21 @@
             : i32))
         pred))))
 
+;; Whether a read of memory may move down past `instr`. An `addr_of` writes nothing,
+;; but what its object held is gone after it.
+(define (opt-read-moves-past? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(AddrOf _ _ _ _) false]
+    [_ (not (ir.compiler-ir-instr-may-write? instr))]))
+
 (define (opt-lftr-barrier-free?
   [instrs : (& ir.CompilerIrInstrSeq)]
   [start : i64]
   [end : i64]) : bool
   (for [at (iterator.range start end)]
-    (let
-      [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
-      (when
-        (or
-          (opt-alias-instr-clears-all? instr)
-          (match instr
-            [(AddrOf _ _ _ _) true]
-            [_ false]))
-        (return false))))
+    (unless
+      (opt-read-moves-past? (ir.compiler-ir-instr-seq-borrow instrs at))
+      (return false)))
   true)
 
 (define (opt-lftr-no-write?
@@ -55647,18 +55695,16 @@
 ;; How an instruction affects a state inherited across it: 0 not at all, 1 a
 ;; global store, a direct call, a pointer or owned store or a byte copy, whose
 ;; kills the walk replays onto the state (opt-dom-load-replay), 2 the state may
-;; not cross it -- a vector store, an indirect call, or any other instruction
-;; that clears the alias facts (unknown and CPU-probe effects).
+;; not cross it -- a vector store, an indirect call or a barrier.
 (define (opt-dom-load-instr-class [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
-    [(or (Store _ _ _) (Call _ _ _ _) (StorePtr _ _ _) (StoreOwned _ _ _)
-         (CopyBytes _ _ _))
-      1]
+    [(Call _ _ _ _) 1]
     [(or (VectorStore _) (PredicatedStore _)) 2]
     [_
-      (if (opt-alias-instr-clears-all? instr)
-        2
-        0)]))
+      (match (ir.compiler-ir-instr-mem-access instr)
+        [(Write _) 1]
+        [(or (Call) (Barrier)) 2]
+        [(or (None) (Read) (Exit)) 0])]))
 
 (define (opt-dom-load-block-class [instrs : (& instrs ir.CompilerIrInstrSeq)]) : i64
   (let
@@ -59513,8 +59559,8 @@
 ;;
 ;; (2) is what the barrier rule buys. A run ends at the first instruction between
 ;; its checks that is not side-effect-free and non-trapping
-;; (`opt-bce-mb-pair-barrier?`: `compiler-ir-instr-effect` plus the Div/Mod/shift
-;; BinOps that are classed Pure but carry a language-level abort), and a
+;; (`opt-bce-mb-pair-barrier?`: `compiler-ir-instr-mem-access` plus the Div/Mod/shift
+;; BinOps that touch no memory but carry a language-level abort), and a
 ;; BoundsCheck of a DIFFERENT (base, length) pair ends it too -- that check is
 ;; itself a trap site, and an abort must not move across it. So everything the
 ;; reorder can skip on a trapping run is a register computation or a load, and a
@@ -74852,11 +74898,6 @@
   [ty : ir.CompilerIrType]) : bool
   (= (opt-load-combine-ty-width ty) (array-ref state 6)))
 
-;; Instructions that may write memory the byte loads could read. Routed through
-;; `opt-alias-instr-clears-all?` so every write barrier shares one classifier.
-(define (opt-load-combine-may-write? [instr : (& ir.CompilerIrInstr)]) : bool
-  (opt-alias-instr-clears-all? instr))
-
 ;; One walk over a block: returns its u8 `store_ptr` count and sets `loads?`
 ;; when it holds both a wide or/add root and a u8 load.
 (define (opt-load-combine-block-scan
@@ -75352,16 +75393,15 @@
             [_ false])))]
     [_ false]))
 
-;; No may-write instruction between the earliest chain byte load and the root:
+;; Every byte load of the chain may move down to the root:
 ;; the wide load reads every byte at the root's position.
 (define (opt-load-combine-barrier-free?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [index : i64]
   [root-index : i64]) : bool
   (for [index (iterator.range index root-index)]
-    (when
-      (opt-load-combine-may-write?
-        (ir.compiler-ir-instr-seq-borrow instrs index))
+    (unless
+      (opt-read-moves-past? (ir.compiler-ir-instr-seq-borrow instrs index))
       (return false)))
   true)
 
@@ -75472,7 +75512,7 @@
 ;; - Every instruction strictly between the first and last byte store must be a
 ;;   group store, an extraction element (a mov, a cast, a `bit_and` with 255 or
 ;;   a shift by a literal multiple of 8 below the width -- none can trap), or a
-;;   Pure non-faulting instruction (`ir.compiler-ir-instr-effect`, `compiler-ir-instr-fault`):
+;;   Pure non-faulting instruction (`compiler-ir-instr-mem-access`, `compiler-ir-instr-fault`):
 ;;   no load can observe the earlier bytes before the wide store writes them,
 ;;   no other write can land between them, and no check or call can stop the
 ;;   program with only some bytes written.
@@ -75792,8 +75832,8 @@
 ;; memory or trap. Calls are never pure.
 (define (opt-store-combine-window-ok? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (and
-    (match (ir.compiler-ir-instr-effect instr)
-      [(Pure) true]
+    (match (ir.compiler-ir-instr-mem-access instr)
+      [(None) true]
       [_ false])
     (match (ir.compiler-ir-instr-fault instr)
       [(None) true]
@@ -76761,9 +76801,10 @@
 
 (define (opt-bce-mb-pair-barrier? [instr : (& ir.CompilerIrInstr)]) : bool
   (or
-    (ir.compiler-ir-effect-has-side-effect? (ir.compiler-ir-instr-effect instr))
-    ;; Divisions and checked scalar shifts can abort even though their
-    ;; value-producing effect class is Pure.
+    (match (ir.compiler-ir-instr-mem-access instr)
+      [(or (None) (Read)) false]
+      [_ true])
+    ;; Divisions and checked scalar shifts touch no memory but can abort.
     (match instr
       [(BinOp _ op _ rhs ty) (opt-dce-binop-traps? (& op) (& rhs) ty)]
       [_ false])))
@@ -85548,17 +85589,6 @@
 (define (opt-successor-sink-binop? [op : (& op ir.CompilerIrBinOp)]) : bool
   (not (ir.compiler-ir-binop-may-fault? op)))
 
-(define (opt-successor-sink-load-barrier?
-  [instr : (& instr ir.CompilerIrInstr)]) : bool
-  (match instr
-    [(or (Store _ _ _) (StorePtr _ _ _) (StoreOwned _ _ _) (CopyBytes _ _ _)
-         (BoundsCheck _ _ _) (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
-         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
-         (TailCall _ _ _) (TailCallIndirect _ _ _) (Syscall _ _) (VectorStore _)
-         (PredicatedStore _) (AddrOf _ _ _ _))
-      true]
-    [_ false]))
-
 (defenum OptSuccessorSinkAddr
   (None)
   (At i64 i64))
@@ -85690,10 +85720,9 @@
               (when
                 (or (= dst lbase) (and (>= src-var 0) (= dst src-var)))
                 (return false))
-              (when
-                (opt-successor-sink-load-barrier? cur)
+              (unless
+                (opt-read-moves-past? cur)
                 (match cur
-                  [(BoundsCheck _ _ _) unit]
                   [(or (StorePtr sptr _ sty) (StoreOwned sptr _ sty))
                     (let
                       [swidth : i64
@@ -85750,17 +85779,22 @@
         (+= depth 1)))
     depth))
 
-;; The index of the block's last load barrier before its terminator, or -1.
+;; The index of the block's last load barrier before its terminator, or -1. A read
+;; may move past a bounds check, but only where `opt-successor-sink-load-clear-to-end?`
+;; also allows it.
 (define (opt-successor-sink-last-barrier
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [terminator-index : i64]) : i64
   (let
     [index : i64 (- terminator-index 1)]
     (while (>= index 0)
-      (when
-        (opt-successor-sink-load-barrier?
-          (ir.compiler-ir-instr-seq-borrow instrs index))
-        (return index))
+      (let
+        [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
+        (when
+          (match instr
+            [(BoundsCheck _ _ _) true]
+            [_ (not (opt-read-moves-past? instr))])
+          (return index)))
       (-= index 1))
     (- 0 1)))
 
@@ -87264,10 +87298,12 @@
   [mod-ref : (& mod-ref OptGlobalModRef)]
   [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
-    [(Store name _ _) (opt-global-mod-ref-instr-store-mask mod-ref name)]
     [(or (Call _ name _ _) (TailCall name _ _))
       (opt-global-mod-ref-call-mask mod-ref name)]
-    [_ (opt-global-mod-ref-effect-mask (ir.compiler-ir-instr-effect instr))]))
+    [_
+      (opt-global-mod-ref-access-mask
+        (& mod-ref.index)
+        (ir.compiler-ir-instr-mem-access instr))]))
 
 (define (opt-cell-read-note!
   [st : (&mut st OptCellReadSink)]
@@ -88005,7 +88041,7 @@
 ;;       `T`, so deleting `T` is invisible.
 ;;   (2) The window -- from the FIRST retargeted store to the copy -- contains
 ;;       ONLY instructions that cannot observe or disturb the destination
-;;       bytes: side-effect-free (`Pure`) instructions other than `addr_of`
+;;       bytes: instructions whose access is `None` other than `addr_of`
 ;;       (from there on its object holds nothing), the retargeted
 ;;       geps/stores themselves, and stores
 ;;       through a constant offset off the SAME base as the destination whose
@@ -88308,8 +88344,8 @@
                     (opt-load-ranges-disjoint? off w dest-off size))))]
             [(or (StorePtr _ _ _) (StoreOwned _ _ _)) false]
             [_
-              (match (ir.compiler-ir-instr-effect ins)
-                [(Pure) true]
+              (match (ir.compiler-ir-instr-mem-access ins)
+                [(None) true]
                 [_ false])]))
         (return false))))
   true)
@@ -89147,8 +89183,8 @@
       [(CallIndirect payload)
         (opt-slot-fwd-call-args-underived? window.derived (& payload.args) -1)]
       [_
-        (match (ir.compiler-ir-instr-effect instr)
-          [(Pure) true]
+        (match (ir.compiler-ir-instr-mem-access instr)
+          [(None) true]
           [_ false])])))
 
 (define (opt-slot-fwd-find-call
@@ -89672,9 +89708,9 @@
                           [short (ir.compiler-ir-instr-short-var-uses instr)]
                           (set! u0 short.first)
                           (set! u1 short.second))
-                        (match (ir.compiler-ir-instr-effect instr)
-                          [(or (Pure) (MemoryRead) (ControlFlow)) 0]
-                          [_ 1])])]
+                        (if (ir.compiler-ir-instr-may-write? instr)
+                          1
+                          0)])]
                   (set!
                     (array-ref dst-at (+ bstart p))
                     (cast (bit-or (shl (+ d 1) 1) clob) : i32))
@@ -91360,10 +91396,7 @@
                                   (opt-fwd-arg args i))))
                             (return true)))))]
                   [else (return true)])]
-              [_
-                (match (ir.compiler-ir-instr-effect instr)
-                  [(or (Pure) (MemoryRead) (ControlFlow)) unit]
-                  [_ (return true)])]))))))
+              [_ (when (ir.compiler-ir-instr-may-write? instr) (return true))]))))))
   false)
 
 (define (opt-copy-fwd-jump-target
@@ -93026,12 +93059,14 @@
                         (match ins-p
                           [(Return (Some (Var rv))) (!= rv sp.sret)]
                           [_ true]))]
-                    [eff? : bool
-                      (match ins-p
-                        [(or (TailCall _ _ _) (TailCallIndirect _ _ _)) true]
+                    [eff?
+                      : bool
+                      ;; A callee that never comes back can still read.
+                      (match (ir.compiler-ir-instr-fault ins-p)
+                        [(Call) true]
                         [_
-                          (match (ir.compiler-ir-instr-effect ins-p)
-                            [(or (Pure) (ControlFlow)) false]
+                          (match (ir.compiler-ir-instr-mem-access ins-p)
+                            [(or (None) (Exit)) false]
                             [_ true])])]
                     (when
                       (or (and ul? so?) (and ac? (or cl? ul? so? eff?)))
@@ -114832,7 +114867,7 @@
 ;; of the program being optimized to that link. Provided entries are the program
 ;; functions of that name, whose summaries come from their bodies, so they are
 ;; not recorded; no other declaration shares a program function's identity.
-;; Declarations that disagree on the link record -1, an identity no effect table
+;; Declarations that disagree on the link record -1, an identity no table
 ;; classifies. Like opt-licm-global-headers it outlives one program's arenas, so
 ;; every program entry installs its own table before reading any summary.
 (define opt-effect-links : opt_i64_i64_map.Map
@@ -115111,15 +115146,15 @@
         (and (> seed.alias 0) (not (opt_i64_i64_map.contains? aliases seed.id)))
         (opt_i64_i64_map.insert-ref! aliases seed.id seed.alias)))))
 
-(define (opt-external-direct-call-effect [link : i64]) : ir.CompilerIrEffect
+(define (opt-external-direct-call-mem-access [link : i64]) : ir.CompilerIrMemAccess
   (if (not opt-external-summaries-active?)
-    (ir.CompilerIrEffect.Unknown)
+    (ir.CompilerIrMemAccess.Call)
     (let
       [id : i64 (ir.compiler-ir-symbol-id link)]
       (match (opt_i64_i64_map.get (& opt-external-effect-flags-map) id)
         [(LookupFound flags)
           (cond
-            [(!= (bit-and flags 8) 0) (ir.CompilerIrEffect.ControlFlow)]
+            [(!= (bit-and flags 8) 0) (ir.CompilerIrMemAccess.Exit)]
             [(and
                 (= (bit-and flags 32) 0)
                 (=
@@ -115132,22 +115167,22 @@
                   (opt_i64_i64_map.contains?
                     (& opt-external-has-global-writes-map)
                     id)))
-              (ir.CompilerIrEffect.MemoryRead)]
-            [else (ir.CompilerIrEffect.Unknown)])]
-        [(LookupMissing) (ir.CompilerIrEffect.Unknown)]))))
+              (ir.CompilerIrMemAccess.Read)]
+            [else (ir.CompilerIrMemAccess.Call)])]
+        [(LookupMissing) (ir.CompilerIrMemAccess.Call)]))))
 
-;; A runtime effect class is keyed on the helper's own identity. A call whose
+;; What a runtime helper does is keyed on the helper's own identity. A call whose
 ;; identity reaches a different link is not that helper, even when it is
-;; spelled like one, so it has the unknown effect of any other extern.
-(define (opt-direct-call-effect [name : i64]) : ir.CompilerIrEffect
+;; spelled like one, so it is a `Call` like any other extern.
+(define (opt-direct-call-mem-access [name : i64]) : ir.CompilerIrMemAccess
   (let
     [link : i64 (opt-effect-callee name)]
-    [builtin : ir.CompilerIrEffect
+    [builtin : ir.CompilerIrMemAccess
       (if (= link name)
-        (ir.compiler-ir-direct-call-effect-id name)
-        (ir.CompilerIrEffect.Unknown))]
+        (ir.compiler-ir-runtime-mem-access name)
+        (ir.CompilerIrMemAccess.Call))]
     (match builtin
-      [(ir.CompilerIrEffect.Unknown) (opt-external-direct-call-effect link)]
+      [(ir.CompilerIrMemAccess.Call) (opt-external-direct-call-mem-access link)]
       [_ builtin])))
 
 ;; The private globals a call to a callee outside the program's functions may
@@ -115873,7 +115908,7 @@
 ;; A callee without a row is not one of the program's functions (every one of
 ;; those has a row by the time a caller reads it, see
 ;; opt-call-memory-build-with-descriptor-globals-in): an extern, or a runtime
-;; helper its effect classifies.
+;; helper that `opt-direct-call-mem-access` answers for.
 (define (opt-call-memory-apply-direct-call
   [summary : i64]
   [summaries : (& summaries opt_i64_i64_map.Map)]
@@ -115891,13 +115926,13 @@
         args
         0)]
     [(LookupMissing)
-      (match (opt-direct-call-effect name)
+      (match (opt-direct-call-mem-access name)
         ;; The runtime control-flow family is the nonreturning abort set;
         ;; it writes no memory the caller can observe afterwards because
         ;; there is no afterwards. The non-call arm below already gives
-        ;; ControlFlow this verdict, so a callee whose only "effect" is a
+        ;; `Exit` this verdict, so a callee whose only "effect" is a
         ;; bounds/divide abort does not summarize as unknown.
-        [(or (MemoryRead) (ControlFlow)) summary]
+        [(or (Read) (Exit)) summary]
         [_ (opt-call-memory-summary-add-unknown summary)])]))
 
 (define (opt-call-memory-param-mask) : i64
@@ -115914,12 +115949,10 @@
 (define (opt-call-memory-classify-other
   [summary : i64]
   [instr : (& ir.CompilerIrInstr)]) : i64
-  (match instr
-    [(Store _ _ _) (opt-call-memory-summary-add-global summary)]
-    [_
-      (match (ir.compiler-ir-instr-effect instr)
-        [(or (Pure) (MemoryRead) (ControlFlow)) summary]
-        [_ (opt-call-memory-summary-add-unknown summary)])]))
+  (match (ir.compiler-ir-instr-mem-access instr)
+    [(or (None) (Read) (Exit)) summary]
+    [(Write (Cell _)) (opt-call-memory-summary-add-global summary)]
+    [_ (opt-call-memory-summary-add-unknown summary)]))
 
 ;; Classify a direct call outside the current SCC without roots; returns -1 if
 ;; the callee writes through a parameter (requiring caller roots).
@@ -115934,8 +115967,8 @@
         -1
         (bit-or summary (bit-and callee-summary (opt-call-memory-carried-mask))))]
     [(LookupMissing)
-      (match (opt-direct-call-effect name)
-        [(or (MemoryRead) (ControlFlow)) summary]
+      (match (opt-direct-call-mem-access name)
+        [(or (Read) (Exit)) summary]
         [_ (opt-call-memory-summary-add-unknown summary)])]))
 
 ;; Extracted intra-SCC call graph and direct effects for one cyclic component.
@@ -118127,7 +118160,7 @@
 ;; site asks what a callee may write in the terms below, and a function's row
 ;; answers it (opt-direct-call-clean-bits). A function whose call-memory summary
 ;; is exactly 0 writes no memory at all: no parameter-rooted write, no global
-;; storage write, no unknown effect.
+;; storage write, no unknown write.
 ;;
 ;; Only functions of the program's own list are considered: a name absent from
 ;; the map stays opaque, and indirect/C-ABI/SPMD call sites have no callee name
@@ -118204,7 +118237,7 @@
     0))
 
 ;; Bit 0 for the functions that provably write nothing, bit 1 for every row
-;; without a global-storage write and without an unknown effect.
+;; without a global-storage write and without an unknown write.
 ;;
 ;; A summary carrying no parameter-write bits earns the unconditional bit too:
 ;; its only possible writes are to descriptor element storage, disjoint from
@@ -119602,7 +119635,7 @@
 ;;     through this table. An INDIRECT one (`CallIndirect`, the two C-ABI
 ;;     store-result forms, `SpmdCall`, `TailCallIndirect`) may land on any
 ;;     function of the program and so contributes "any cell", as does any
-;;     instruction whose effect is `Unknown` or `CpuProbe`. An arbitrary EXTERN
+;;     other instruction whose access is `Call` or `Barrier`. An arbitrary EXTERN
 ;;     callee may re-enter a TypeLisp callback or exported function, so it also
 ;;     contributes "any cell". Compiler-owned runtime helpers with known
 ;;     effects do not call user code; their pointer writes still obey the empty
@@ -119662,9 +119695,9 @@
   (opt-global-mod-ref-id-bit index (ir.compiler-ir-symbol-id name)))
 
 ;; The mask a `Store g` contributes. The index is built from the program's whole
-;; `Store`-target set, so every store reaching this has a bit; a miss can only
-;; mean the two walks disagree about which globals exist, and the safe answer to
-;; that is "any cell", never "no cell".
+;; `Store`-target set, so every store reaching this has a bit. A miss means that no
+;; table was built, or that the two walks disagree about which globals exist, and
+;; the safe answer is "any cell", never "no cell".
 (define (opt-global-mod-ref-store-mask
   [index : (& index OptSymMap)]
   [name : i64]) : i64
@@ -119717,7 +119750,10 @@
             (& opt-external-no-local-writes-map)
             (ir.compiler-ir-symbol-id name))))
       0]
-    [else (opt-global-mod-ref-effect-mask (opt-direct-call-effect name))]))
+    [else
+      (match (opt-direct-call-mem-access name)
+        [(Call) (opt-global-mod-ref-any)]
+        [_ 0])]))
 
 ;; A direct callee's row, or the conservative external-call effect.
 (define (opt-global-mod-ref-call-mask
@@ -119741,32 +119777,21 @@
     mod-ref.built?
     (opt-sym-map-contains? (& mod-ref.writes) (ir.compiler-ir-symbol-id name))))
 
-;; The cells a `Store name` writes: exactly name's, when there is a table.
-(define (opt-global-mod-ref-instr-store-mask
-  [mod-ref : (& mod-ref OptGlobalModRef)]
-  [name : i64]) : i64
-  (if (not mod-ref.built?)
-    (opt-global-mod-ref-any)
-    (opt-global-mod-ref-store-mask (& mod-ref.index) name)))
-
 (defenum OptGlobalModRefIndex
   (No)
   (Some OptSymMap i64))
 
-;; The classification for every instruction the arms below do not name. It is
-;; read off the closed `CompilerIrEffect` enum rather than a second total match
-;; over the instruction set, so a new IR instruction has to be given an effect
-;; before it can reach here at all. `MemoryWrite` is a write THROUGH A POINTER
-;; for every instruction except `Store`, which is matched first, and the empty
-;; address-taken precondition denies every pointer a cell; `ControlFlow` covers
-;; branches, returns and bounds checks, none of which reaches program code. A
-;; direct call or tail call is matched first. The storage table's walk
-;; matches its pointer writes first too, and its escape check has refused every
-;; remaining `MemoryWrite` whose pointer operand carries a cell address.
-(define (opt-global-mod-ref-effect-mask [effect : ir.CompilerIrEffect]) : i64
-  (match effect
-    [(or (Pure) (MemoryRead) (ControlFlow) (MemoryWrite)) 0]
-    [(or (CpuProbe) (Unknown)) (opt-global-mod-ref-any)]))
+;; The cells an instruction writes that is no direct call. `Pointer` is none of
+;; them: the empty address-taken precondition denies every pointer a cell. The
+;; storage table's walk matches its pointer writes first, and its escape check has
+;; refused every remaining one whose pointer operand carries a cell address.
+(define (opt-global-mod-ref-access-mask
+  [index : (& index OptSymMap)]
+  [access : ir.CompilerIrMemAccess]) : i64
+  (match access
+    [(or (None) (Read) (Exit) (Write (Pointer))) 0]
+    [(Write (Cell name)) (opt-global-mod-ref-store-mask index name)]
+    [(or (Call) (Barrier)) (opt-global-mod-ref-any)]))
 
 ;; Internal callees contribute through the call-graph closure. External calls
 ;; seed their re-entry effect here so it propagates through internal callers.
@@ -119778,14 +119803,16 @@
   (bit-or
     mask
     (match instr
-      [(Store name _ _) (opt-global-mod-ref-store-mask index name)]
       [(or (Call _ name _ _) (TailCall name _ _))
         (if (ir.compiler-ir-instr-never-returns? instr)
           0
           (if (opt-program-function? program name)
             0
             (opt-external-call-write-mask name false)))]
-      [_ (opt-global-mod-ref-effect-mask (ir.compiler-ir-instr-effect instr))])))
+      [_
+        (opt-global-mod-ref-access-mask
+          index
+          (ir.compiler-ir-instr-mem-access instr))])))
 
 ;; Every function's row: its own writes, closed over its direct calls.
 (define (opt-global-mod-ref-writes
@@ -120014,7 +120041,7 @@
 ;;   * a `StorePtr`/`CopyBytes` through a pointer derived from `&@g` -- which is
 ;;     what `(i64vec.push! (&mut g) x)` performs when it grows: it writes g's
 ;;     `slots` and `len` words in place. P18's table classifies that write as
-;;     `MemoryWrite` and contributes NOTHING for it, because before IAG-1 no
+;;     a `Pointer` write and contributes NOTHING for it, because before IAG-1 no
 ;;     pointer could name a cell at all once the address-taken set was empty.
 ;;
 ;; This table answers the second one, per function: the set of globals whose
@@ -120499,7 +120526,10 @@
       (if (opt-program-function? program name)
         0
         (opt-external-call-write-mask name true))]
-    [_ (opt-global-mod-ref-effect-mask (ir.compiler-ir-instr-effect instr))]))
+    [_
+      (opt-global-mod-ref-access-mask
+        index
+        (ir.compiler-ir-instr-mem-access instr))]))
 
 ;; --- pass 0: what every call site passes to every parameter ------------------
 ;;
@@ -121949,8 +121979,8 @@
   [callee : i64]) : bool
   (if (opt-sym-map-contains? known callee)
     (opt-sym-map-contains? clean callee)
-    (match (opt-direct-call-effect callee)
-      [(Unknown)
+    (match (opt-direct-call-mem-access callee)
+      [(Call)
         (and
           (= callee (opt-effect-callee callee))
           (cbi.compiler-builtin-backend-tl-alloc-id? callee))]
@@ -125894,7 +125924,7 @@
 ;;
 ;; An absent var reads as MayAlias everywhere, so ordinary loads and untracked
 ;; copies leave their destination absent. Stores and calls clear the load table
-;; (opt-alias-instr-clears-all?), not these facts: they do not change which
+;; (compiler-ir-instr-may-write?), not these facts: they do not change which
 ;; root an unchanged pointer value designates. Control-flow joins intersect
 ;; the per-edge sets.
 (defenum OptAliasKind
@@ -126116,19 +126146,6 @@
               (opt-alias-bind! (&mut facts) var (ExclusiveRef))]
             [(NotCheckedRef) unit])]))
     facts))
-
-;; A memory effect that can mutate or unknown-observe memory clears all facts.
-(define (opt-alias-effect-clears-facts? [effect : ir.CompilerIrEffect]) : bool
-  (match effect
-    [(or (Pure) (MemoryRead) (ControlFlow)) false]
-    [(or (CpuProbe) (MemoryWrite) (Unknown)) true]))
-
-;; True when the instruction conservatively clears ALL alias facts. A direct call is
-;; one whatever its effect says; the other call forms have an unknown effect.
-(define (opt-alias-instr-clears-all? [instr : (& ir.CompilerIrInstr)]) : bool
-  (match instr
-    [(or (Call _ _ _ _) (TailCall _ _ _)) true]
-    [_ (opt-alias-effect-clears-facts? (ir.compiler-ir-instr-effect instr))]))
 
 ;; True for the instruction that creates storage that did not exist before it, a
 ;; direct `tl_alloc` runtime call. The load-GVN state opens a new allocation epoch
@@ -127079,7 +127096,7 @@
                           (&mut masks)
                           (&mut free-masks)
                           payload.dst
-                          (& payload.ty)
+                          (& (ir.compiler-ir-c-call-result payload))
                           representations)]
                       ;; Never an object that holds a reference: lowering makes
                       ;; that a `u64`.
@@ -129660,15 +129677,11 @@
                 (opt-load-loc-type-size tsb ty))]
             (opt-dead-store-filter pending dead (Access (& cls))))]
         [_
-          (if (and
-            (not (opt-alias-instr-clears-all? instr))
-            (match (ir.compiler-ir-instr-effect instr)
-              [(Pure) true]
-              [_ false]))
-            pending
-            (begin
+          (match (ir.compiler-ir-instr-mem-access instr)
+            [(None) pending]
+            [_
               (set! pending.len 0)
-              pending))])]
+              pending])])]
     (when (= after.len 0) (return after))
     (match (opt-instr-def-var instr)
       [(Some dst) (opt-dead-store-filter after dead (Def dst))]
@@ -129798,10 +129811,10 @@
 (defenum OptLoadCseStep
   ;; Any instruction that is neither Load/StorePtr/CopyBytes nor a clear-all:
   ;; drop def-invalidated entries. This is the ONLY arm that can write no
-  ;; memory (pure, memory-read and control-flow effects only), so it is also
+  ;; memory (`None`, `Read` and `Exit` only), so it is also
   ;; the only one that carries global bases forward.
   (Other)
-  ;; Calls/unknown effects: the table clears entirely; pointer kinds are value
+  ;; Calls, barriers: the table clears entirely; pointer kinds are value
   ;; properties and survive (only the instr's own def is invalidated). Global
   ;; bases are NOT value properties -- the write this instruction may perform
   ;; could land on a global slot -- so they clear with the table.
@@ -130002,8 +130015,8 @@
         (opt-global-mod-ref-any)
         (opt-global-mod-ref-call-mask table name))]
     [(LookupMissing)
-      (match (opt-direct-call-effect name)
-        [(or (MemoryRead) (ControlFlow)) 0]
+      (match (opt-direct-call-mem-access name)
+        [(or (Read) (Exit)) 0]
         [_ (opt-global-mod-ref-any)])]))
 
 (define (opt-load-cse-state-direct-call!
@@ -130058,8 +130071,8 @@
               summary
               global-args?)))]
       [(LookupMissing)
-        (match (opt-direct-call-effect name)
-          [(or (MemoryRead) (ControlFlow)) unit]
+        (match (opt-direct-call-mem-access name)
+          [(or (Read) (Exit)) unit]
           [_ (opt-load-table-clear! (&mut state.table))])])
     (opt-load-cse-advance! load canon run state instr (Keep))
     (opt-load-table-invalidate-var! (&mut state.table) dst)
@@ -130327,7 +130340,7 @@
         (ir.compiler-ir-symbol-id name)
         instr)]
     [_
-      (if (opt-alias-instr-clears-all? instr)
+      (if (ir.compiler-ir-instr-may-write? instr)
         (opt-load-cse-advance! load canon run state instr (Clear))
         (opt-load-cse-advance! load canon run state instr (Other)))])
   false)
@@ -130355,7 +130368,7 @@
 ;; --- pure direct-call dedupe (CSE-CALL) ---------------------------------------
 ;;
 ;; A direct call to a callee that writes no memory -- call-memory summary 0: no
-;; parameter write, no global store, no element write, no unknown effect (an
+;; parameter write, no global store, no element write, no unknown write (an
 ;; allocation or an indirect call summarizes as unknown) -- computes a function
 ;; of its arguments and of memory. Two such calls with the same callee and the
 ;; same arguments, with no memory write between them on every path, return the
@@ -130373,8 +130386,8 @@
 ;; to the replacement preserves memory. An unprocessed predecessor, including
 ;; a loop back edge, starts the block empty. The table is dropped at every
 ;; instruction
-;; that may write memory (opt-alias-instr-clears-all?: every store form, every
-;; call that is not a summarized write-free direct call, every unknown effect),
+;; that may write memory (compiler-ir-instr-may-write?: every store form, every
+;; call that is not a summarized write-free direct call, every barrier),
 ;; so nothing the callee could read changes between the two calls. The callee
 ;; is deterministic in its arguments and memory: it allocates nothing (tl_alloc
 ;; has no summary row and a callee that calls it carries the unknown bit), and
@@ -130890,15 +130903,15 @@
               (unless
                 (or
                   (opt-pure-call-sites-empty? (& cur))
-                  (match (opt-direct-call-effect name)
-                    [(or (MemoryRead) (ControlFlow)) true]
+                  (match (opt-direct-call-mem-access name)
+                    [(or (Read) (Exit)) true]
                     [_ false]))
                 (set! cur.len 0))))]
         [_
           (when
             (and
               (not (opt-pure-call-sites-empty? (& cur)))
-              (opt-alias-instr-clears-all?
+              (ir.compiler-ir-instr-may-write?
                 (ir.compiler-ir-instr-seq-borrow instrs index)))
             (set! cur.len 0))]))
     (when
@@ -131042,13 +131055,13 @@
           (not
             (or
               (opt-pure-call-callee-pure? memory name)
-              (match (opt-direct-call-effect name)
-                [(MemoryRead) true]
+              (match (opt-direct-call-mem-access name)
+                [(Read) true]
                 [_ false])))
           (return false))]
       [_
         (when
-          (opt-alias-instr-clears-all?
+          (ir.compiler-ir-instr-may-write?
             (ir.compiler-ir-instr-seq-borrow instrs i))
           (return false))]))
   true)

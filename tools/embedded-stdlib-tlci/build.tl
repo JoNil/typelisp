@@ -7,9 +7,10 @@
 (import compiler_backend_program_data as program)
 (import compiler_backend_state as backend)
 (import compiler_backend_win64_unwind as be_unwind)
+(import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_print as mir_print)
 (import stdlib.arena)
 (import compiler_tlci_native_producer)
-(import compiler_x64_mir_object as mir_obj)
 (import compiler_embedded_stdlib_tlci_frames_encoder as frames_encoder)
 (import tlci_core)
 (import compiler_ast_types as ast)
@@ -21,6 +22,7 @@
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
+(import stdlib.text_buf)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 
@@ -311,23 +313,24 @@
         (string.eq (& body) (& (render true)))
         (io.panic "inconsistent Windows runtime templates"))]
     [text
-      (str_cat.str-cat
-        (windows.compiler-backend-runtime-base-data (& features) true true)
-        (windows.compiler-backend-runtime-externs (& features))
+      (be_unwind.compiler-backend-win64-lower-unwind
+        (backend.compiler-backend-stream-state-new)
         (common.compiler-backend-runtime-sub2
           body
           ".L_tl_argc(%rip)"
           "__tl_argc(%rip)"
           ".L_tl_argv(%rip)"
-          "__tl_argv(%rip)"))]
-    [final
-      (be_unwind.compiler-backend-win64-lower-unwind
-        (backend.compiler-backend-stream-state-new)
-        text
+          "__tl_argv(%rip)")
         (arena.current))]
-    (match (mir_obj.mir-object-unit-assemble
-      (& (windows.compiler-backend-runtime-windows-stack-probe-unit final true))
-      false)
+    [sink (mir_obj.mir-data-sink-new true false)]
+    [_
+      (windows.compiler-backend-runtime-emit-data! sink (& features) true true)]
+    [_ (windows.compiler-backend-runtime-windows-commit-stack-probe! sink true)]
+    [unit-out
+      (mir_obj.mir-data-sink-finish
+        sink
+        (text_buf.append (text_buf.empty) text))]
+    (match (mir_print.mir-object-unit-assemble-verified (& unit-out) false)
       [(Ok object) object.bytes]
       [(Err message) (io.panic message)])))
 
