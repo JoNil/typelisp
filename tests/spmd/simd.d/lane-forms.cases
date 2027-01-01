@@ -39,18 +39,12 @@ in stderr
 empty
 
 # Each of the loops runs in gangs: 13 with stores or a sum, and groups of gangs for 3 sums.
-# On SSE2 a store in some of the lanes is slower than the scalar loop, which takes over.
 case lane-forms-gangs
 source tests/spmd/lane_forms_gangs.tl
 opt 1
 mode sse2 avx2 avx512
 in fn _tl_lane_forms_gangs_run
-if-mode sse2
-count = 15 ^[.]L[^ ]*_foreach_(avx2|avx512_mask|group)_body[.][0-9]+:
-end-if
-if-mode avx2 avx512
 count = 16 ^[.]L[^ ]*_foreach_(avx2|avx512_mask|group)_body[.][0-9]+:
-end-if
 
 # The sum is shuffled, and not each of its parts.
 case lane-forms-one-permute
