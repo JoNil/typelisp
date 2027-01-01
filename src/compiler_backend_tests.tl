@@ -17988,7 +17988,12 @@ entry:
           state
           (be_state.CompilerBackendTarget.Linux))]
       [b (mir_obj.mir-fn-builder-new)]
-      [sid : i64 (mir_obj.mir-fn-builder-intern-sym! (&mut b) "ext_value")]
+      [sid : i64
+        (mir_obj.mir-fn-builder-intern-sym!
+          (&mut b)
+          (if (= (cast access.op : i64) mir_obj.mir-op-sys)
+            "tl_word"
+            "ext_value"))]
       (when
         (= (cast access.src1 : i64) mir_obj.mir-rip-reg)
         (+= access.imm (shl (+ sid 1) 32)))
@@ -18027,11 +18032,59 @@ entry:
         state
         sink
         (Ok (text_buf.empty)))
-        [(Ok unit-out) (mir_print.mir-object-unit-print-asm (& unit-out))]
+        [(Ok unit-out)
+          (match (mir_print.mir-object-unit-print-asm-buf (& unit-out))
+            [(Ok output) (text_buf.render output)]
+            [(Err diag)
+              (let
+                [message : String
+                  (cdiag.compiler-diagnostic-message (& (deref diag)))]
+                (match (mir_obj.mir-object-unit-assemble (& unit-out) false)
+                  [(Err reason)
+                    (str_cat.str-cat
+                      (if (string.eq reason message)
+                        "ERR both "
+                        "ERR text ")
+                      message)]
+                  [(Ok _) (str_cat.str-cat "ERR text only " message)]))])]
         [(Err diag)
           (str_cat.str-cat
             "ERR "
             (cdiag.compiler-diagnostic-message (& (deref diag))))]))))
+
+;; An instruction that has no encoding is an error of the whole unit in text as
+;; in an object, never a line that is missing: here a thread-local store of the
+;; register that finds the variable, and a load into no register.
+(define (compiler-backend-unencodable-unit-ok?) : bool
+  (and
+    (string.eq
+      (compiler-backend-shared-object-unit-text
+        (mir_obj.MirInstr
+          (cast mir_obj.mir-op-sys : u8)
+          (cast 8 : u8)
+          (cast 6 : u8)
+          (cast mir_obj.mir-no-reg : u8)
+          (cast mir_obj.mir-rip-reg : u8)
+          (cast 0 : u8)
+          (cast 0 : u8)
+          (cast 4 : u8)
+          0))
+      "ERR both mir: unencodable symbol access")
+    (string.eq
+      (compiler-backend-shared-object-unit-text
+        (mir_obj.MirInstr
+          (cast mir_obj.mir-op-load : u8)
+          (cast 8 : u8)
+          (cast 0 : u8)
+          (cast mir_obj.mir-no-reg : u8)
+          (cast 3 : u8)
+          (cast mir_obj.mir-no-reg : u8)
+          (cast 0 : u8)
+          (cast 0 : u8)
+          0))
+      (str_cat.str-cat
+        "ERR both mir: unencodable instruction opcode "
+        (string.int->string mir_obj.mir-op-load)))))
 
 ;; An import is reached through the GOT, or refused.
 (define (compiler-backend-shared-object-unit-ok?) : bool
@@ -18842,6 +18895,7 @@ entry:
     (and
       (compiler-backend-shared-object-text-ok?)
       (compiler-backend-shared-object-unit-ok?)
+      (compiler-backend-unencodable-unit-ok?)
       (compiler-backend-shared-object-program-ok?)
       (compiler-backend-shared-object-runtime-ok? false false false)
       (compiler-backend-shared-object-runtime-ok? true false false)

@@ -3558,14 +3558,15 @@
                                     (&mut unit-out))
                                     [(Ok output) (Pic output)]
                                     [(Err diagnostic) (Err diagnostic)])]
-                                [(Assembly)
-                                  (Assembly
-                                    (mir_print.mir-object-unit-print-asm
-                                      (& unit-out)))]
                                 [_
-                                  (Buffer
-                                    (mir_print.mir-object-unit-print-asm-buf
-                                      (& unit-out)))])])]
+                                  (match (mir_print.mir-object-unit-print-asm-buf
+                                    (& unit-out))
+                                    [(Ok output)
+                                      (match route
+                                        [(Assembly)
+                                          (Assembly (text_buf.render output))]
+                                        [_ (Buffer output)])]
+                                    [(Err diagnostic) (Err diagnostic)])])])]
                         [(Err diagnostic)
                           (Err
                             (in-arena

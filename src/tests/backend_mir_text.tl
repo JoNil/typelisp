@@ -19,7 +19,7 @@
   [sink : mir_obj.MirDataSinkHandle]
   [emitted : be_state.ResultCompilerBackendBuffer]) : be_state.ResultCompilerBackendBuffer
   (match (backend.compiler-backend-finish-mir-object state sink emitted)
-    [(Ok unit-out) (Ok (mir_print.mir-object-unit-print-asm-buf (& unit-out)))]
+    [(Ok unit-out) (mir_print.mir-object-unit-print-asm-buf (& unit-out))]
     [(Err diag) (Err diag)]))
 
 (define (emit-program-with-state

@@ -2674,8 +2674,7 @@
         [res : be_state.ResultCompilerBackendBuffer
           (match emitted
             [(Ok unit-out)
-              (be_state.ResultCompilerBackendBuffer.Ok
-                (mir_print.mir-object-unit-print-asm-buf (& unit-out)))]
+              (mir_print.mir-object-unit-print-asm-buf (& unit-out))]
             [(Err diagnostic)
               (be_state.ResultCompilerBackendBuffer.Err
                 (in-arena

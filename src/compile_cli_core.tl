@@ -684,9 +684,9 @@
         [status : i64
           (compile-cli-write-buffer-result-with-ir-verification
             state
-            (Ok
-              (mir_print.mir-object-unit-print-asm-buf (& unit-out))
-              advisories)
+            (match (mir_print.mir-object-unit-print-asm-buf (& unit-out))
+              [(Ok output) (Ok output advisories)]
+              [(Err diagnostic) (Err diagnostic advisories)])
             (string.copy (& assembly-path))
             target)]
         (when (!= status 0) (return status))

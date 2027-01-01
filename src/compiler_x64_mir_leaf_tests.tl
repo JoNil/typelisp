@@ -19184,8 +19184,8 @@ entry:
   mir-shared-object-precheck-and-extern-global-got
   ;; Under the shared-object code model, MIR admits ordinary functions and
   ;; materializes extern global addresses via width-8 `mir-op-lea-sym` instead
-  ;; of direct RIP-relative symbol loads/stores/ALU so the shared-object pass
-  ;; rewrites them to `@GOTPCREL(%rip)`.
+  ;; of direct RIP-relative symbol loads/stores/ALU, which the finished unit
+  ;; takes from `@GOTPCREL(%rip)`.
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [text
@@ -19276,16 +19276,16 @@ entry:
         [asm : String (mir_print.mir-object-unit-print-asm (& u))]
         (test.assert-true
           (string.contains (& asm) "ext_val@GOTPCREL(%rip)")
-          "shared-object finalizer rewrites ext_val lea-sym to GOTPCREL")
+          "a shared object takes the address of ext_val from the GOT")
         (test.assert-true
           (string.contains (& asm) "ext_i32@GOTPCREL(%rip)")
-          "shared-object finalizer rewrites ext_i32 lea-sym to GOTPCREL")
+          "a shared object takes the address of ext_i32 from the GOT")
         (test.assert-true
           (not (string.contains (& asm) "ext_val(%rip)"))
-          "no raw RIP-relative ext_val access survives shared-object pass")
+          "a shared object has no RIP-relative access to ext_val")
         (test.assert-true
           (not (string.contains (& asm) "ext_i32(%rip)"))
-          "no raw RIP-relative ext_i32 access survives shared-object pass")))))
+          "a shared object has no RIP-relative access to ext_i32")))))
 
 ;; Wide-stride Gep (16-byte String): in-place shift for dying/dest-home index,
 ;; deferred stack AddrOf base fold into `lea`, and live-index preservation.

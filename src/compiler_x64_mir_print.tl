@@ -1852,12 +1852,13 @@
       (push-unquoted-sym! out (& fn-unit.symbol))
       (push-str! out "\",\"ax\",@progbits\n")]))
 
+;; Print `ins`, or return false if it has no text: no instruction encodes so.
 (define (print-mir-instr!
   [out : (&mut buf.ByteBufBuilder)]
   [ins : (& mir_obj.MirInstr)]
   [object-unit : (& mir_obj.MirObjectUnit)]
   [interned : (&mut name_map.Map)]
-  [fmt-arena : arena.Arena]) : unit
+  [fmt-arena : arena.Arena]) : bool
   (let
     [opcode : i64 (cast ins.op : i64)]
     (cond
@@ -1937,10 +1938,13 @@
                         (& (array-ref object-unit.fn-syms.slots sym-idx)))
                       "")]
                   (format-non-layout-instr ins (& sym-name) rip-disp)))]
+            (when (string.eq text "") (return false))
             (push-str! out "    ")
             (push-str! out (& text))
-            (push-nl! out)))])))
+            (push-nl! out)))])
+    true))
 
+;; Returns the index of the first instruction that has no text, or -1.
 (define (print-function!
   [out : (&mut buf.ByteBufBuilder)]
   [object-unit : (& u mir_obj.MirObjectUnit)]
@@ -1950,11 +1954,12 @@
   [interned : (&mut name_map.Map)]
   [inline-folds : (& i64_vec.Vec)]
   [uw : (&mut Win64UnwindPrintState)]
-  [fmt : arena.Arena]) : unit
+  [fmt : arena.Arena]) : i64
   (let
     [coff : bool object-unit.coff]
     [cold-sec? : bool (mir_obj.mir-function-cold-section? object-unit fn-unit)]
     [cv-fn-count : i64 legacy.cv-fn-count]
+    [refused : i64 -1]
     (print-function-section! out coff fn-unit cold-sec? interned)
     (when
       (> fn-unit.align 1)
@@ -2305,12 +2310,14 @@
                           (push-str! out (& (array-ref block-labels ins.imm)))
                           (push-nl! out)]
                         [else
-                          (print-mir-instr!
-                            out
-                            (& ins)
-                            object-unit
-                            interned
-                            fmt)]))
+                          (unless
+                            (print-mir-instr!
+                              out
+                              (& ins)
+                              object-unit
+                              interned
+                              fmt)
+                            (when (< refused 0) (set! refused k)))]))
                     (when
                       dbg?
                       (print-debug-after!
@@ -2395,16 +2402,19 @@
           fn-idx
           (& fn-sym)
           fn-unit.function-section
-          cold-sec?)))))
+          cold-sec?)))
+    refused))
 
+;; Returns what `print-function!` does.
 (define (print-all-functions!
   [out : (&mut buf.ByteBufBuilder)]
   [chunks : (&mut str_vec.Vec)]
   [out-arena : arena.Arena]
   [object-unit : (& u mir_obj.MirObjectUnit)]
   [legacy : (& LegacyFacts)]
-  [interned : (&mut name_map.Map)]) : unit
+  [interned : (&mut name_map.Map)]) : i64
   (let
+    [refused : i64 -1]
     [n : i64 object-unit.fn-units.len]
     [folds? : bool (> object-unit.fn-fold.len 0)]
     [is-fold : (__tl_dyn-array bool) (__tl_make-array bool n)]
@@ -2466,18 +2476,21 @@
               (= bucket pass)
               (let
                 [phase (arena.phase fmt)]
-                (print-function!
-                  out
-                  object-unit
-                  i
-                  fu
-                  legacy
-                  interned
-                  (& (array-ref inline-folds i))
-                  (&mut uw)
-                  fmt)
+                [at : i64
+                  (print-function!
+                    out
+                    object-unit
+                    i
+                    fu
+                    legacy
+                    interned
+                    (& (array-ref inline-folds i))
+                    (&mut uw)
+                    fmt)]
+                (when (< refused 0) (set! refused at))
                 (arena.rewind-safe! phase))
-              (maybe-flush-chunk! out chunks out-arena))))))))
+              (maybe-flush-chunk! out chunks out-arena))))))
+    refused))
 
 ;; ---- Static data section & item printing ----------------------------------
 (define (align-log2 [alignment : i64]) : i64
@@ -2764,9 +2777,12 @@
 ;; units.
 ;; Printer temporaries live in a short-lived scratch arena; only flushed
 ;; 512 KiB chunks and the returned `TextBuf` enter the caller arena.
+;; An instruction that has no encoding has no text either: an error, as for an
+;; object.
 (define (mir-object-unit-print-asm-buf
-  [object-unit : (& u mir_obj.MirObjectUnit)]) : text_buf.TextBuf
+  [object-unit : (& u mir_obj.MirObjectUnit)]) : be_state.ResultCompilerBackendBuffer
   (let
+    [refused : i64 -1]
     [caller-arena : arena.Arena (arena.current)]
     [chunks : str_vec.Vec (str_vec.new)]
     [print-arena : arena.Arena (arena.make)]
@@ -2830,13 +2846,15 @@
             '\n')
           (push-nl! (&mut out))))
       ;; 3. MIR functions (pass 0 warm, pass 1 cold, pass 2 helpers).
-      (print-all-functions!
-        (&mut out)
-        (&mut chunks)
-        caller-arena
-        object-unit
-        (& legacy)
-        (&mut interned))
+      (set!
+        refused
+        (print-all-functions!
+          (&mut out)
+          (&mut chunks)
+          caller-arena
+          object-unit
+          (& legacy)
+          (&mut interned)))
       ;; 4. Post-debug directives (Windows CodeView checksums).
       (when
         object-unit.coff
@@ -2853,12 +2871,28 @@
       ;; lint-allow: raw-arena-op
       (arena.set! caller-arena))
     (arena.destroy-safe! print-arena)
+    (when
+      (>= refused 0)
+      (let
+        [op : i64
+          (cast (array-ref object-unit.fn-instrs.slots refused).op : i64)]
+        (return
+          (Err
+            (box
+              (compiler_diagnostic.compiler-diagnostic-at-start
+                ""
+                (if (= op mir_obj.mir-op-sys)
+                  "mir: unencodable symbol access"
+                  (str_cat.str-cat
+                    "mir: unencodable instruction opcode "
+                    (string.int->string op)))))))))
     (let
       [tb : text_buf.TextBuf (text_buf.empty)]
       (for [i (iterator.range 0 chunks.len)]
         (set! tb (text_buf.append tb (replace! (array-ref chunks.slots i) ""))))
-      tb)))
+      (Ok tb))))
 
+;; The assembly of a unit that an object was made of, so it has text.
 (define (mir-object-unit-print-asm [object-unit : (& u mir_obj.MirObjectUnit)]) : String
   (let
     [caller-arena : arena.Arena (arena.current)]
@@ -2868,7 +2902,9 @@
         [rendered : String
           (in-arena
             tmp
-            (text_buf.render (mir-object-unit-print-asm-buf object-unit)))]
+            (match (mir-object-unit-print-asm-buf object-unit)
+              [(Ok output) (text_buf.render output)]
+              [(Err diagnostic) (io.panic (deref diagnostic).message)]))]
         (in-arena caller-arena (string.copy (& rendered)))))))
 
 ;; ---- Opt-in TYPELISP_VERIFY_MIR_PRINT=1 verification hook -----------------
