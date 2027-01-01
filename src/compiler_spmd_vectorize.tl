@@ -165,7 +165,9 @@
   (ty ast.AstType)
   (buffer ir.CompilerIrValue)
   ;; They in 64 bits, in VALUES from here on, or -1.
-  (lanes i64))
+  (lanes i64)
+  ;; The consecutive elements that they are, if they are to be read from there.
+  (elements checked.MaybeCheckedAccess))
 
 (import (vector.vector ir.CompilerIrValue core) as value_vec)
 (import (vector.vector LaneCheck core) as lane_check_vec)
@@ -200,7 +202,8 @@
 ;; to the last definition that has them. In a loop with a fold, a gang that leaves goes to
 ;; FOLDED first, which puts SUMS, the registers that the gangs fold into, back in the
 ;; accumulator. A group runs COPIES gangs from one index on, of which PART is open, and
-;; each has its own registers.
+;; each has its own registers. WAITING is the last check of lanes one by one, if none of it
+;; is emitted yet, or has the index -1.
 (defstruct Gangs
   (loop ScalarLoop)
   (why String)
@@ -217,6 +220,7 @@
   (loads loaded_vec.Vec)
   (values value_vec.Vec)
   (lane-checks lane_check_vec.Vec)
+  (waiting LaneCheck)
   (scalars scalars_vec.Vec)
   (computed computed_vec.Vec)
   (computed-keys key_map.Map)
@@ -1329,41 +1333,93 @@
     (and
       (= (lane-bytes from) 8)
       (match (& g.loop.backend)
-        [(Sse2) true]
-        [_ false]))))
+        [(Avx512) false]
+        [_ true]))))
 
-;; Leave the gang at the first lane of the index AT that is not below LENGTH.
-(define (check-each!
-  [g : (&mut Gangs)]
-  [at : i64]
-  [from : (& ast.AstType)]
-  [length : ir.CompilerIrValue]) : unit
+;; A check of lanes one by one while it is emitted: against BOUND, with the lanes that are
+;; done in VALUES from FIRST on, or -1 if there is nothing to check.
+(defstruct EachCheck
+  (bound ir.CompilerIrValue)
+  (leave i64)
+  (first i64))
+
+;; Take the check that waits.
+(define (take-waiting! [g : (&mut Gangs)]) : LaneCheck
+  (replace! g.waiting (LaneCheck Unit -1 (I64) -1)))
+
+;; Start the check WAITING, if it is one.
+(define (start-check! [g : (&mut Gangs)] [waiting : (& LaneCheck)]) : EachCheck
+  (when (< waiting.index 0) (return (EachCheck Unit -1 -1)))
   (let
-    [indexes : Scalars (index-lanes! g at from)]
-    [bound : ir.CompilerIrValue (use! g length)]
-    [leave : i64 (leave-label! g)]
+    [bound : ir.CompilerIrValue (use! g (copy-value (& waiting.length)))]
     [first : i64 g.values.len]
     (for [lane (iterator.range 0 g.lanes)]
-      (let
-        [index : ir.CompilerIrValue (index-lane! g (& indexes) lane)]
-        [past : i64 (fresh-var! g)]
-        [next : i64 (fresh-label! g "foreach_gang_checked")]
-        (add-value! g index)
-        (emit! g (ir.ir-binop past Ge index (copy-value (& bound)) (U64)))
-        (end-block! g (Branch (Var past) leave next) next)))
-    ;; A few lanes stay in registers for the loads. The rest is read again.
-    (when
+      (add-value! g Unit))
+    (EachCheck bound (leave-label! g) first)))
+
+;; Lane LANE of INDEXES, in 64 bits. The gang leaves here if CHECK finds it past the bound.
+(define (checked-lane!
+  [g : (&mut Gangs)]
+  [check : (& EachCheck)]
+  [indexes : (& Scalars)]
+  [lane : i64]) : ir.CompilerIrValue
+  (let
+    [index : ir.CompilerIrValue (index-lane! g indexes lane)]
+    (when (< check.first 0) (return index))
+    (let
+      [past : i64 (fresh-var! g)]
+      [next : i64 (fresh-label! g "foreach_gang_checked")]
+      (set!
+        (array-ref g.values.slots (+ check.first lane))
+        (copy-value (& index)))
+      (emit!
+        g
+        (ir.ir-binop
+          past
+          Ge
+          (copy-value (& index))
+          (copy-value (& check.bound))
+          (U64)))
+      (end-block! g (Branch (Var past) check.leave next) next)
+      index)))
+
+;; A few of the lanes AT of FROM stay in registers after CHECK for more loads. The rest is
+;; read again.
+(define (finish-check!
+  [g : (&mut Gangs)]
+  [check : (& EachCheck)]
+  [at : i64]
+  [from : (& ast.AstType)]) : unit
+  (when
+    (and
+      (>= check.first 0)
       (<=
         g.lanes
         (if (= (lane-bytes from) 8)
           8
-          4))
-      (for [i (iterator.range 0 g.scalars.len)]
-        (when
-          (and
-            (= (array-ref g.scalars.slots i).index at)
-            (ast.ast-type-eq? (array-ref g.scalars.slots i).ty (deref from)))
-          (set! (array-ref g.scalars.slots i).lanes first))))))
+          4)))
+    (for [i (iterator.range 0 g.scalars.len)]
+      (when
+        (and
+          (= (array-ref g.scalars.slots i).index at)
+          (ast.ast-type-eq? (array-ref g.scalars.slots i).ty (deref from)))
+        (set! (array-ref g.scalars.slots i).lanes check.first)
+        (return unit)))
+    (scalars_vec.push-ref!
+      (&mut g.scalars)
+      (Scalars at (deref from) Unit check.first (No)))))
+
+;; Emit the check that waits, in front of anything but the load that it is for.
+(define (check-waiting! [g : (&mut Gangs)]) : unit
+  (when
+    (>= g.waiting.index 0)
+    (let
+      [waiting : LaneCheck (take-waiting! g)]
+      [indexes : Scalars (index-lanes! g waiting.index (& waiting.ty))]
+      [check : EachCheck (start-check! g (& waiting))]
+      (for [lane (iterator.range 0 g.lanes)]
+        (checked-lane! g (& check) (& indexes) lane))
+      (finish-check! g (& check) waiting.index (& waiting.ty)))))
 
 (define (unsigned-of [bytes : i64]) : ast.AstType
   (match bytes
@@ -1418,7 +1474,7 @@
         (return unit))))
   (when
     (checks-each? g from)
-    (check-each! g at from length)
+    (set! g.waiting (LaneCheck (copy-value (& length)) at (deref from) g.block))
     (lane_check_vec.push-ref!
       (&mut g.lane-checks)
       (LaneCheck length at (deref from) g.block))
@@ -2235,8 +2291,15 @@
   (access_vec.push-ref!
     (&mut g.accesses)
     (Access data (Place Unit 0) true -1 0 false (not (runs-always? g))))
+  ;; Each lane is checked right in front of its load: many branches in a row are slow.
+  (unless
+    (and
+      (= g.waiting.index at)
+      (ast.ast-type-eq? (deref (& g.waiting.ty)) (deref from)))
+    (check-waiting! g))
   (let
     [indexes : Scalars (index-lanes! g at from)]
+    [check : EachCheck (start-check! g (& (take-waiting! g)))]
     [bytes : i64 (lane-bytes ty)]
     [narrow : bool (< bytes g.bytes)]
     [inserts : bool
@@ -2245,7 +2308,10 @@
         [_ (>= bytes 4)])]
     (when
       (and inserts (not narrow))
-      (return (Lanes (insert-lanes! g data (& indexes) ty) (deref ty))))
+      (let
+        [value : i64 (insert-lanes! g data (& check) (& indexes) ty)]
+        (finish-check! g (& check) at from)
+        (return (Lanes value (deref ty)))))
     (let
       [first : i64 g.values.len]
       [buffer : ir.CompilerIrValue
@@ -2257,7 +2323,7 @@
           [access : checked.CheckedAccess
             (checked.check-lane!
               (Var data)
-              (index-lane! g (& indexes) lane)
+              (checked-lane! g (& check) (& indexes) lane)
               bytes)]
           [value : ir.CompilerIrValue
             (load-one-lane!
@@ -2268,6 +2334,7 @@
           (if narrow
             (add-value! g value)
             (store-one-lane! g (& buffer) lane value ty))))
+      (finish-check! g (& check) at from)
       (if narrow
         (Each first (deref ty))
         (Lanes (from-buffer! g (& buffer) ty) (deref ty))))))
@@ -2291,19 +2358,16 @@
         (return true))))
   false)
 
-;; The lanes AT of TY one by one, if a load of consecutive elements left them in AT, or
-;; -1. Nothing else reads the registers then, and that load is dropped.
-(define (loaded-each! [g : (&mut Gangs)] [at : i64] [ty : (& ast.AstType)]) : i64
+;; The consecutive elements of TY that the gang loaded as the lanes AT, if nothing has
+;; stored to them since.
+(define (loaded-elements! [g : (&mut Gangs)] [at : i64] [ty : (& ast.AstType)]) : checked.MaybeCheckedAccess
   (for [i (iterator.range 0 g.loads.len)]
     (let
       [old : Loaded (array-ref g.loads.slots i)]
       (when
         (= old.value at)
-        (return
-          (match (gang-access! g old.data old.shift old.offset ty)
-            [(Some access) (load-each! g (& access) ty)]
-            [(No) -1])))))
-  -1)
+        (return (gang-access! g old.data old.shift old.offset ty)))))
+  (No))
 
 (define (index-lanes! [g : (&mut Gangs)] [at : i64] [from : (& ast.AstType)]) : Scalars
   (for [i (iterator.range 0 g.scalars.len)]
@@ -2313,13 +2377,18 @@
         (and (= old.index at) (ast.ast-type-eq? old.ty (deref from)))
         (return old))))
   (let
-    [indexes : Scalars (Scalars at (deref from) Unit -1)]
+    [indexes : Scalars (Scalars at (deref from) Unit -1 (No))]
     (when
       (>= (lane-bytes from) g.bytes)
       (when
-        (and (checks-each? g from) (<= g.lanes 8))
-        (set! indexes.lanes (loaded-each! g at from)))
-      (when (< indexes.lanes 0) (set! indexes.buffer (to-buffer! g at from))))
+        (checks-each? g from)
+        (match (loaded-elements! g at from)
+          [(Some access)
+            (set! g.scalar-tail true)
+            (set! indexes.elements (Some access))
+            (return indexes)]
+          [(No) unit]))
+      (set! indexes.buffer (to-buffer! g at from)))
     (scalars_vec.push-ref! (&mut g.scalars) indexes)
     indexes))
 
@@ -2329,9 +2398,26 @@
   (when (>= indexes.lanes 0) (return (value-at g (+ indexes.lanes lane))))
   (let
     [value : ir.CompilerIrValue
-      (if (unit-value? (& indexes.buffer))
-        (value-at g (+ indexes.index lane))
-        (load-one-lane! g (& indexes.buffer) (I64 lane) (& indexes.ty)))]
+      (match (& indexes.elements)
+        [(Some access)
+          (let
+            [one : checked.CheckedAccess
+              (checked.access-part
+                access
+                (&mut g.body)
+                (&mut g.next-var)
+                lane
+                1
+                (No))]
+            (load-one-lane!
+              g
+              (checked.access-data (& one))
+              (deref (checked.access-first (& one)))
+              (& indexes.ty)))]
+        [(No)
+          (if (unit-value? (& indexes.buffer))
+            (value-at g (+ indexes.index lane))
+            (load-one-lane! g (& indexes.buffer) (I64 lane) (& indexes.ty)))])]
     (when (ir.ir-type-ref-int64? (& indexes.ty)) (return value))
     (let
       [var : i64 (fresh-var! g)]
@@ -2348,6 +2434,7 @@
 (define (insert-lanes!
   [g : (&mut Gangs)]
   [data : i64]
+  [check : (& EachCheck)]
   [indexes : (& Scalars)]
   [ty : (& ast.AstType)]) : i64
   (let
@@ -2361,7 +2448,7 @@
             [access : checked.CheckedAccess
               (checked.check-lane!
                 (Var data)
-                (index-lane! g indexes (+ (* part lanes) lane))
+                (checked-lane! g check indexes (+ (* part lanes) lane))
                 (lane-bytes ty))]
             [var : i64 (fresh-var! g)]
             (emit!
@@ -2788,6 +2875,9 @@
 
 (define (instruction! [g : (&mut Gangs)] [instr : (& ir.CompilerIrInstr)]) : unit
   (match instr
+    [(or (Gep _ _ _ _) (Word _ _ _ _) (Load _ _ _)) unit]
+    [_ (check-waiting! g)])
+  (match instr
     [(Mov dst value ty) (assign! g dst (& (fact-of g value)) ty)]
     [(BinOp dst op a b ty)
       (set-fact!
@@ -2988,6 +3078,7 @@
   (set! g.facts (__tl_make-array Fact g.loop.next-var))
   (set! g.loads (loaded_vec.new))
   (set! g.lane-checks (lane_check_vec.new))
+  (set! g.waiting.index -1)
   (set! g.scalars (scalars_vec.new))
   (set! g.computed (computed_vec.new))
   (set! g.computed-keys (key_map.new))
@@ -3567,6 +3658,7 @@
         (loaded_vec.new)
         (value_vec.new)
         (lane_check_vec.new)
+        (LaneCheck Unit -1 (I64) -1)
         (scalars_vec.new)
         (computed_vec.new)
         (key_map.new)
