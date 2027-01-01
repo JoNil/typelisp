@@ -53,3 +53,25 @@ do link-run
 exit 42
 in asm
 not-contains vfmadd
+
+case mul-add-bare-import-shape
+source tests/spmd/mul_add_bare_import.tl
+mode avx2 avx512
+opt 0 1 2
+do link-run
+exit 42
+in fn _tl_mul_add_bare_import_fma64_selected
+count = 1 vfmadd
+not-match ^[[:space:]]+call[q]?[[:space:]]
+in fn _tl_mul_add_bare_import_fma32_wildcard
+count = 1 vfmadd
+not-match ^[[:space:]]+call[q]?[[:space:]]
+
+case mul-add-bare-import-scalar
+source tests/spmd/mul_add_bare_import.tl
+mode scalar sse2
+opt 0 1 2
+do link-run
+exit 42
+in asm
+not-contains vfmadd

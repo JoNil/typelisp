@@ -265,7 +265,9 @@ file bare.tl
 (import stdlib.string.string-length)
 (import stdlib.string.string-ref)
 (import stdlib.string.eq)
+(import stdlib.string.string-length as renamed-length)
 (define (size [s : (& str)]) : i64 (string-length s))
+(define (renamed [s : (& str)]) : i64 (renamed-length s))
 (define (next [s : (& str)]) : i64 (+ 1 (string-length s)))
 (define (first? [s : (& str)]) : bool (and (= 'a' (string-ref s 0)) (eq s s)))
 end-file

@@ -1331,6 +1331,64 @@
       (compiler-ast-protected-restore-ok?)
       (io.panic "in-place writes below the protected floor were not undone"))))
 
+;; A batch gives each file a pool of its own and frees it with the file (#13499).
+;; The journal that grew while such a pool was installed must not lie in it.
+(cfg
+  test
+  (define (ast-journal-outlives-pool-check!) : unit
+    (let
+      [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+      [span : dirty_support.TestDirtyArenaSpan
+        (dirty_support.test-dirty-arena-span 4194304 (cast 0xA5 : u8))]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities-in-arena
+          64
+          16
+          span.arena)]
+      [_install : unit
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))]
+      [kept : i64 (ast.ast-node-push (Var cbi.compiler-builtin-id-fix-input))]
+      [full : i64
+        (/
+          (array-length ast.ast-node-protected-journal)
+          ast.ast-node-protected-journal-stride)]
+      (ast.ast-node-protected-floor-set! (ast.ast-node-pool-len))
+      ;; One write more than the journal holds makes it grow.
+      (for [value (iterator.range 0 (+ full 1))]
+        (ast.ast-node-set! kept (Literal (ast.ast-lit-int value))))
+      (let
+        [address : u64
+          (unsafe
+            (ptr->int (__tl_array-data ast.ast-node-protected-journal)))]
+        [grown : bool
+          (>
+            (array-length ast.ast-node-protected-journal)
+            (* full ast.ast-node-protected-journal-stride))]
+        [in-pool : bool
+          (dirty_support.test-dirty-arena-contains? (& span) address 8)]
+        (ast.ast-node-protected-restore!)
+        (let
+          [restored : bool
+            (match (ast.ast-node-get kept)
+              [(Var id) (= id cbi.compiler-builtin-id-fix-input)]
+              [_ false])]
+          (ast.ast-node-protected-floor-set! 0)
+          (unsafe
+            (ast.ast-pool-selection-restore! saved))
+          (dirty_support.test-dirty-arena-release (& span))
+          (dirty_support.test-dirty-require grown "the journal grew")
+          (dirty_support.test-dirty-require restored "the node was restored")
+          (dirty_support.test-dirty-require
+            (not in-pool)
+            "the journal lies in the pool of the file that grew it"))))))
+
+(cfg
+  test
+  (test
+    compiler-ast-protected-journal-outlives-pool
+    (ast-journal-outlives-pool-check!)))
+
 (define (ast-children-test-walk-ids
   [expr-id : i64]
   [scratch : (&mut scratch ast.AstExprList)]
