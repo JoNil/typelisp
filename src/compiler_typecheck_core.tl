@@ -17254,11 +17254,10 @@
                                   env
                                   carrier-nonprog))))
                           (TcSelectedResult.Err
-                            (tc-rich-escape-at-expr
-                              (tc-context-pools-ref (& ctx))
+                            (tc-early-exit-escape-error
+                              ctx
                               inner-id
-                              (tc-region-store-escape-error "try's error exit")
-                              "function return type rejects this escaping value")
+                              (tc-region-store-escape-error "try's error exit"))
                             next)]
                         [(and
                             (not (tc-never-type-ref? (& error-ty)))
@@ -92753,6 +92752,22 @@
 ;; (`tc-selected-exit-flow-failure`). Every accepted body passes through such
 ;; a walk. Active atomic owners keep a lambda tail's exemption; a named
 ;; function's own owners already fail the boundary check.
+(define (tc-early-exit-escape-error
+  [ctx : TcContext]
+  [expr-id : i64]
+  [message : String]) : String
+  (match (if (< expr-id 0)
+    TcMaybeAstSourceSpan.No
+    (tc-expr-id-maybe-span-with-pools (tc-context-pools-ref (& ctx)) expr-id))
+    [(Some span)
+      (tc-rich-error-one-secondary
+        span
+        message
+        "declare the result in the arena, as `(in r T)`, propagate an error with `try`, or return an owned clone"
+        span
+        "function return type rejects this escaping value")]
+    [(No) message]))
+
 (define (tc-selected-early-exit-flow
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -92836,21 +92851,10 @@
                 (set! index (+ index 1))))
             (__tl_array-push!
               cap.bindings.exit-flow-messages
-              (let
-                [message : String (tc-region-store-escape-error (& context))]
-                (match (if (< expr-id 0)
-                  TcMaybeAstSourceSpan.No
-                  (tc-expr-id-maybe-span-with-pools
-                    (tc-context-pools-ref (& ctx))
-                    expr-id))
-                  [(Some span)
-                    (tc-rich-error-one-secondary
-                      span
-                      message
-                      "declare the result in the arena, as `(in r T)`, propagate an error with `try`, or return an owned clone"
-                      span
-                      "function return type rejects this escaping value")]
-                  [(No) message]))))
+              (tc-early-exit-escape-error
+                ctx
+                expr-id
+                (tc-region-store-escape-error (& context)))))
           (TcSelectedSink.Capture cap)))]))
 
 ;; The first recorded early exit (`tc-selected-early-exit-flow`) that carries
@@ -93078,11 +93082,10 @@
                                 "return value")
                                 [(ResultTcUnit.Err message)
                                   (TcSelectedResult.Err
-                                    (tc-rich-escape-at-expr
-                                      (tc-context-pools-ref (& ctx))
+                                    (tc-early-exit-escape-error
+                                      ctx
                                       value-id
-                                      message
-                                      "function return type rejects this escaping value")
+                                      message)
                                     next)]
                                 [(ResultTcUnit.Ok)
                                   (match (tc-expect-coercible-noting-shadow
