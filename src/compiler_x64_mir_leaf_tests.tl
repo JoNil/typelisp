@@ -20110,24 +20110,33 @@ entry:
   ;; A stored constant takes the first scratch, so the store needs the other one.
   (let
     [src
-      "(define rt_current_arena : i64 0)
-(define (store-thread-word) (:cold) : i64
-  (set! rt_current_arena 5)
+      "(unsafe (extern rt_current_arena : i64))
+(define (store-thread-word) (:cold) (:export-symbol \"tl_test_store_thread_word\") : i64
+  (unsafe (set! rt_current_arena 5))
   7)
 (define (main) : i64 (store-thread-word))"]
+    [_module : unit (test_support.need-runtime-module!)]
     [_on : unit (runtime_module.set-compiling! true)]
     [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
     [stores : i64 0]
     (runtime_module.set-compiling! false)
-    (for [k (iterator.range 0 u.fn-instrs.len)]
+    (for [f (iterator.range 0 u.fn-units.len)]
       (let
-        [ins (& (array-ref u.fn-instrs.slots k))]
+        [fu (& (array-ref u.fn-units.slots f))]
         (when
-          (and
-            (= (cast ins.op : i64) mir_obj.mir-op-sys)
-            (= (cast ins.cc : i64) 6))
-          (+= stores 1)
-          (test.assert-true (!= ins.dst ins.src2) "a scratch beside the value"))))
+          (string.eq (& fu.symbol) "tl_test_store_thread_word")
+          (for [k
+            (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+            (let
+              [ins (& (array-ref u.fn-instrs.slots k))]
+              (when
+                (and
+                  (= (cast ins.op : i64) mir_obj.mir-op-sys)
+                  (= (cast ins.cc : i64) 6))
+                (+= stores 1)
+                (test.assert-true
+                  (!= ins.dst ins.src2)
+                  "a scratch beside the value")))))))
     (test.assert-i64-eq stores 1 "the store is one of a thread word")))
 
 (test
