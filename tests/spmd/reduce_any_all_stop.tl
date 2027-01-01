@@ -53,6 +53,12 @@
     (when (all-other (& narrow) 200 false 1) (return 6))
     (unless (any-flag (& clear) 200 true) (return 7))
     (when (all-flags (& set) 200 false) (return 8))
+    (unless
+      (spmd-reduce any ([i : i64 0 200]) true (= (array-ref wide i) 1))
+      (return 17))
+    (when
+      (spmd-reduce all ([i : i64 0 200]) false (= (array-ref wide i) 0))
+      (return 18))
     (set! at 0)
     (while (< at len)
       (set! (array-ref wide at) 1)

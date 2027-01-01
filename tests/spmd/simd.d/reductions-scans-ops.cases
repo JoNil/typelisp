@@ -18,7 +18,7 @@ narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_fo
 count-fixed = 1 vpaddq
 not-match vextract|vpsrldq
 in fn _tl_spmd_reduce_scalar_reduce_sum
-narrow ranges:^[.]L[^ ]*_foreach_group_body[.][0-9]+:$~^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$
+narrow ranges:^[.]L[^ ]*_foreach_group_body[.][0-9]+:$~^[.]L[^ ]*_foreach_group_joined[.][0-9]+:$
 count-fixed = 4 vpaddq
 not-match vextract|vpsrldq
 in fn _tl_spmd_reduce_scalar_reduce_min
@@ -64,7 +64,7 @@ mode avx2 avx512
 opt 2
 in fn _tl_map_fused_reduce_i64_reduce_map_fused
 match vextract|vpsrldq
-narrow ranges:^[.]L[^ ]*_foreach_group_body[.][0-9]+:$~^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$
+narrow ranges:^[.]L[^ ]*_foreach_group_body[.][0-9]+:$~^[.]L[^ ]*_foreach_group_joined[.][0-9]+:$
 count-fixed = 4 vpaddq
 not-match vextract|vpsrldq
 in fn _tl_map_fused_reduce_i64_reduce_map_fused

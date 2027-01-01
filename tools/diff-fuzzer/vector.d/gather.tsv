@@ -12,6 +12,8 @@ gather_bool	avx2,avx512	linux,windows	-	E0711
 gather_bool	sse2	linux,windows	0,2	no-vector-ir
 gather_i16	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
 gather_i8	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+gather_max_i64	sse2	linux,windows	0,2	no-vector-ir
+gather_min_i64	sse2	linux,windows	0,2	no-vector-ir
 gather_offset_f32	sse2	linux,windows	0,2	no-vector-ir
 gather_offset_f64	sse2	linux,windows	0,2	no-vector-ir
 gather_offset_i16	avx2,avx512	linux,windows	-	E0711

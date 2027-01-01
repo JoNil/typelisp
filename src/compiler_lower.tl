@@ -51165,14 +51165,25 @@
     [binding : LowerSpmdForeachBinding (LowerSpmdForeachBinding scope index-id)]
     [range
       (try (lower-spmd-range scope state (& acc-ty) start-id end-id init-id))]
-    [acc : i64 (lower-spmd-hold-value range.state range.init (& acc-ty))]
-    [fold : vectorize.MaybeFold
-      (Some
-        (vectorize.Fold
-          op
-          acc
-          (lower-fresh-var-id range.state)
-          (deref (& acc-ty))))]
+    [acc : i64
+      (lower-spmd-hold-value
+        range.state
+        (lower-ir-copy-value (& range.init))
+        (& acc-ty))]
+    [step : vectorize.Fold
+      (vectorize.Fold
+        op
+        acc
+        (lower-fresh-var-id range.state)
+        (deref (& acc-ty)))]
+    [end : ir.CompilerIrValue
+      (lower-fold-end!
+        range.state
+        (& step)
+        range.init
+        (& range.start)
+        range.end)]
+    [fold : vectorize.MaybeFold (Some step)]
     [lanes : i64 1]
     (when
       simd?
@@ -51183,7 +51194,7 @@
           index
           index-ty
           range.start
-          range.end
+          end
           value-id
           fold)
         (return (Ok (Expr range.state (Var acc) acc-ty))))
@@ -51215,7 +51226,7 @@
         index
         index-ty
         range.start
-        range.end
+        end
         lanes
         value-id
         false
@@ -66098,31 +66109,42 @@
     false
     (& (vectorize.MaybeFold.No))))
 
-;; MORE, and the values so far have not decided what `all` or `any` gives.
-(define (lower-fold-goes-on!
+;; END, or START if INIT alone decides what the `all` or `any` of FOLD gives: no iteration
+;; runs then.
+(define (lower-fold-end!
   [state : LowerState]
-  [fold : (& vectorize.MaybeFold)]
-  [more : i64]) : i64
-  (match fold
-    [(Some step)
-      (match step.op
-        [(All)
-          (lower-row-origin-binop state And (Var more) (Var step.acc) (Bool))]
-        [(Any)
-          (lower-row-origin-binop
+  [fold : (& vectorize.Fold)]
+  [init : ir.CompilerIrValue]
+  [start : (& ir.CompilerIrValue)]
+  [end : ir.CompilerIrValue]) : ir.CompilerIrValue
+  (let
+    [decides? : bool
+      (match fold.op
+        [(Any) true]
+        [(All) false]
+        [_ (return end)])]
+    (match (& init)
+      [(Bool value)
+        (if (if value
+          decides?
+          (not decides?))
+          (lower-ir-copy-value start)
+          end)]
+      [_
+        (let
+          [decided : i64
+            (lower-row-origin-binop state Eq init (Bool decides?) (Bool))]
+          [last : i64 (lower-fresh-var-id state)]
+          (lower-state-emit
             state
-            And
-            (Var more)
-            (Var
-              (lower-row-origin-binop
-                state
-                Eq
-                (Var step.acc)
-                (Bool false)
-                (Bool)))
-            (Bool))]
-        [_ more])]
-    [(No) more]))
+            (ir.ir-instr-select
+              last
+              (Var decided)
+              (lower-ir-copy-value start)
+              end
+              0
+              (I64)))
+          (Var last))])))
 
 ;; What an iteration folds, and the part of its value that is the same in each one.
 (defstruct LowerFoldParts
@@ -66216,7 +66238,9 @@
     unit))
 
 ;; The accumulator's step for one lane. APART? puts it in a block of its own, where the
-;; vectorizer finds it. A loop that stays scalar adds from memory if it is not apart.
+;; vectorizer finds it. A loop that stays scalar adds from memory if it is not apart, and
+;; the branch of its extreme keeps it from being unrolled, which makes it no faster. Its
+;; `all` or `any` needs no step: where the loop ends tells the result.
 (define (lower-fold-step!
   [state : LowerState]
   [fold : (& vectorize.Fold)]
@@ -66233,18 +66257,14 @@
     [acc : ir.CompilerIrValue (Var fold.acc)]
     [one : ir.CompilerIrValue (Var fold.value)]
     (match fold.op
-      [(or (Sum) (All) (Any))
-        (lower-state-emit
-          s
-          (ir.ir-binop
-            next
-            (match fold.op
-              [(Sum) Add]
-              [(All) And]
-              [_ Or])
-            acc
-            one
-            (deref (& fold.ty))))]
+      ;; The values so far have not decided, or the loop would have stopped.
+      [(or (All) (Any))
+        (return
+          (if apart?
+            (lower-state-emit s (Mov fold.acc one (deref (& fold.ty))))
+            s))]
+      [(Sum)
+        (lower-state-emit s (ir.ir-binop next Add acc one (deref (& fold.ty))))]
       [_
         (let
           [better : i64 (lower-fresh-var-id s)]
@@ -66258,6 +66278,17 @@
               (lower-ir-copy-value (& one))
               (lower-ir-copy-value (& acc))
               (deref (& fold.ty))))
+          (unless
+            apart?
+            (let
+              [yes : i64 (lower-fresh-block-id s "foreach_better")]
+              [no : i64 (lower-fresh-block-id s "foreach_folded")]
+              (return
+                (lower-spmd-jump-to
+                  (lower-state-emit
+                    (lower-spmd-branch-to-body s (Var better) yes no)
+                    (Mov fold.acc one (deref (& fold.ty))))
+                  no))))
           (lower-state-emit
             s
             (ir.ir-instr-select next (Var better) one acc 0 (deref (& fold.ty)))))])
@@ -66318,6 +66349,9 @@
       [exit-label : i64 (lower-fresh-block-id state "foreach_exit")]
       [s : LowerState (lower-spmd-jump-to state header-label)]
       [cond-var : i64 (lower-fresh-var-id s)]
+      ;; How an iteration ends: the value of an `all` or `any` leaves the loop if it decides.
+      [back : ir.CompilerIrInstr (Jump header-label)]
+      [decided : i64 exit-label]
       (set!
         s
         (lower-spmd-branch-to-body
@@ -66329,7 +66363,7 @@
               (Var index-var)
               (lower-ir-copy-value (& end-value))
               (deref (& index-ty))))
-          (Var (lower-fold-goes-on! s fold cond-var))
+          (Var cond-var)
           body-label
           exit-label))
       (match (try
@@ -66363,16 +66397,45 @@
                   (set! same parts.same)
                   (set!
                     post-body-state
-                    (lower-fold-step! post-body-state step parts.value tail?)))]
+                    (lower-fold-step! post-body-state step parts.value tail?))
+                  (match step.op
+                    [(or (All) (Any))
+                      (unless
+                        tail?
+                        (set!
+                          decided
+                          (lower-fresh-block-id
+                            post-body-state
+                            "foreach_decided")))
+                      (set!
+                        back
+                        (match step.op
+                          [(All) (Branch (Var step.value) header-label decided)]
+                          [_ (Branch (Var step.value) decided header-label)]))]
+                    [_ unit]))]
               [(No) unit])
             (let
               [done : LowerState
                 (lower-spmd-end-block
                   (lower-spmd-step-index post-body-state index-var index-ty)
-                  (Jump header-label)
-                  exit-label)]
+                  back
+                  decided)]
               (match fold
                 [(Some step)
+                  (when
+                    (!= decided exit-label)
+                    (set!
+                      done
+                      (lower-spmd-jump-to
+                        (lower-state-emit
+                          done
+                          (Mov
+                            step.acc
+                            (match step.op
+                              [(Any) (Bool true)]
+                              [_ (Bool false)])
+                            (Bool)))
+                        exit-label)))
                   (match same
                     [(Some value)
                       (lower-fold-same!
