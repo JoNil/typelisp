@@ -68655,6 +68655,7 @@
                     (owned_view.compiler-owned-element-view
                       (& (deref gang-loop).blocks.slots)
                       i)))
+                (+= (deref data).frame-words (deref gang-loop).frame-words)
                 (unsafe
                   (set! (deref body).callees? false))
                 (set! (deref data).next-var (deref gang-loop).next-var)

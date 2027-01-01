@@ -1,0 +1,84 @@
+# Helpers that read at a computed index, next to stores to the same array by another path.
+target -
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+
+case gather-helpers-{{each}}
+source tests/spmd/gather_helpers.tl
+each read-param read-owner read-global index-before index-after
+do link-run
+args --cfg {{each}}
+exit 0
+stderr empty
+
+case gather-helpers-{{each}}-gang
+source tests/spmd/gather_helpers.tl
+each read-param read-owner read-global index-after
+do compile
+opt 0
+mode sse2 avx2 avx512
+args --cfg {{each}}
+in fn _tl_gather_helpers_gangs
+contains foreach_gang_ready
+
+# SSE2 leaves an index that the loop computes to the scalar loop.
+case gather-helpers-index-before-gang
+source tests/spmd/gather_helpers.tl
+do compile
+opt 0
+mode avx2 avx512
+args --cfg index-before
+in fn _tl_gather_helpers_gangs
+contains foreach_gang_ready
+
+# The table changes while the loop runs, or an element that all indexes use does. The
+# scalar loop gives the values, and AVX2 and AVX-512 have none.
+case gather-helpers-{{each}}-scalar
+source tests/spmd/gather_helpers.tl
+each store-global store-fixed store-owner store-one
+do link-run
+mode scalar sse2
+args --cfg {{each}}
+exit 0
+stderr empty
+
+case gather-helpers-{{each}}-no-gang
+source tests/spmd/gather_helpers.tl
+each store-global store-fixed store-owner store-one
+do compile
+opt 0
+mode sse2
+args --cfg {{each}}
+in asm
+not-contains foreach_gang_ready
+
+case gather-helpers-{{each}}-reject
+source tests/spmd/gather_helpers.tl
+each store-global store-fixed store-owner store-one
+do compile
+mode avx2 avx512
+args --cfg {{each}}
+exit nonzero
+in stderr
+contains error[E0711]
+
+# The trap is the one of the helper, at its line.
+case gather-helpers-{{each}}-trap
+source tests/spmd/gather_helpers.tl
+each read-param read-owner read-global index-after
+do link-run
+args --cfg {{each}} --cfg trap
+exit 134
+in stderr
+contains tests/spmd/gather_helpers.tl:
+contains array index out of bounds: index=41 length=41
+
+case gather-helpers-{{each}}-trap-negative
+source tests/spmd/gather_helpers.tl
+each read-param read-owner read-global index-after
+do link-run
+args --cfg {{each}} --cfg trap-negative
+exit 134
+in stderr
+contains tests/spmd/gather_helpers.tl:
+contains array index out of bounds: index=-3 length=41

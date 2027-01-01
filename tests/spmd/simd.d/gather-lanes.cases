@@ -1,0 +1,206 @@
+# Elements at an index that each lane computes.
+target -
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+
+# The first lane that is out of range is the one reported, by the scalar loop.
+file gather_trap_far.tl
+(define (run [t : (& (Array i32 20))] [k : (& (Array i32 40))] [o : (&mut (Array i32 40))]) (:cold) : unit
+  (foreach ([i : i64 0 40]) (set! (array-ref o i) (array-ref t (cast (array-ref k i) : i64)))))
+(define (main) : i64
+  (let [t : (Array i32 20) (make-array i32 20)] [k : (Array i32 40) (make-array i32 40)] [o : (Array i32 40) (make-array i32 40)]
+    (set! (array-ref k 21) -7) (set! (array-ref k 22) 90)
+    (run (& t) (& k) (&mut o)) 0))
+end-file
+
+file gather_trap_narrow.tl
+(define (run [t : (& (Array i32 20))] [k : (& (Array i8 40))] [o : (&mut (Array i32 40))]) (:cold) : unit
+  (foreach ([i : i64 0 40]) (set! (array-ref o i) (array-ref t (cast (array-ref k i) : i64)))))
+(define (main) : i64
+  (let [t : (Array i32 20) (make-array i32 20)] [k : (Array i8 40) (make-array i8 40)] [o : (Array i32 40) (make-array i32 40)]
+    (set! (array-ref k 21) -7) (set! (array-ref k 22) 90)
+    (run (& t) (& k) (&mut o)) 0))
+end-file
+
+file gather_trap_bytes.tl
+(define (run [t : (& (Array u8 20))] [k : (& (Array u32 40))] [o : (&mut (Array u8 40))]) (:cold) : unit
+  (foreach ([i : i64 0 40]) (set! (array-ref o i) (array-ref t (cast (array-ref k i) : i64)))))
+(define (main) : i64
+  (let [t : (Array u8 20) (make-array u8 20)] [k : (Array u32 40) (make-array u32 40)] [o : (Array u8 40) (make-array u8 40)]
+    (set! (array-ref k 21) 4294967289) (set! (array-ref k 22) 90)
+    (run (& t) (& k) (&mut o)) 0))
+end-file
+
+file gather_trap_wide.tl
+(define (run [t : (& (Array i64 20))] [k : (& (Array i64 40))] [o : (&mut (Array i64 40))]) (:cold) : unit
+  (foreach ([i : i64 0 40]) (set! (array-ref o i) (array-ref t (array-ref k i)))))
+(define (main) : i64
+  (let [t : (Array i64 20) (make-array i64 20)] [k : (Array i64 40) (make-array i64 40)] [o : (Array i64 40) (make-array i64 40)]
+    (set! (array-ref k 21) 4294967296) (set! (array-ref k 22) 90)
+    (run (& t) (& k) (&mut o)) 0))
+end-file
+
+# Lanes behind the end are not read, and the last one inside is.
+file gather_trap_tail.tl
+(define (run [t : (& (Array i32 20))] [k : (& (Array i32 40))] [o : (&mut (Array i32 40))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref o i) (array-ref t (cast (array-ref k i) : i64)))))
+(define (main) : i64
+  (let [t : (Array i32 20) (make-array i32 20)] [k : (Array i32 40) (make-array i32 40)] [o : (Array i32 40) (make-array i32 40)]
+    (set! (array-ref k 35) 90)
+    (run (& t) (& k) (&mut o) 35)
+    (set! (array-ref k 34) 20)
+    (run (& t) (& k) (&mut o) 35) 0))
+end-file
+
+# The index is stored before it is used. The gang that fails has stored it already, so
+# the scalar loop adds to what was there before.
+file gather_trap_stored.tl
+(define (run [t : (& (Array i32 20))] [k : (&mut (Array i32 40))] [o : (&mut (Array i32 40))]) (:cold) : unit
+  (foreach ([i : i64 0 40])
+    (begin
+      (set! (array-ref k i) (+ (array-ref k i) 5))
+      (set! (array-ref o i) (array-ref t (cast (array-ref k i) : i64))))))
+(define (main) : i64
+  (let [t : (Array i32 20) (make-array i32 20)] [k : (Array i32 40) (make-array i32 40)] [o : (Array i32 40) (make-array i32 40)]
+    (set! (array-ref k 21) 15) (set! (array-ref k 22) 90)
+    (run (& t) (&mut k) (&mut o)) 0))
+end-file
+
+# A lane that the condition turns away has the first index that is out of range.
+file gather_trap_masked.tl
+(define (run [t : (& (Array i32 20))] [c : (& (Array i32 40))] [o : (&mut (Array i32 40))]) (:cold) : unit
+  (foreach ([i : i64 0 40])
+    (when (> (array-ref c i) 0) (set! (array-ref o i) (array-ref t (cast (cast i : i32) : i64))))))
+(define (main) : i64
+  (let [t : (Array i32 20) (make-array i32 20)] [c : (Array i32 40) (make-array i32 40)] [o : (Array i32 40) (make-array i32 40)]
+    (set! (array-ref c 3) 1) (set! (array-ref c 21) 1) (set! (array-ref c 23) 1)
+    (run (& t) (& c) (&mut o)) 0))
+end-file
+
+# The gang has stored when it takes the way that has the gather.
+file gather_trap_way.tl
+(define (run [f : bool] [t : (& (Array i32 20))] [k : (& (Array i32 40))] [o : (&mut (Array i32 40))]) (:cold) : unit
+  (foreach ([i : i64 0 40])
+    (begin
+      (set! (array-ref o i) (+ (array-ref o i) 5))
+      (when f (set! (array-ref o i) (array-ref t (cast (+ (array-ref k i) (array-ref o i)) : i64)))))))
+(define (main) : i64
+  (let [t : (Array i32 20) (make-array i32 20)] [k : (Array i32 40) (make-array i32 40)] [o : (Array i32 40) (make-array i32 40)]
+    (set! (array-ref k 21) 15) (set! (array-ref k 22) 90)
+    (run false (& t) (& k) (&mut o))
+    (set! (array-ref o 21) 0)
+    (run true (& t) (& k) (&mut o)) 0))
+end-file
+
+case gather-lanes
+source tests/spmd/gather_lanes.tl
+do link-run
+exit 0
+stdout is 27720 checks, 0 failures
+stderr empty
+
+# SSE2 leaves these to the scalar loop: elements of 8 and 16 bits, a 64-bit index that the
+# loop computes, and gathers behind a condition of each lane.
+case gather-lanes-gangs
+source tests/spmd/gather_lanes.tl
+do compile
+opt 0
+mode sse2 avx2 avx512
+if-mode sse2
+in asm
+count = 82 foreach_gang_ready[.0-9]*:$
+end-if
+if-mode avx2 avx512
+in asm
+count = 210 foreach_gang_ready[.0-9]*:$
+end-if
+
+case gather-lanes-trap-far
+source {{work}}/gather_trap_far.tl
+do link-run
+exit 134
+in stderr
+contains gather_trap_far.tl:2:
+contains array index out of bounds: index=-7 length=20
+
+case gather-lanes-trap-narrow
+source {{work}}/gather_trap_narrow.tl
+do link-run
+exit 134
+in stderr
+contains gather_trap_narrow.tl:2:
+contains array index out of bounds: index=-7 length=20
+
+case gather-lanes-trap-bytes
+source {{work}}/gather_trap_bytes.tl
+do link-run
+exit 134
+in stderr
+contains gather_trap_bytes.tl:2:
+contains array index out of bounds: index=4294967289 length=20
+
+case gather-lanes-trap-wide
+source {{work}}/gather_trap_wide.tl
+do link-run
+exit 134
+in stderr
+contains gather_trap_wide.tl:2:
+contains array index out of bounds: index=4294967296 length=20
+
+case gather-lanes-trap-tail
+source {{work}}/gather_trap_tail.tl
+do link-run
+exit 134
+in stderr
+contains gather_trap_tail.tl:2:
+contains array index out of bounds: index=20 length=20
+
+case gather-lanes-trap-stored
+source {{work}}/gather_trap_stored.tl
+do link-run
+exit 134
+in stderr
+contains gather_trap_stored.tl:5:
+contains array index out of bounds: index=20 length=20
+
+case gather-lanes-trap-stored-gang
+source {{work}}/gather_trap_stored.tl
+do compile
+opt 0
+mode sse2 avx2 avx512
+in fn _tl_gather_trap_stored_run
+contains foreach_gang_ready
+contains foreach_gang_restore
+
+case gather-lanes-trap-masked
+source {{work}}/gather_trap_masked.tl
+do link-run
+exit 134
+in stderr
+contains gather_trap_masked.tl:3:
+contains array index out of bounds: index=21 length=20
+
+case gather-lanes-trap-way
+source {{work}}/gather_trap_way.tl
+do link-run
+exit 134
+in stderr
+contains gather_trap_way.tl:5:
+contains array index out of bounds: index=20 length=20
+
+case gather-ways
+source tests/spmd/gather_ways.tl
+do link-run
+exit 0
+stderr empty
+in stdout
+order nested 329448301 || stored 1278844047 || assigned 3566744526 || second 865401916 || late 4274555629
+
+case gather-ways-gangs
+source tests/spmd/gather_ways.tl
+do compile
+opt 0
+mode sse2 avx2 avx512
+in asm
+count = 5 foreach_gang_ready[.0-9]*:$
+count = 7 foreach_gang_way[.0-9]*:$

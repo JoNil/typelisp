@@ -38,6 +38,10 @@
 ;;   changes it: `lower-masked-active-intersect` (`if`), `lower-masked-split-active-mask`
 ;;   (`match`) and `lower-avx512-masked-while` narrow it with `And`, and a 64-bit piece
 ;;   (`lower-avx512-masked-i64-piece-bool-expr`) reads its own lanes of it.
+;; - `check-lane!`: the caller has compared the index of every lane with the length of the
+;;   array at DATA and left the gang if one is not below it. Its one caller is
+;;   compiler_spmd_vectorize.tl.
+;; - `access-part`: ACTIVE has no lane that the mask of ACCESS does not have.
 ;; - `buffer-access`: the buffer at DATA has COUNT elements. The range is not trusted.
 ;; - `lane-access`: CONDITION is true only if the lane is active. It is the lane's bit of
 ;;   a mask that `match` narrowed from the access's own (`lower-avx2-enum-read-lane`).
@@ -61,6 +65,7 @@
 ;;   only if `index + lanes <= END`, and else uses the guard only under the tail mask
 ;;   (`lower-spmd-foreach-vector-loop`).
 ;; Do not add callers of these without cause.
+(import compiler_abort as abort)
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
 
@@ -566,6 +571,48 @@
     element.guards.lanes
     active
     elem-size))
+
+;; The access of element INDEX, which one lane of a gang computed, of the array at DATA.
+(define (check-lane!
+  [data : ir.CompilerIrValue]
+  [index : ir.CompilerIrValue]
+  [elem-size : i64]) : CheckedAccess
+  (CheckedAccess data index 1 (No) elem-size))
+
+;; Of ACCESS cut into parts of LANES lanes, part PART, for the lanes of ACTIVE. A part that
+;; ACCESS does not have ends the compiler.
+(define (access-part
+  [access : (& CheckedAccess)]
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]
+  [part : i64]
+  [lanes : i64]
+  [active : ir.CompilerIrMaybeValue]) : CheckedAccess
+  (let
+    [first : ir.CompilerIrValue (deref (& access.first))]
+    (when
+      (or
+        (< part 0)
+        (< lanes 1)
+        (> (* (+ part 1) lanes) access.lanes)
+        (match (& access.active)
+          [(No) false]
+          [(Some _)
+            (match (& active)
+              [(No) true]
+              [(Some _) false])]))
+      (abort.compiler-abort
+        "tl: compiler_checked_access.access-part: lanes outside the access\n"))
+    (when
+      (> part 0)
+      (let
+        [var : i64 (deref next-var)]
+        (set! (deref next-var) (+ var 1))
+        (ir.compiler-ir-instr-builder-push!
+          instrs
+          (ir.ir-binop var (Add) first (I64 (* part lanes)) (I64)))
+        (set! first (Var var))))
+    (CheckedAccess (deref (& access.data)) first lanes active access.elem-size)))
 
 ;; Whether an index of type TY is as wide as the length it is compared with. A check
 ;; must never read a narrower one: the upper bits of its register are unspecified.
