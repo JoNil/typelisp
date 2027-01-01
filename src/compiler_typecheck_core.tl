@@ -102974,26 +102974,56 @@
         [(cis.InternMaybeArenaPhaseRecord.Some _) false]
         [(cis.InternMaybeArenaPhaseRecord.No) true])]))
 
-;; Whether ENV's local real value binders use REGION as an arena's brand and no
-;; loan's, so no view in scope has its tag.
-(define (tc-arena-only-lifetime?
+;; Whether any real value binder in ENV uses REGION with USE.
+(define (tc-env-has-lifetime-use?
   [ctx : TcContext]
   [env : TcTypeEnv]
   [region : i64]
-  [owned? : bool]) : bool
+  [use : TcLifetimeUse]) : bool
   (match (tc-type-env-marker-step env)
-    [(Done) owned?]
-    [(Cache rest) (tc-arena-only-lifetime? ctx rest region owned?)]
+    [(Done) false]
+    [(Cache rest) (tc-env-has-lifetime-use? ctx rest region use)]
     [(Bind key ty rest)
-      (if (tc-env-value-binder-key? (tc-type-env-structural-session env) key)
-        (let
-          [used? (tc-type-lifetime-use? ctx (& ty) region (Brand) Nil)]
-          (and
-            (not (tc-type-lifetime-use? ctx (& ty) region (Reference) Nil))
-            (tc-arena-only-lifetime? ctx rest region (or owned? used?))))
-        (tc-arena-only-lifetime? ctx rest region owned?))]))
+      (or
+        (and
+          (tc-env-value-binder-key? (tc-type-env-structural-session env) key)
+          (tc-type-lifetime-use? ctx (& ty) region use Nil))
+        (tc-env-has-lifetime-use? ctx rest region use))]))
 
-;; Whether every outer region tag on TY is an arena-only lifetime in ENV.
+;; Whether REGION is directly active in ENV as a region marker or arena owner
+;; marker (unlike `tc-selected-arena-region?`, unbound generated brands and
+;; phases of absent arenas return false).
+(define (tc-env-active-arena-region? [env : TcTypeEnv] [region : i64]) : bool
+  (or
+    (tc-selected-region-marker? env region)
+    (and
+      tc-ordinary-arena-owner-seen?
+      (tc-arena-owner-active-id? env region (tc-ordinary-arena-owner-marker-id)))
+    (and
+      tc-atomic-arena-owner-seen?
+      (tc-arena-owner-active-id? env region (tc-atomic-arena-owner-marker-id)))))
+
+;; Whether REGION is an arena bound or active in ENV: an active region or arena
+;; owner marker, a `Brand` binder in ENV, or a phase of such an arena.
+(define (tc-env-bound-arena-region?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [region : i64]) : bool
+  (or
+    (tc-env-active-arena-region? env region)
+    (tc-env-has-lifetime-use? ctx env region (Brand))
+    (match (cis.intern-structural-session-arena-phase-record-for-raw
+      (tc-type-env-structural-session env)
+      region)
+      [(cis.InternMaybeArenaPhaseRecord.Some
+          (cis.InternArenaPhaseRecord.Region owner-id _))
+        (or
+          (tc-env-active-arena-region? env owner-id)
+          (tc-env-has-lifetime-use? ctx env owner-id (Brand)))]
+      [_ false])))
+
+;; Whether every outer region tag on TY is an enclosing arena-only lifetime in
+;; ENV (bound/active as an arena and used by no loan in ENV).
 (define (tc-outer-regions-arena-only?
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -103001,17 +103031,14 @@
   (match ty
     [(ast.AstType.Region region inner)
       (and
-        (tc-arena-only-lifetime?
-          ctx
-          env
-          region
-          (tc-selected-arena-region? env region))
+        (tc-env-bound-arena-region? ctx env region)
+        (not (tc-env-has-lifetime-use? ctx env region (Reference)))
         (tc-outer-regions-arena-only? ctx env (& (ast.ty-node-get inner))))]
     [_ true]))
 
-;; Keep only non-arena-only regions from REGIONS so a borrowed view tag cannot
-;; satisfy an inner arena tag in a declared lambda result via outlives.
-(define (tc-non-arena-only-regions
+;; Keep only non-arena regions from REGIONS so a distinct borrowed view tag
+;; cannot satisfy an arena tag in a declared lambda result via outlives.
+(define (tc-non-arena-regions
   [ctx : TcContext]
   [env : TcTypeEnv]
   [regions : TcNameIdList]) : TcNameIdList
@@ -103022,57 +103049,74 @@
       (let
         [region : i64 (tc-name-id-list-head cursor)]
         (unless
-          (tc-arena-only-lifetime?
-            ctx
-            env
-            region
-            (tc-selected-arena-region? env region))
+          (or
+            (tc-selected-arena-region? env region)
+            (tc-env-has-lifetime-use? ctx env region (Brand)))
           (set! out (tc-name-id-list-add out region))))
       (set! cursor (tc-name-id-list-rest cursor)))
     out))
 
-;; Reject any region tag in BODY-TY that could name a borrowed view unless RET
-;; names a non-arena-only region it can flow into, holds no references, is Copy,
-;; or TAG is an arena-only lifetime in ENV.
+;; Reject any unbound lambda-local arena tag in BODY-TY, and reject any region
+;; tag in BODY-TY that could name a borrowed view unless RET names it directly
+;; or names a non-arena region it can flow into, holds no references, is Copy,
+;; or TAG is an enclosing arena-only lifetime in ENV.
 (define (tc-lambda-return-tags-ok
   [ctx : TcContext]
   [env : TcTypeEnv]
   [ret : (& ret ast.AstType)]
   [body-id : i64]
   [body-ty : (& body-ty ast.AstType)]) : ResultTcUnit
-  (when
-    (or (not (tc-type-contains-reference? ret)) (tc-type-copyable-ref? ctx ret))
-    (return ResultTcUnit.Ok))
   (let
     [tags (tc-type-collect-names-into 0 body-ty 2 Nil Nil)]
-    [named
-      (tc-non-arena-only-regions
-        ctx
-        env
-        (tc-type-collect-names-into 0 ret 2 Nil Nil))]
-    (for [index (iterator.range 0 (tc-name-id-list-len tags))]
-      (let
-        [tag (tc-name-id-list-head (tc-name-id-list-skip tags index))]
-        (unless
-          (or
-            (tc-arena-only-lifetime?
-              ctx
-              env
-              tag
-              (tc-selected-arena-region? env tag))
-            (tc-region-can-flow-into-any env tag named false))
-          (return
-            (ResultTcUnit.Err
-              (tc-ctx-locate-error
-                ctx
-                body-id
-                (tc-kind-message
-                  (RegionEscape)
-                  (str_cat.str-cat
-                    "typecheck: the declared result does not name the view the lambda body gives; declare `(in "
-                    (tc-lifetime-name-render tag)
-                    " T)`"))))))))
-    ResultTcUnit.Ok))
+    (when (tc-name-id-list-empty? tags) (return ResultTcUnit.Ok))
+    (let
+      [copy-or-no-ref?
+        (or
+          (not (tc-type-contains-reference? ret))
+          (tc-type-copyable-ref? ctx ret))]
+      [ret-regions : TcNameIdList
+        (if copy-or-no-ref?
+          Nil
+          (tc-type-collect-names-into 0 ret 2 Nil Nil))]
+      [outlives-targets : TcNameIdList
+        (if copy-or-no-ref?
+          Nil
+          (tc-non-arena-regions ctx env ret-regions))]
+      (for [index (iterator.range 0 (tc-name-id-list-len tags))]
+        (let
+          [tag (tc-name-id-list-head (tc-name-id-list-skip tags index))]
+          [enclosing-arena? (tc-env-bound-arena-region? ctx env tag)]
+          (cond
+            [(and (tc-selected-arena-region? env tag) (not enclosing-arena?))
+              (return
+                (ResultTcUnit.Err
+                  (tc-ctx-locate-error
+                    ctx
+                    body-id
+                    (tc-kind-message
+                      (RegionEscape)
+                      "typecheck: cannot store region-tagged value into lambda return value; region value would escape"))))]
+            [copy-or-no-ref? unit]
+            [(or
+                (and
+                  enclosing-arena?
+                  (not (tc-env-has-lifetime-use? ctx env tag (Reference))))
+                (tc-name-id-list-contains ret-regions tag)
+                (tc-region-can-flow-into-any env tag outlives-targets false))
+              unit]
+            [else
+              (return
+                (ResultTcUnit.Err
+                  (tc-ctx-locate-error
+                    ctx
+                    body-id
+                    (tc-kind-message
+                      (RegionEscape)
+                      (str_cat.str-cat
+                        "typecheck: the declared result does not name the view the lambda body gives; declare `(in "
+                        (tc-lifetime-name-render tag)
+                        " T)`")))))])))
+      ResultTcUnit.Ok)))
 
 (define (tc-lambda-return-type
   [ctx : TcContext]

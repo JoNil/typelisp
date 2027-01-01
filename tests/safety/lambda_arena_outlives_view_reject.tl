@@ -62,10 +62,60 @@
         (deref s.n))]
     [_ 90]))
 
+(define (with-arena-mixed-ref-view [g : (& x (G p))]) : i64
+  (with-arena
+    z
+    (let
+      [b (box (cast 1 : i64))]
+      [d (& (deref b))]
+      [_f : (-> (in z (Box (&mut p V))))
+        (lambda () : (in z (Box (&mut p V)))
+          (begin
+            d
+            g.b))]
+      1)))
+
+(define (with-arena-mixed-ref-return-view [g : (& x (G p))]) : i64
+  (with-arena
+    z
+    (let
+      [b (box (cast 1 : i64))]
+      [d (& (deref b))]
+      [_f : (-> (in z (Box (&mut p V))))
+        (lambda () : (in z (Box (&mut p V)))
+          (return
+            (begin
+              d
+              g.b)))]
+      1)))
+
+(define (in-arena-mixed-ref-view [g : (& x (G p))]) : i64
+  (let
+    [o (arena.make)]
+    (in-arena
+      o
+      (let
+        [b (box (cast 1 : i64))]
+        [d (& (deref b))]
+        [_f : (-> (in o (Box (&mut p V))))
+          (lambda () : (in o (Box (&mut p V)))
+            (begin
+              d
+              g.b))]
+        1))))
+
 (define (main) : i64
   (let
     [v (V.A (S (box 7) 1))]
     [g (G (box (&mut v)) 1)]
     (+
       (with-arena-view (& g))
-      (+ (in-arena-view (& g)) (with-arena-return-view (& g))))))
+      (+
+        (in-arena-view (& g))
+        (+
+          (with-arena-return-view (& g))
+          (+
+            (with-arena-mixed-ref-view (& g))
+            (+
+              (with-arena-mixed-ref-return-view (& g))
+              (in-arena-mixed-ref-view (& g)))))))))
