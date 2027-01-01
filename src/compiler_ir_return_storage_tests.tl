@@ -531,7 +531,9 @@
 (define (malformed-indirect-type-rejected?) : bool
   (let
     [source : ir.CompilerIrFunction
-      (caller "" (private-body "%4 = call_c* %6([sret arg 0] %3) : u64"))]
+      (caller
+        ""
+        (private-body "%4 = call_c* %6([sret arg 0] %3) : (-> u64 u64)"))]
     [context : ir.CompilerIrReturnStorageIndex (catalog 2)]
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     (match source
@@ -549,7 +551,7 @@
           [facts : (storage.StorageFacts blocks params)
             (storage.facts bases (& params) abi (& blocks) vars)]
           [instruction : ir.CompilerIrInstr
-            (irt.instr "%4 = call_c* %6([sret arg 0] %3) : u64")]
+            (irt.instr "%4 = call_c* %6([sret arg 0] %3) : (-> u64 u64)")]
           (=
             (proof-code
               (storage.instruction-proof bases context facts instruction))
@@ -626,29 +628,29 @@
         (case?
           2
           "f=%6:(CFunc non-null (-> SretValue))"
-          (private-body "%4 = call_c* %6([sret arg 0] %3) : u64")
+          (private-body "%4 = call_c* %6([sret arg 0] %3) : (-> u64 u64)")
           1))
       14]
     [(not
         (case?
           2
           "f=%6:(CFunc non-null (-> i64))"
-          (private-body "%4 = call_c* %6([sret arg 0] %3) : u64")
+          (private-body "%4 = call_c* %6([sret arg 0] %3) : (-> u64 u64)")
           -1))
       15]
     [(not
         (case?
           2
           "f=%6:u64"
-          (private-body "%4 = call_c* %6([sret arg 0] %3) : u64")
+          (private-body "%4 = call_c* %6([sret arg 0] %3) : (-> u64 u64)")
           -1))
       16]
     [(not
         (case?
           2
           "f=%6:(CFunc nullable (-> SretValue))"
-          (private-body "%4 = call_c* %6([sret arg 0] %3) : u64")
-          -1))
+          (private-body "%4 = call_c* %6([sret arg 0] %3) : (-> u64 u64)")
+          1))
       17]
     [(not
         (case?
@@ -662,7 +664,7 @@
           2
           "f=%6:u64"
           (private-body
-            "%7 = cast %6 : u64 to (CFunc non-null (-> SretValue))\n%4 = call_c* %7([sret arg 0] %3) : u64")
+            "%7 = cast %6 : u64 to (CFunc non-null (-> SretValue))\n%4 = call_c* %7([sret arg 0] %3) : (-> u64 u64)")
           0))
       19]
     [(not
@@ -717,7 +719,7 @@
         (case?
           4
           "f=%6:(CFunc non-null (-> SretValue))"
-          (private-body "%4 = call_c* %6([sret arg 0] %3) : u64")
+          (private-body "%4 = call_c* %6([sret arg 0] %3) : (-> u64 u64)")
           -1))
       33]
     [(not
@@ -725,7 +727,7 @@
           5
           ""
           (private-body
-            "%6 = load &@make : (CFunc non-null (-> SretValue))\n%4 = call_c* %6([sret arg 0] %3) : u64")
+            "%6 = load &@make : (CFunc non-null (-> SretValue))\n%4 = call_c* %6([sret arg 0] %3) : (-> u64 u64)")
           1))
       35]
     [(not
@@ -736,14 +738,14 @@
           6
           ""
           (private-body
-            "%6 = load &@make : (CFunc non-null (-> SretValue))\n%4 = call_c* %6([sret arg 0] %3) : u64")
-          -1))
+            "%6 = load &@make : (CFunc nullable (-> SretValue))\n%4 = call_c* %6([sret arg 0] %3) : (-> u64 u64)")
+          1))
       37]
     [(not
         (case?
           5
           "f=%6:(CFunc non-null (-> SretValue))"
-          (private-body "%4 = call_c* %6([sret arg 0] %3) : u64")
+          (private-body "%4 = call_c* %6([sret arg 0] %3) : (-> u64 u64)")
           1))
       38]
     [(not (malformed-indirect-type-rejected?)) 39]
@@ -751,7 +753,7 @@
         (case?
           7
           "f=%6:(CFunc non-null (-> SretValue))"
-          (private-body "%4 = call_c* %6([sret arg 0] %3) : u64")
+          (private-body "%4 = call_c* %6([sret arg 0] %3) : (-> u64 u64)")
           1))
       40]
     [(not (case? 7 "" (private-body "%4 = call make([sret arg 0] %3) : u64") 1))

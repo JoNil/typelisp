@@ -1607,7 +1607,7 @@
         indirect
         (& payload.callee)
         (& payload.args)
-        (type-code x (& payload.ty))
+        (type-code x (& (ir.compiler-ir-c-call-result payload)))
         -1)]
     [(or (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _))
       (unsupported! x -1 "C aggregate result")]

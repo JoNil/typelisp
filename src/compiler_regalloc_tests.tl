@@ -6537,7 +6537,7 @@
         (irt.func
           "function @memory_struct_arg_prefs(f=%0:i64, s=%1:i64, a=%2:i64, b=%3:i64) -> i64 vars 5 {
        entry:
-         %4 = call_c* %0(%1, 24, unit, %2, %3) : i64
+         %4 = call_c* %0(%1, 24, unit, %2, %3) : (-> __tl_internal_abi_mem_s24__S i64 i64 i64)
          return %4
        }")]
       [identity-coalesce (compiler-reg-test-identity-coalesce 5)]
@@ -9278,7 +9278,7 @@
         [indirect-c-call-caller-unsafe : live.CompilerLiveI64Set
           (reg.compiler-reg-group-pair-caller-unsafe-instr
             (live.compiler-live-set-empty)
-            (& (irt.instr "%1 = call_c* %2(%0) : i64")))]
+            (& (irt.instr "%1 = call_c* %2(%0) : (-> i64 i64)")))]
         [shadow-cost : i64
           (compiler-reg-test-group-pair-register-cost
             assignments
@@ -14088,7 +14088,7 @@
     (array
       "%6 = call use(%5, %0, %3, %2, %4) : i64"
       "%6 = call* %1(%5, %0, %3, %2, %4) : i64"
-      "%6 = call_c* %1(%5, %0, %3, %2, %4) : i64")]
+      "%6 = call_c* %1(%5, %0, %3, %2, %4) : (-> f32 String f64 i64 i64 i64)")]
     (let
       [indirect? : bool (string.contains call "%1")]
       [func
@@ -19016,10 +19016,16 @@
     (cond
       [(= k 0) (ir.ir-call 1 symbol args (I64))]
       [(= k 1) (ir.ir-instr-call-indirect 1 callee args (I64) (Unit))]
-      [(= k 2) (ir.ir-instr-call-indirect-c 1 callee args (I64))]
+      [(= k 2)
+        (ir.ir-instr-call-indirect-c 1 callee args (ir.ir-type-pack (I64)))]
       [(= k 3) (ir.ir-instr-call-cabi-store-result callee symbol args slots)]
       [(= k 4)
-        (ir.ir-instr-call-indirect-cabi-store-result (Var 1) callee args slots)]
+        (ir.ir-instr-call-indirect-cabi-store-result
+          (Var 1)
+          callee
+          args
+          slots
+          (ir.ir-type-pack (Unit)))]
       [(= k 5)
         (ir.ir-instr-spmd-call-with-origin
           symbol
@@ -25089,7 +25095,7 @@ entry:
       (array
         "%5 = call g(%0) : i64"
         "%5 = call* %1(%0) : i64"
-        "%5 = call_c* %1(%0) : i64"
+        "%5 = call_c* %1(%0) : (-> i64 i64)"
         "%5 = syscall(60, %0)"
         "%5 = cpuid 7, 0 word 1"
         "%5 = xgetbv 0")]

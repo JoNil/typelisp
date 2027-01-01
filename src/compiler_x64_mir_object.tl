@@ -238,8 +238,7 @@
 ;; = load and store of the current arena (`mir-emit-tls-arena!`). On ELF, 5 loads
 ;; a thread-local variable into `dst`, 6 stores `src2` in it and 7 takes its
 ;; address in `dst`; `src1` is `mir-rip-reg`, `imm` names the variable and has no
-;; offset. For a shared object the store has a second form, through register `dst`:
-;; `mir-no-reg` in an executable.
+;; offset.
 (define mir-op-sys : i64
   59)
 
@@ -2151,8 +2150,8 @@
         [n : i64 units.len]
         [data : (Ptr u8) (string-data legacy-asm)]
         [length : i64 (string.string-length legacy-asm)]
-        ;; Collect skip ranges (bundle, literal) in `legacy-asm` and record
-        ;; bundle fragment ranges so chains through runtime text and MIR stay
+        ;; Collect the skip ranges (bundles) in `legacy-asm` and record bundle
+        ;; fragment ranges so chains through runtime text and MIR stay
         ;; transitively live.
         [skip-starts : mir_i64s.Vec (mir_i64s.new)]
         [skip-ends : mir_i64s.Vec (mir_i64s.new)]
@@ -2198,26 +2197,6 @@
                   (mir_i64s.push-ref! (&mut opt-starts) bundle-start)
                   (mir_i64s.push-ref! (&mut opt-ends) pos))
                 (set! bundle-start pos)]
-              [(and
-                (= open-kind 0)
-                (mir-prune-has-prefix?
-                  data
-                  pos
-                  end
-                  "# typelisp literal bundle begin\n"))
-                (set! open-kind 3)
-                (set! open-start pos)]
-              [(and
-                (= open-kind 3)
-                (mir-prune-has-prefix?
-                  data
-                  pos
-                  end
-                  "# typelisp literal bundle end\n"))
-                (mir_i64s.push-ref! (&mut skip-starts) open-start)
-                (mir_i64s.push-ref! (&mut skip-ends) end)
-                (set! open-kind 0)
-                (set! open-start -1)]
               [else unit])
             (set! pos end)))
         (when (!= open-kind 0) (return unit))
@@ -4163,7 +4142,6 @@
 (define (mir-tls-symbol-code [ins : (& MirInstr)]) : (Tuple MirCode MirCode)
   (let
     [dst : i64 (cast ins.dst : i64)]
-    [src2 : i64 (cast ins.src2 : i64)]
     [first (mir-code-new)]
     [second (mir-code-new)]
     (cond
@@ -4171,16 +4149,10 @@
         ;; movq %fs:sym@tpoff, dst
         (set! first (mir-tls-absolute-code 0x8b dst))
         (set! first.fixup-at 5)]
-      [(and (= (cast ins.cc : i64) 6) (= dst mir-no-reg))
-        ;; movq src2, %fs:sym@tpoff
-        (set! first (mir-tls-absolute-code 0x89 src2))
-        (set! first.fixup-at 5)]
       [(= (cast ins.cc : i64) 6)
-        ;; movq sym@gottpoff(%rip), dst; movq src2, %fs:(dst)
-        (mir-code-mem! (&mut first) 8 0 0x8b dst false -1 mir-no-reg 0 0)
-        (mir-code-byte! (&mut second) 0x64)
-        (mir-code-mem! (&mut second) 8 0 0x89 src2 false dst mir-no-reg 0 0)
-        (when (= dst src2) (set! first.valid false))]
+        ;; movq src2, %fs:sym@tpoff
+        (set! first (mir-tls-absolute-code 0x89 (cast ins.src2 : i64)))
+        (set! first.fixup-at 5)]
       [(= (cast ins.cc : i64) 7)
         ;; movq %fs:0, dst; addq $sym@tpoff, dst
         (set! first (mir-tls-absolute-code 0x8b dst))
@@ -4200,8 +4172,6 @@
     [parts (mir-tls-symbol-code ins)]
     [first (tuple-ref parts 0)]
     [second (tuple-ref parts 1)]
-    [scratch? : bool
-      (and (= (cast ins.cc : i64) 6) (!= (cast ins.dst : i64) mir-no-reg))]
     (unless
       (and
         first.valid
@@ -4219,16 +4189,12 @@
             (& code.bytes)
             code.len
             code.fixup-at
-            (if scratch?
-              (PcRelative)
-              (SignedAbsolute))
+            (SignedAbsolute)
             (sym.named!
               (&mut image.table)
               (& (array-ref fn-syms.slots (mir-instr-sym ins))))
             0
-            (if scratch?
-              "GOTTPOFF"
-              "TPOFF")))))
+            "TPOFF"))))
     (Ok unit)))
 
 (define (mir-emit-instr!

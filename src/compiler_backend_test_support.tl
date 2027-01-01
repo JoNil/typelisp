@@ -1,6 +1,7 @@
 ;; compiler_backend_test_support.tl - Backend helpers that only tests use:
 ;; lowering a source for one target, planning the runtime for a hand-built
 ;; program, and reading the sizes of the retained backend caches.
+(import compiler_ast_types)
 (import compiler_backend as backend)
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_data as be_data)
@@ -12,12 +13,27 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_ir_types)
 (import compiler_lower)
+(import compiler_x64_mir_entry as mir_entry)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_print as mir_print)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
 (import stdlib.string)
 (import stdlib.text_buf)
+
+;; The typed MIR functions of the Linux runtime, printed.
+(define (compiler-backend-test-linux-mir-runtime
+  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]) : String
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    (mir_entry.commit-linux-runtime!
+      sink
+      features
+      false
+      false
+      ".L_tl_null_arena")
+    (mir_print.mir-object-unit-print-asm
+      (& (mir_obj.mir-data-sink-finish sink (text_buf.empty))))))
 
 (define (compiler-backend-lower-source-for-target
   [src : String]
@@ -270,6 +286,56 @@
           member?)
         (runtime_windows.compiler-backend-runtime-emit-externs! sink features)])
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
+
+;; The typed string literals of a Linux program or library object, printed.
+(define (compiler-backend-string-rodata-text
+  [strings : be_state.BackendStringSeq]
+  [sectioned : bool]) : String
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    (be_data.compiler-backend-emit-string-rodata! sink strings sectioned)
+    (let
+      [unit-out (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (mir_print.mir-object-unit-print-asm (& unit-out)))))
+
+;; The typed bytes literals ITEMS of a Linux object, printed.
+(define (compiler-backend-bytes-data-text
+  [items : (& be_state.BackendStringSeq)]
+  [descs : (& be_state.BackendStringSet)]) : String
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    (be_data.compiler-backend-emit-bytes-data! sink items descs)
+    (let
+      [unit-out (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (mir_print.mir-object-unit-print-asm (& unit-out)))))
+
+;; The bytes literal BYTES of a Linux object with its descriptor, printed.
+(define (compiler-backend-bytes-literal-text [bytes : (& str)]) : String
+  (let
+    [descs (be_state.compiler-backend-string-set-new 1)]
+    [items : be_state.BackendStringSeq
+      (be_state.BackendStringSeq (__tl_make-array (string.copy bytes)) 1)]
+    (be_state.compiler-backend-string-set-add! (&mut descs) (string.copy bytes))
+    (compiler-backend-bytes-data-text (& items) (& descs))))
+
+;; The typed initializer INIT of a Linux global of type TY, printed.
+(define (compiler-backend-global-init-text
+  [bases : i64]
+  [ty : (& compiler_ast_types.AstType)]
+  [init : (& compiler_ir_types.CompilerIrGlobalInit)]
+  [index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    [section : mir_obj.MirSectionSpec (mir_obj.MirSectionSpec.Data)]
+    [emitted
+      (be_data.compiler-backend-emit-global-init! sink bases ty init index)]
+    (mir_obj.mir-data-sink-end-unit! sink (& section) 0 start)
+    (let
+      [unit-out (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (match emitted
+        [(Ok _) (Ok (mir_print.mir-object-unit-print-asm (& unit-out)))]
+        [(Err message) (Err message)]))))
 
 (define (compiler-backend-runtime-data-text
   [target : be_state.CompilerBackendTarget]
