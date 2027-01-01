@@ -2433,8 +2433,9 @@ Reference types are lifetime-bearing:
   The same exclusivity rules apply to direct mutation of a borrowed global.
   A call that may read a global (directly or through its callees) conflicts
   with a live `&mut` of that global or any part of it; only deriving a raw
-  pointer from the global (`ptr-addr-of`, array data) inside `unsafe` is
-  exempt.
+  pointer inside `unsafe` is exempt: `ptr-addr-of` of the global or a field of
+  it, and the data of an array that is the global itself. The data of an array
+  in a field is a read of the global.
   Borrows end at their last use under the non-lexical lifetime rule below.
 - Array operations accept reference receivers: `array-ref` reads through an
   immutable or mutable array reference, and `(set! (array-ref place index)
