@@ -5,6 +5,7 @@
 (import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.io)
+(import stdlib.thread)
 (import compiler_parse_core as parser)
 (import compiler_ast_types as ast)
 (import compiler_binary_data as binary_data)
@@ -7613,6 +7614,47 @@
   [path : String]
   [seen : sym_i64_env.SymI64Env]) : load.ResultCompilerLoadWithPaths
   (load.compiler-load-file-with-paths-and-roots (& path) seen (& (svec.new))))
+
+(define (compiler-load-import-run-worker [_ : i64]) : i64
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (match (compiler-load-file-with-paths
+    "target/cl_import_run/entry.tl"
+    (sym_i64_env.sym-i64-empty))
+    [(Err _) -1]
+    [(Ok decls _ _ seen)
+      (if (and
+        (compiler-load-test-seen-contains? seen "leaf")
+        (compiler-load-decl-list-has-import-alias? decls "leaf" "x"))
+        0
+        -1)]))
+
+(test
+  compiler-load-consecutive-imports-on-worker-stack
+  (load.compiler-load-test-mkdir "target/cl_import_run")
+  (compiler-load-write-file-text
+    "target/cl_import_run/leaf.tl"
+    "(module leaf)\n(define (value) : i64 0)")
+  (let
+    [source (byte_buf.new)]
+    (for [_ (iterator.range 0 90)]
+      (set!
+        source
+        (byte_buf.append-bytes
+          source
+          (byte_buf.str-as-bytes "(import leaf as x)\n"))))
+    (compiler-load-write-file-text
+      "target/cl_import_run/entry.tl"
+      (str_cat.str-cat
+        (byte_buf.to-string source)
+        "(define (main) : i64 (x.value))")))
+  (match (unsafe
+    (thread.spawn compiler-load-import-run-worker 0))
+    [(ThreadSpawnErr message) (io.panic message)]
+    [(ThreadSpawnOk worker)
+      (match (unsafe
+        (thread.join worker))
+        [(ThreadJoinOk 0) unit]
+        [_ (io.panic "compiler-load: consecutive imports lost their alias")])]))
 
 (define (compiler-load-session-state-embedded-stdlib-module-id?
   [state : (& state load.CompilerLoadSessionState)]

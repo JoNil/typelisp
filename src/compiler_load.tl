@@ -16608,18 +16608,33 @@
               ""))))
       (& (cdiag.CompilerDiagnosticSomeString "imported here")))))
 
-(define (compiler-load-walk-import
+(defenum CompilerLoadImportReplay
+  (Loaded)
+  (Deferred bool i64 sym_i64_env.SymI64Env String String i64))
+
+(defstruct CompilerLoadImportRows
+  (validated ast.AstMaybeModuleName)
+  (decls ast.AstDeclList)
+  (paths ast.AstDeclPathList)
+  (modules ast.AstDeclModuleList)
+  (replay CompilerLoadImportReplay))
+
+(defenum ResultCompilerLoadPreparedImport
+  (:must-use)
+  (Ok CompilerLoadResolvedImport CompilerLoadImportRows sym_i64_env.SymI64Env)
+  (Partial sym_i64_env.SymI64Env)
+  (Err (Box cdiag.CompilerDiagnostic)))
+
+(define (compiler-load-prepare-import
   [state : (&mut state CompilerLoadSessionState)]
   [walk : (& (CompilerLoadTraversalContext path roots root source deps scan))]
   [scope : (& (CompilerLoadDeclScope name))]
-  [decls : (& ast.AstDeclList)]
-  [index : i64]
   [seen : sym_i64_env.SymI64Env]
   [import-kind : (& ast.AstImportKind)]
   [path : (& str)]
   [expected : ast.AstMaybeModuleName]
   [import-alias : ast.AstMaybeImportAlias]
-  [span : (& ast.AstSourceSpan)]) : ResultCompilerLoadWithPaths
+  [span : (& ast.AstSourceSpan)]) : ResultCompilerLoadPreparedImport
   (let
     [origin (compiler-load-importer-origin walk.path walk.path-id)]
     [file (ci.intern-str walk.path-id)]
@@ -16654,8 +16669,7 @@
             (ast.clone-ast-source-span span)
             ImportResolution
             message)
-          (return
-            (compiler-load-walk-decls state walk scope decls (+ index 1) seen))])]
+          (return (Partial seen))])]
     [seen (compiler-load-import-nameless-entry! state seen (&mut import))]
     [resolved : String import.resolved]
     [kind : ast.AstImportKind import.kind]
@@ -16862,7 +16876,7 @@
           (& origin)
           (ast.clone-ast-source-span span)
           (& resolved))
-          (compiler-load-walk-decls state walk scope decls (+ index 1) seen)
+          (Partial seen)
           (Err (compiler-load-imported-here diag (& origin) span)))]
       [(Ok imported-decls imported-paths imported-modules import-seen)
         (let
@@ -16909,38 +16923,81 @@
                       (compiler-load-missing-selected-item-message
                         import-path
                         kind)))))))
-          (match (compiler-load-walk-decls
-            state
-            walk
-            scope
-            decls
-            (+ index 1)
-            import-seen)
-            [(Err diag) (Err diag)]
-            [(Ok rest-decls rest-paths rest-modules rest-seen)
-              (compiler-load-surface-import-declared!
-                state
-                walk.path-id
-                scope.module-id
-                alias
-                expected-module
-                validated)
-              (when
-                skip?
+          (Ok
+            (CompilerLoadResolvedImport
+              resolved
+              kind
+              import-path
+              expected-module
+              alias)
+            (CompilerLoadImportRows
+              validated
+              imported-decls
+              imported-paths
+              imported-modules
+              (if skip?
+                (Deferred
+                  package?
+                  resolved-id
+                  cfgs
+                  fallback
+                  source-fallback
+                  hint)
+                (Loaded)))
+            import-seen))])))
+
+(define (compiler-load-prepend-import
+  [state : (& CompilerLoadSessionState)]
+  [walk : (& (CompilerLoadTraversalContext path roots root source deps scan))]
+  [scope : (& (CompilerLoadDeclScope name))]
+  [decls : (& ast.AstDeclList)]
+  [index : i64]
+  [span : (& ast.AstSourceSpan)]
+  [import : CompilerLoadResolvedImport]
+  [rows : (& CompilerLoadImportRows)]
+  [rest : ResultCompilerLoadWithPaths]) : ResultCompilerLoadWithPaths
+  (match rest
+    [(Err diag) (Err diag)]
+    [(Ok rest-decls rest-paths rest-modules rest-seen)
+      (let
+        [alias import.alias]
+        [expected-module import.expected-module]
+        [validated (ast.clone-ast-maybe-module-name (& rows.validated))]
+        (compiler-load-surface-import-declared!
+          state
+          walk.path-id
+          scope.module-id
+          alias
+          expected-module
+          validated)
+        (let
+          [skip?
+            (match (& rows.replay)
+              [(Loaded) false]
+              [(Deferred
+                  package?
+                  resolved-id
+                  cfgs
+                  fallback
+                  source-fallback
+                  hint)
                 (let
                   [empty : String ""]
                   (compiler-load-session-state-lazy-import-record-skip! state)
                   (compiler-load-session-state-deferred-import-record!
                     state
                     package?
-                    (& resolved)
+                    (& import.resolved)
                     resolved-id
-                    (& import-path)
+                    (& import.module-name)
                     expected-module
                     (if package?
                       (& empty)
                       walk.root)
-                    cfgs
+                    (sym_i64_env.SymI64Env
+                      cfgs.store-address
+                      cfgs.head
+                      cfgs.key-bloom)
                     scope.source-module
                     scope.source-module-id
                     (if package?
@@ -16949,51 +17006,49 @@
                     (if package?
                       walk.source-root
                       (& empty))
-                    (& fallback)
-                    (& source-fallback)
-                    hint)))
-              (let
-                [after-decls
-                  (compiler-load-decls-after-import
-                    kind
-                    resolved
-                    validated
-                    alias
-                    (ast.clone-ast-source-span span)
-                    scope.source-module
-                    scope.source-module-id
-                    decls
-                    index
-                    (& imported-decls)
-                    rest-decls)]
-                [after-paths
-                  (compiler-load-paths-after-import
-                    (string.copy walk.path)
-                    walk.path-id
-                    scope.owner-id
-                    scope.marker-owner-id
-                    alias
-                    (& imported-decls)
-                    rest-paths)]
-                [after-modules
-                  (compiler-load-modules-after-import
-                    scope.row-module-id
-                    alias
-                    imported-decls
-                    rest-modules)]
-                (if skip?
-                  (Ok after-decls after-paths after-modules rest-seen)
-                  (Ok
-                    (compiler-load-decl-list-append-onto
-                      (& imported-decls)
-                      after-decls)
-                    (compiler-load-decl-path-list-append-onto
-                      (& imported-paths)
-                      after-paths)
-                    (compiler-load-decl-module-list-append-onto
-                      (& imported-modules)
-                      after-modules)
-                    rest-seen)))]))])))
+                    fallback
+                    source-fallback
+                    hint)
+                  true)])]
+          [after-decls
+            (compiler-load-decls-after-import
+              import.kind
+              import.resolved
+              validated
+              alias
+              (ast.clone-ast-source-span span)
+              scope.source-module
+              scope.source-module-id
+              decls
+              index
+              (& rows.decls)
+              rest-decls)]
+          [after-paths
+            (compiler-load-paths-after-import
+              (string.copy walk.path)
+              walk.path-id
+              scope.owner-id
+              scope.marker-owner-id
+              alias
+              (& rows.decls)
+              rest-paths)]
+          [after-modules
+            (compiler-load-modules-after-import
+              scope.row-module-id
+              alias
+              rows.decls
+              rest-modules)]
+          (if skip?
+            (Ok after-decls after-paths after-modules rest-seen)
+            (Ok
+              (compiler-load-decl-list-append-onto (& rows.decls) after-decls)
+              (compiler-load-decl-path-list-append-onto
+                (& rows.paths)
+                after-paths)
+              (compiler-load-decl-module-list-append-onto
+                (& rows.modules)
+                after-modules)
+              rest-seen))))]))
 
 (define (compiler-load-walk-head
   [state : (&mut state CompilerLoadSessionState)]
@@ -17071,19 +17126,47 @@
           "")
         (unless
           (compiler-load-macro-import-kind? kind)
-          (return
-            (compiler-load-walk-import
-              state
-              walk
-              scope
-              decls
-              index
-              seen
-              kind
-              path
-              expected
-              alias
-              span)))]
+          (match (compiler-load-prepare-import
+            state
+            walk
+            scope
+            seen
+            kind
+            path
+            expected
+            alias
+            span)
+            [(Err diag) (return (Err diag))]
+            [(Partial next-seen)
+              (return
+                (compiler-load-walk-decls
+                  state
+                  walk
+                  scope
+                  decls
+                  (+ index 1)
+                  next-seen))]
+            [(Ok import rows next-seen)
+              (let
+                [rest
+                  (compiler-load-walk-decls
+                    state
+                    walk
+                    scope
+                    decls
+                    (+ index 1)
+                    next-seen)]
+                (return
+                  (compiler-load-prepend-import
+                    state
+                    walk
+                    scope
+                    decls
+                    index
+                    span
+                    import
+                    (& rows)
+                    rest)))]))]
       [(or (IncludeStr name path) (IncludeStrComptime name path)
            (IncludeStrLzss name path) (IncludeBin name path))
         (let
@@ -17154,39 +17237,41 @@
   [seen : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
   (let
     [cursor (+ index (compiler-load-decl-ordinary-run-length-from decls index))]
-    (match (compiler-load-walk-head state walk scope decls cursor seen)
-      [(Err diag) (Err diag)]
-      [(Ok rest-decls rest-paths rest-modules rest-seen)
-        (while (> cursor index)
-          (-= cursor 1)
-          (set!
-            rest-decls
-            (match (& walk.route)
-              [(OrdinaryFile _)
-                (compiler-load-decl-list-prepend-row-from-source
-                  decls
-                  cursor
-                  rest-decls)]
-              [(PackageFile _)
-                (compiler-load-decl-list-prepend-from-source
-                  (ast.clone-ast-decl
-                    (ast.ast-decl-list-ref-borrowed decls cursor))
-                  decls
-                  cursor
-                  rest-decls)]))
-          (set!
-            rest-paths
-            (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-              (string.copy walk.path)
-              scope.owner-id
-              walk.path-id
-              rest-paths))
-          (set!
-            rest-modules
-            (ast.ast-decl-module-list-prepend-builder-id
-              scope.row-module-id
-              rest-modules)))
-        (Ok rest-decls rest-paths rest-modules rest-seen)])))
+    (if (= cursor index)
+      (compiler-load-walk-head state walk scope decls index seen)
+      (match (compiler-load-walk-head state walk scope decls cursor seen)
+        [(Err diag) (Err diag)]
+        [(Ok rest-decls rest-paths rest-modules rest-seen)
+          (while (> cursor index)
+            (-= cursor 1)
+            (set!
+              rest-decls
+              (match (& walk.route)
+                [(OrdinaryFile _)
+                  (compiler-load-decl-list-prepend-row-from-source
+                    decls
+                    cursor
+                    rest-decls)]
+                [(PackageFile _)
+                  (compiler-load-decl-list-prepend-from-source
+                    (ast.clone-ast-decl
+                      (ast.ast-decl-list-ref-borrowed decls cursor))
+                    decls
+                    cursor
+                    rest-decls)]))
+            (set!
+              rest-paths
+              (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
+                (string.copy walk.path)
+                scope.owner-id
+                walk.path-id
+                rest-paths))
+            (set!
+              rest-modules
+              (ast.ast-decl-module-list-prepend-builder-id
+                scope.row-module-id
+                rest-modules)))
+          (Ok rest-decls rest-paths rest-modules rest-seen)]))))
 
 (define (compiler-load-program-with-paths-and-roots-expect-cfg
   [path : (& path str)]
