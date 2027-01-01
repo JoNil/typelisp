@@ -4043,7 +4043,6 @@
             [(= (cast ins.cc : i64) 3) 13]
             [(= (cast ins.cc : i64) 4) 14]
             [else 0]))]
-      [(mir-got-access? ins) (mir-codes-length (& (mir-got-code ins)))]
       [(or
           (= opcode mir-op-jmp)
           (= opcode mir-op-jcc)
@@ -4056,7 +4055,9 @@
         (let
           [code (mir-code-new)]
           (mir-encode-instr! (&mut code) ins)
-          code.len)])))
+          (if (and (>= code.fixup-at 0) (mir-got-access? ins))
+            (mir-codes-length (& (mir-got-code ins)))
+            code.len))])))
 
 ;; Local label `k` (rebased to a unit-wide label count at commit).
 (define (mir-local-name [k : i64]) : String
@@ -4294,14 +4295,6 @@
         (mir-emit-tls-arena! image ins)]
       [(and (= opcode mir-op-sys) (> (cast ins.cc : i64) 4))
         (mir-emit-tls-symbol! image ins fn-syms)]
-      [(mir-got-access? ins)
-        (mir-emit-codes!
-          image
-          (& (mir-got-code ins))
-          (sym.named!
-            (&mut image.table)
-            (& (array-ref fn-syms.slots (mir-instr-sym ins))))
-          "GOTPCREL")]
       [(= opcode mir-op-jmp)
         (asm.emit-branch-direct! image 0xeb (array-ref block-labels ins.imm))]
       [(= opcode mir-op-label)
@@ -4347,6 +4340,16 @@
                 (str_cat.str-cat
                   "mir: unencodable instruction opcode "
                   (string.int->string opcode)))))
+          (when
+            (and (>= code.fixup-at 0) (mir-got-access? ins))
+            (return
+              (mir-emit-codes!
+                image
+                (& (mir-got-code ins))
+                (sym.named!
+                  (&mut image.table)
+                  (& (array-ref fn-syms.slots (mir-instr-sym ins))))
+                "GOTPCREL")))
           (asm.emit-code!
             image
             (& code.bytes)

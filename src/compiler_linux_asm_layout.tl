@@ -791,6 +791,7 @@
     (let
       [at : i64 s.raw.len]
       [field-off : i64 (+ (- at s.start) field-at)]
+      [kind : i64 9]
       [i : i64 0]
       (while (< i len)
         (set! (array-ref s.raw.slots (+ at i)) (array-ref bytes i))
@@ -806,7 +807,9 @@
             (not (string.eq modifier "IMGREL")))
           (let
             [_got (sym.intern! (&mut image.table) "_GLOBAL_OFFSET_TABLE_")]
-            unit))
+            (when
+              (string.eq modifier "GOTPCREL")
+              (set! kind (gotpcrel-type (& s.raw) at (+ at field-at))))))
         (fields.push-ref!
           (&mut s.fixups)
           (Field
@@ -814,9 +817,7 @@
             field-off
             4
             (- len field-at)
-            (if (string.eq modifier "GOTPCREL")
-              (gotpcrel-type (& s.raw) at (+ at field-at))
-              9)
+            kind
             intent
             (sym.Expression sym-id -1 addend (string.copy modifier)))))
       (Ok unit))))
