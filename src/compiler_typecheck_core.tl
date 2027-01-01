@@ -80353,6 +80353,81 @@
         [(Some want) (tc-expr-with-expected-or-actual-id ctx env init-id want)]
         [(No) (tc-expr-id ctx env init-id)])]))
 
+;; A direct lambda `(lambda (...) : R ...)` whose declared return type carries
+;; no region tags may allocate in an active atomic arena owner, with
+;; `tc-lambda-return-type` and `tc-selected-preserve-exit-flow-atomic-regions`
+;; preserving those outer owner tags on its inferred return type (#9262, #9442).
+;; When a `let` binding annotates that direct lambda with an untagged function
+;; signature, strip only those outer active atomic-arena owner tags for the
+;; annotation check when they do not appear in the lambda's parameters; the
+;; bound variable still keeps `init-ty` with its preserved region tags.
+(define (tc-let-binding-strip-direct-lambda-atomic-return-regions
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [init-id : i64]
+  [init-ty : (& init-ty ast.AstType)]
+  [want : (& want ast.AstType)]) : ast.AstMaybeType
+  (let
+    [sem-id : i64 (tc-context-semantic-id (& ctx) init-id)]
+    (if (< sem-id 0)
+      ast.AstMaybeType.No
+      (match (tc-context-expr-get ctx sem-id)
+        [(ast.AstExpr.Lambda lambda-box)
+          (match (deref lambda-box)
+            [(ast.AstLambda.Lambda _ maybe-ret _)
+              (let
+                [declared-untagged? : bool
+                  (match maybe-ret
+                    [(ast.AstMaybeType.No) true]
+                    [(ast.AstMaybeType.Some ret)
+                      (not (tc-type-contains-region-tag-ref? (& ret)))])]
+                [want-ret-untagged? : bool
+                  (match want
+                    [(Func _ want-ret-id)
+                      (not
+                        (tc-type-contains-region-tag-ref?
+                          (& (ast.ty-node-get want-ret-id))))]
+                    [_ false])]
+                (if (and declared-untagged? want-ret-untagged?)
+                  (let
+                    [stripped : ast.AstType (tc-type-strip-region-ref init-ty)]
+                    (match (& stripped)
+                      [(Func params ret-id)
+                        (let
+                          [param-lts : TcNameIdList
+                            (if (= (ast.ty-node-list-len params) 0)
+                              Nil
+                              (tc-type-list-collect-names-into
+                                -1
+                                params
+                                3
+                                Nil
+                                Nil))]
+                          [cur : i64 ret-id]
+                          [stripped? : bool false]
+                          [done? : bool false]
+                          (while (not done?)
+                            (let
+                              [node : ast.AstType (ast.ty-node-get cur)]
+                              (match (& node)
+                                [(Region lt inner)
+                                  (if (and
+                                    (tc-atomic-arena-owner-active-id? env lt)
+                                    (not
+                                      (tc-name-id-list-contains param-lts lt)))
+                                    (begin
+                                      (set! cur inner)
+                                      (set! stripped? true))
+                                    (set! done? true))]
+                                [_ (set! done? true)])))
+                          (if stripped?
+                            (ast.AstMaybeType.Some
+                              (ast.AstType.Func params cur))
+                            ast.AstMaybeType.No))]
+                      [_ ast.AstMaybeType.No]))
+                  ast.AstMaybeType.No))])]
+        [_ ast.AstMaybeType.No]))))
+
 (define (tc-let-binding-plain-expected-ok
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -80370,7 +80445,19 @@
         want
         (str_cat.str-cat "typecheck: let binding `" name "` type mismatch"))
         [(Ok) Ok]
-        [(Err message) (Err (tc-ctx-locate-error ctx init-id message))])]
+        [(Err message)
+          (match (tc-let-binding-strip-direct-lambda-atomic-return-regions
+            ctx
+            env
+            init-id
+            init-ty
+            want)
+            [(ast.AstMaybeType.Some stripped)
+              (match (tc-expect-in-context ctx env (& stripped) want "")
+                [(Ok) Ok]
+                [(Err _) (Err (tc-ctx-locate-error ctx init-id message))])]
+            [(ast.AstMaybeType.No)
+              (Err (tc-ctx-locate-error ctx init-id message))])])]
     [(No) Ok]))
 
 (define (tc-let-binding-plain-bind-type
