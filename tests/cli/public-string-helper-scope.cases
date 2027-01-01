@@ -648,7 +648,7 @@ file argument_global.tl
 (define (main) : i64
   g)
 end-file
-file made.tl
+file parts.tl
 (defmacro (boxed [T : type]) : Module
   `(begin
     (module made)
@@ -659,8 +659,8 @@ file made.tl
 end-file
 file generated_module.tl
 (import other)
-(import made)
-(import (made.boxed i64) as boxed)
+(import parts)
+(import (parts.boxed i64) as boxed)
 (define (main) : i64
   (- (+ (boxed.go 1) (boxed.pick 2 3)) 7))
 end-file

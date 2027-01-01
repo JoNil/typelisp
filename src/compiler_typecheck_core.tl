@@ -88075,8 +88075,7 @@
   ;; A spelling query that records the newest free runtime binder.
   (Captures spec.SpecLocalScope (MutPtr i64))
   (SourceIds cis.InternStructuralSessionHandle i64 i64)
-  ;; The head of a directly written call of a bare string helper that only
-  ;; another module's import of stdlib.string provides.
+  ;; A direct call of a string helper that only another module's import provides.
   (ForeignHelper TcContext TcTypeEnv (MutPtr i64))
   ;; One environment key (`tc-env-name-key-id`): a binder is told apart from
   ;; a same-spelled one by its hygiene identity, as scope lookup does.
@@ -169041,9 +169040,8 @@
           (&mut tile)))]
     [_ Ok]))
 
-;; Directly written code sees a bare string helper through its own module's
-;; import only. Package code is not checked again, a macro body has the helpers
-;; without an import, and of a template only the instances count.
+;; Directly written code sees a bare string helper through its own module's import
+;; only. Of a template only the instances count; a macro body needs no import.
 (define (tc-foreign-helper-ok [ctx : TcContext] [decl : (& ast.AstDecl)]) : ResultTcUnit
   (let
     [params (ast.ast-param-list-new)]
@@ -169077,15 +169075,13 @@
       [bound (tc-free-var-bound-add-params (& query) (& params) (Names (Nil)))]
       [ids : ast.AstExprList (ast.ast-expr-list-empty-shared)]
       [bases : i64 (tc-context-expr-bases ctx)]
-      [hit? : bool
-        (tc-expr-id-uses-free-var-with?
-          bases
-          (& query)
-          (& bound)
-          body
-          (&mut ids))]
       ;; No helper is a value, so the head alone gives the error.
-      (if hit?
+      (if (tc-expr-id-uses-free-var-with?
+        bases
+        (& query)
+        (& bound)
+        body
+        (&mut ids))
         (match (tc-expr-id ctx env head)
           [(Err text) (Err (tc-unbound-finalize-located-error text))]
           [(Ok _) Ok])
@@ -169121,7 +169117,7 @@
   (tc-unbound-suggestion-snapshot-reset!)
   (let
     [_ (try (tc-sealed-module-ok ctx decl))]
-    [_ (try (tc-foreign-helper-ok ctx decl))]
+    [foreign (tc-foreign-helper-ok ctx decl)]
     [js (tc-context-job-state ctx)]
     [prev (tc-macro-unsafe-enforcement-enter! js)]
     [pre
@@ -169138,7 +169134,9 @@
           (tc-check-decl-with-global-env-inner ctx top-env global-env decl tile)]
         [(Err m) (ResultTcUnit.Err m)])]
     (tc-macro-unsafe-enforcement-leave! js prev)
-    result))
+    (match result
+      [(Ok) foreign]
+      [_ result])))
 
 (define (tc-check-decl-scoped-name-id [ctx : TcContext] [name : i64]) : i64
   (if (and
