@@ -47,11 +47,7 @@
     (set! (deref cursor) (+ end 1))
     (op.range source start (op.delimiter-before source start end '#'))))
 
-(define (macro-block-end
-  [source : (& src str)]
-  [cursor : (&mut i64)]
-  [open : (& str)]
-  [close : (& str)]) : i64
+(define (macro-block-end [source : (& src str)] [cursor : (&mut i64)]) : i64
   (let
     [depth : i64 1]
     (while (< (deref cursor) (string.string-length source))
@@ -61,9 +57,9 @@
           [start (deref cursor)]
           [line : String (next-line source cursor)]
           [name : String (op.range (& line) 0 (x64.word-end (& line)))]
-          (when (string.eq (& name) open) (+= depth 1))
+          (when (string.eq (& name) ".macro") (+= depth 1))
           (when
-            (string.eq (& name) close)
+            (string.eq (& name) ".endm")
             (-= depth 1)
             (when (= depth 0) (return start))))))
     -1))
@@ -170,33 +166,6 @@
     [(Ok text) (read-source! reader text (+ depth 1) encoder-scratch)]
     [(Err reason) (Err (string.copy reason))]))
 
-(define (read-repeat!
-  [reader : (&mut Reader)]
-  [args : (& str)]
-  [source : (& str)]
-  [start : i64]
-  [end : i64]
-  [depth : i64]
-  [encoder-scratch : arena.Arena]) : asm.Status
-  (with
-    ([scratch (arena.make) arena.destroy-safe!])
-    (let
-      [i : i64 0]
-      [formal (in-arena scratch (dir.argument args (&mut i)))]
-      (while (< i (string.string-length args))
-        (let
-          [phase (arena.phase scratch)]
-          [expanded
-            (in-arena
-              scratch
-              (let
-                [actual (dir.argument args (&mut i))]
-                (expand (& formal) (& actual) source start end)))]
-          [status (read-expansion! reader (& expanded) depth encoder-scratch)]
-          (arena.rewind-safe! phase)
-          (try status)))
-      (Ok unit))))
-
 (defstruct SourceState
   (cursor i64)
   (conditions i64)
@@ -239,43 +208,22 @@
             (when (= state.conditions 0) (return (Err "unexpected .endif")))
             (-= state.conditions 1)
             (when (> state.skip 0) (-= state.skip 1))]
-          [(or (string.eq (& word) ".macro") (string.eq (& word) ".irp"))
+          [(string.eq (& word) ".macro")
             (let
-              [macro? (string.eq (& word) ".macro")]
               [start state.cursor]
               [end
-                (in-arena
-                  scratch
-                  (macro-block-end
-                    source
-                    (&mut state.cursor)
-                    (& word)
-                    (if macro?
-                      ".endm"
-                      ".endr")))]
-              (when
-                (< end 0)
-                (return (Err "unterminated assembler macro or .irp")))
+                (in-arena scratch (macro-block-end source (&mut state.cursor)))]
+              (when (< end 0) (return (Err "unterminated assembler macro")))
               (when
                 (= state.skip 0)
-                (if macro?
-                  (let
-                    [head (x64.word-end (& args))]
-                    (macros.push-ref!
-                      (&mut reader.definitions)
-                      (Macro
-                        (op.range (& args) 0 head)
-                        (op.range (& args) head (string.string-length (& args)))
-                        (string.substring source start (- end start)))))
-                  (try
-                    (read-repeat!
-                      reader
-                      (& args)
-                      source
-                      start
-                      end
-                      depth
-                      encoder-scratch)))))]
+                (let
+                  [head (x64.word-end (& args))]
+                  (macros.push-ref!
+                    (&mut reader.definitions)
+                    (Macro
+                      (op.range (& args) 0 head)
+                      (op.range (& args) head (string.string-length (& args)))
+                      (string.substring source start (- end start)))))))]
           [(> state.skip 0) unit]
           [label?
             (try

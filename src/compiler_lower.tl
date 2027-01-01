@@ -727,6 +727,15 @@
   (profile-state profile_state.CompilerProfileState)
   (debug-info bool))
 
+;; An extern that variadic calls of `callee` name, and the tuple of what those
+;; calls pass.
+(defstruct LowerVariadicExtern
+  (name i64)
+  (callee i64)
+  (passed ast.AstType))
+
+(import (vector.vector LowerVariadicExtern core) as lower_variadic_extern_vec)
+
 ;; The lower state's private fields, in slot order. The profile owner is stored
 ;; in every build; only profiling builds read it.
 (state_schema.compiler-state-directory-schema
@@ -858,6 +867,9 @@
     : ir.CompilerMaybeSourceSpan
     (unobserved ir.CompilerMaybeSourceSpan.No)]
   [program-has-in-arena : i64 (unobserved -1)]
+  [variadic-externs
+    : lower_variadic_extern_vec.Vec
+    (unobserved (lower_variadic_extern_vec.new))]
   [profile : profile_state.CompilerProfileState (unobserved seed.profile-state)])
 
 (define (compiler-lower-state-new-with-intern-state-and-profile-state
@@ -38487,11 +38499,13 @@
 ;; Record the physical C parameter list using the classifier that emits those
 ;; arguments. A struct in memory is one parameter of a type that names its size.
 ;; A hidden result pointer, if there is one, takes the first integer register.
+;; Arguments from `fixed` on are variadic.
 (define (lower-c-physical-params!
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
   [hidden? : bool]
   [source : (& source ast.AstTypeList)]
+  [fixed : i64]
   [physical : (&mut physical ast.AstTypeList)]) : bool
   (let
     [used : (Array i64 2) (make-array i64 2)]
@@ -38512,9 +38526,7 @@
               physical
               (tc_core.tc-context-type-push-value
                 ctx
-                (match (lower-c-abi-extended-type mode false (& ty))
-                  [(Some _) (I32)]
-                  [(No) ty])))]
+                (lower-c-abi-promoted-type mode (>= i fixed) (& ty))))]
           [(LowerCAbiAggregate.Register slots _)
             (if on-stack?
               (ast.ast-type-list-push
@@ -38549,13 +38561,15 @@
       (let
         [params : ast.AstTypeList (ast.ast-type-list-new)]
         [ret : ast.AstType (tc_core.tc-context-type-get ctx ret-id)]
+        [source : ast.AstTypeList (tc_core.tc-context-type-list ctx args)]
         (if (lower-c-physical-params!
           ctx
           mode
           (match (lower-c-abi-return-aggregate-class ctx mode (& ret))
             [(Sret _) true]
             [_ false])
-          (& (tc_core.tc-context-type-list ctx args))
+          (& source)
+          source.len
           (&mut params))
           (ast.ast-ty-func-with-pools
             (tc_core.tc-context-pools ctx)
@@ -38585,6 +38599,8 @@
               [(LowerCAbiAggregate.Sret bytes)
                 (let
                   [physical : ast.AstTypeList (ast.ast-type-list-new)]
+                  [declared : ast.AstTypeList
+                    (tc_core.tc-context-type-list ctx source)]
                   (ast.ast-type-list-push
                     (&mut physical)
                     (tc_core.tc-context-type-push-value ctx (ast.AstType.U64)))
@@ -38592,7 +38608,8 @@
                     ctx
                     mode
                     true
-                    (& (tc_core.tc-context-type-list ctx source))
+                    (& declared)
+                    declared.len
                     (&mut physical))
                     (ir.CompilerIrReturnStorage.Some
                       (box
@@ -39159,7 +39176,7 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [args : ast.AstExprList]
-  [types : ast.AstTypeList]
+  [types : (& types ast.AstTypeList)]
   [fixed : i64]
   [result-ty : (& ast.AstType)]) : ResultLowerArgs
   (let
@@ -39171,15 +39188,7 @@
       result-ty)
       [(Sret _) (set! (array-ref used 0) 1)]
       [_ unit])
-    (lower-c-abi-args-as-at
-      scope
-      state
-      (& args)
-      (& types)
-      fixed
-      (&mut used)
-      0
-      -1)))
+    (lower-c-abi-args-as-at scope state (& args) types fixed (&mut used) 0 -1)))
 
 ;; The integer type a narrow integer has in C before it is extended to `int`.
 ;; `char` is C's, which is signed on both targets. A `bool` is always extended.
@@ -39189,32 +39198,41 @@
     [(Char) (Some (I8))]
     [_ (No)]))
 
-;; The narrow type that a call extends `ty` to an `i32` from. Win64 callees extend
-;; a narrow fixed argument themselves.
-(define (lower-c-abi-extended-type
+;; The type that a scalar argument of type `ty` is passed as. C promotes a
+;; variadic `float` to `double` and a narrow integer to `int`. A fixed `f32`
+;; stays a single, and Win64 callees extend a narrow fixed argument themselves.
+(define (lower-c-abi-promoted-type
   [mode : CompilerLowerMode]
   [variadic? : bool]
-  [ty : (& ast.AstType)]) : ast.AstMaybeType
-  (if (or variadic? (not (lower-mode-windows-c-abi? mode)))
-    (lower-c-abi-narrow-type ty)
-    (No)))
+  [ty : (& ast.AstType)]) : ast.AstType
+  (match (lower-c-abi-narrow-type ty)
+    [(Some _)
+      (if (or variadic? (not (lower-mode-windows-c-abi? mode)))
+        (I32)
+        (deref ty))]
+    [(No)
+      (match ty
+        [(F32)
+          (if variadic?
+            (F64)
+            (F32))]
+        [_ (deref ty)])]))
 
-;; A scalar argument as the C callee reads it. C promotes a variadic `float` to
-;; `double` and a narrow integer to `int`. A fixed `f32` stays a single.
+;; A scalar argument as the C callee reads it.
 (define (lower-c-abi-promoted-arg
   [state : LowerState]
   [value : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]
   [variadic? : bool]) : LowerExpr
-  (match ty
-    [(F32)
-      (if variadic?
-        (lower-cast-value state value ty (F64))
-        (Expr state (deref value) (F32)))]
-    [_
-      (match (lower-c-abi-extended-type (lower-state-mode state) variadic? ty)
-        [(Some narrow) (lower-cast-value state value (& narrow) (I32))]
-        [(No) (Expr state (deref value) (deref ty))])]))
+  (let
+    [passed : ast.AstType
+      (lower-c-abi-promoted-type (lower-state-mode state) variadic? ty)]
+    (match (lower-c-abi-narrow-type ty)
+      [(Some narrow)
+        (match passed
+          [(I32) (lower-cast-value state value (& narrow) passed)]
+          [_ (Expr state (deref value) passed)])]
+      [(No) (lower-cast-value state value ty passed)])))
 
 (define (lower-c-abi-args-as-at
   [scope : LowerExprScope]
@@ -39285,11 +39303,7 @@
                         (Ok
                           rest-state
                           (ir.compiler-ir-value-seq-prepend
-                            ;; `(Unit)` marks a struct passed in memory, below.
-                            (&
-                              (match arg-ty
-                                [(Unit) (I64 0)]
-                                [_ word]))
+                            (& word)
                             (& rest-values)))]
                       [(Err message) (Err message)])])]
               [(Integer scalar-ty size)
@@ -39359,8 +39373,8 @@
                           (lower-value-seq-append slot-values rest-values))]
                       [(Err message) (Err message)])]
                   [(Err message) (Err message)])]
-              [(Memory size)
-                ;; The backend consumes size/unit markers and copies the aggregate to %rsp.
+              [(Memory _)
+                ;; The parameter's type tells the backend what to copy.
                 (match (lower-c-abi-args-as-at
                   scope
                   arg-state
@@ -39373,9 +39387,9 @@
                   [(Ok rest-state rest-values)
                     (Ok
                       rest-state
-                      (lower-value-seq-append
-                        (ir.compiler-ir-value-seq3 value (I64 size) (Unit))
-                        rest-values))]
+                      (ir.compiler-ir-value-seq-prepend
+                        (& value)
+                        (& rest-values)))]
                   [(Err message) (Err message)])]
               [(ByRef _)
                 ;; The ABI argument is the address of a caller-owned copy,
@@ -39570,11 +39584,12 @@
             origin
             message)))]))
 
-;; What a call of a C function value passes, a hidden result pointer first.
+;; What a C call passes, a hidden result pointer first.
 (define (lower-c-call-params
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
   [source : (& ast.AstTypeList)]
+  [fixed : i64]
   [result-ty : (& ast.AstType)]) : ast.AstTypeList
   (let
     [physical : ast.AstTypeList (ast.ast-type-list-new)]
@@ -39587,8 +39602,114 @@
       (ast.ast-type-list-push
         (&mut physical)
         (tc_core.tc-context-type-push-value ctx (U64))))
-    (lower-c-physical-params! ctx mode hidden? source (&mut physical))
+    (lower-c-physical-params! ctx mode hidden? source fixed (&mut physical))
     physical))
+
+;; The extern that a variadic call of `callee` names. `callee` declares only its
+;; fixed parameters, so each list of types that its calls pass has an extern of
+;; its own. The name spells that list: a struct in memory by its size, a register
+;; group by its classes.
+(define (lower-c-variadic-callee
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [callee : i64]
+  [types : (& ast.AstTypeList)]
+  [fixed : i64]
+  [result-ty : (& ast.AstType)]) : i64
+  (let
+    [passed : ast.AstTypeList
+      (lower-c-call-params ctx (lower-state-mode state) types fixed result-ty)]
+    [text : String (str_cat.str-cat (ir.compiler-ir-symbol-text callee) "...")]
+    [bases : i64 (tc_core.tc-context-type-bases ctx)]
+    [owner : CompilerLowerState (lower-state-owner state)]
+    [rows : (Box lower_variadic_extern_vec.Vec)
+      (compiler-lower-state-variadic-externs-box owner)]
+    (for [i (iterator.range 0 passed.len)]
+      (let
+        [ty : ast.AstType
+          (tc_core.tc-context-type-get ctx (array-ref passed.slots i))]
+        [size : i64 (ir.compiler-ir-abi-memory-size bases (& ty))]
+        [mask : i64 (ir.compiler-ir-representation-abi-group-mask bases (& ty))]
+        (set!
+          text
+          (str_cat.str-cat
+            text
+            (cond
+              [(> size 0) (str_cat.str-cat "mem" (string.int->string size))]
+              [(>= mask 0) (str_cat.str-cat "group" (string.int->string mask))]
+              [else (lower-internal-aggregate-key ctx ty)])
+            "."))))
+    (let
+      [name : i64 (lower-derived-symbol-id text)]
+      (for [row (& (deref rows))]
+        (when
+          (= row.name name)
+          (unless
+            (= row.callee callee)
+            (io.panic "lower: two variadic functions of one name"))
+          (return name)))
+      (in-arena
+        (lower-alias-overlay-owner-arena owner)
+        (lower_variadic_extern_vec.push-ref!
+          (&mut (deref rows))
+          (LowerVariadicExtern
+            name
+            callee
+            (ast.ast-ty-tuple-with-pools (tc_core.tc-context-pools ctx) passed))))
+      name)))
+
+;; Declares the externs of the variadic calls: each is its callee's declaration
+;; but for the name and the tail.
+(define (lower-push-variadic-externs!
+  [owner : CompilerLowerState]
+  [externs : (&mut ir.CompilerIrExternBuilder)]) : unit
+  (let
+    [rows : lower_variadic_extern_vec.Vec
+      (compiler-lower-state-variadic-externs owner)]
+    [declared : i64 externs.len]
+    (for [row (& rows)]
+      (let
+        [found? : bool false]
+        (for [at (iterator.range 0 declared)]
+          (match (& (array-ref externs.slots at))
+            [(Extern known _ _ _ _ _ _ _ _ _ _ _)
+              (when
+                (= known row.callee)
+                (set! found? true)
+                (match (ir.clone-compiler-ir-extern
+                  (& (array-ref externs.slots at)))
+                  [(Extern
+                      _
+                      source
+                      text
+                      ty
+                      _
+                      symbol
+                      links
+                      provided
+                      storage
+                      body
+                      cell
+                      cold?)
+                    (ir.compiler-ir-extern-builder-push!
+                      externs
+                      (ir.CompilerIrExtern.Extern
+                        row.name
+                        source
+                        text
+                        ty
+                        (CVarargsTyped (deref (& row.passed)))
+                        symbol
+                        links
+                        provided
+                        storage
+                        body
+                        cell
+                        cold?))])
+                (break))]))
+        (unless
+          found?
+          (io.panic "lower: a variadic call of an undeclared function"))))))
 
 (define (lower-direct-c-abi-call
   [scope : LowerExprScope]
@@ -39601,12 +39722,33 @@
   [fixed : i64]
   [result-ty : ast.AstType]
   [origin : i64]) : ResultLowerExpr
-  (match (lower-c-abi-args-as scope state args param-types fixed (& result-ty))
+  (match (lower-c-abi-args-as
+    scope
+    state
+    args
+    (& param-types)
+    fixed
+    (& result-ty))
     [(Ok args-state values)
       (lower-c-abi-call-values
         scope.ctx
         args-state
-        (Direct scope.env name-id lookup-id name)
+        (match (tc_core.tc-call-extern-abi-for-name-id scope.ctx name-id)
+          [(Some (or (CVarargsOpen) (CVarargsTyped _)))
+            (Named
+              (lower-c-variadic-callee
+                scope.ctx
+                args-state
+                (lower-resolve-call-name-id-with-display
+                  args-state
+                  scope.env
+                  name-id
+                  lookup-id
+                  name)
+                (& param-types)
+                fixed
+                (& result-ty)))]
+          [_ (Direct scope.env name-id lookup-id name)])
         values
         result-ty
         origin)]
@@ -39617,6 +39759,8 @@
 (defenum LowerCallTarget
   ;; Spelling id, the typechecker's resolved key (or -1), and display.
   (Direct sym_i64_env.SymI64Env i64 i64 String)
+  ;; The extern of a variadic C call.
+  (Named i64)
   ;; A closure and its physical signature.
   (Indirect ir.CompilerIrValue ast.AstType)
   ;; A C function value and its physical parameters.
@@ -39650,6 +39794,7 @@
           name)
         args
         (deref ty))]
+    [(Named name) (ir.ir-call dst name args (deref ty))]
     [(Indirect func-value signature)
       (ir.ir-instr-call-indirect dst func-value args (deref ty) signature)]
     [(C func-value params)
@@ -39678,6 +39823,8 @@
           name)
         args
         slots)]
+    [(Named name)
+      (ir.ir-instr-call-cabi-store-result (deref base) name args slots)]
     [(C func-value params)
       (ir.ir-instr-call-indirect-cabi-store-result
         (deref base)
@@ -40754,13 +40901,14 @@
             scope.ctx
             (lower-state-mode state)
             (& source)
+            source.len
             (& call-result-ty))]
         (match (lower-c-abi-args-as
           scope
           state
           args
-          source
-          (tc_core.tc-context-type-list-len scope.ctx param-types)
+          (& source)
+          source.len
           (& call-result-ty))
           [(ResultLowerArgs.Ok args-state values)
             (lower-c-abi-call-values
@@ -81252,6 +81400,9 @@
       0))
   (compiler-lower-state-set-active-symbols-ctx! lower-state pass.ctx)
   (compiler-lower-state-set-active-symbols-ready! lower-state true)
+  (compiler-lower-state-set-variadic-externs!
+    lower-state
+    (lower_variadic_extern_vec.new))
   (let
     [dispatch-name-cache : LowerNameCache
       (lower-name-cache-from-env-ref lower-state (& names))]
@@ -82905,6 +83056,7 @@
         (& cur-functions)
         (&mut cur-externs)
         (& eager-decl-indices)))
+    (lower-push-variadic-externs! lower-state (&mut cur-externs))
     (lower-decls-return-view-slot!
       lower-state
       (&mut cur-view-slot)
