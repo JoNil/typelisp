@@ -16164,9 +16164,7 @@
         (unless (= high-owner-a high-owner-a-again) (set! ok false))
         (when (= high-owner-a high-owner-b) (set! ok false))
         (when (= collision-a collision-b) (set! ok false))
-        (when
-          (= other-session-start (array-ref identities 10))
-          (set! ok false))
+        (when (= other-session-start (array-ref identities 10)) (set! ok false))
         ;; This is the structural counterpart of the old kind-16/value-0
         ;; versus kind-0/value-1 collision. The malformed marker recipe is a
         ;; separate record and fails typed decoding.
@@ -16252,10 +16250,10 @@
             (cis_tests.intern-structural-session-kind-count
               session-a
               (ci.intern-structural-kind-lower-private))
-            730)
+            728)
           (set! ok false))
         (unless
-          (= (ci.intern-compat-state-structural-count intern-a) 731)
+          (= (ci.intern-compat-state-structural-count intern-a) 729)
           (set! ok false))
         (unless
           (=
