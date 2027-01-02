@@ -10692,8 +10692,75 @@
       (return true)))
   false)
 
+(define (lsp-rename-import-whitespace? [ch : char])
+  (:cold) : bool
+  (or (= ch ' ') (= ch '\t') (= ch '\r') (= ch '\n')))
+
+(define (lsp-rename-dotted-import-char? [ch : char])
+  (:cold) : bool
+  (or (= ch '.') (lsp-ident-char? ch)))
+
+(define (lsp-rename-import-module-collision?
+  [state : (& state lvf.LspServerState)]
+  [stdlib-roots : (& lsp_svec.Vec)]
+  [fact : (& fact lvf.LspWorkspaceSemanticFact)]
+  [text : (& text str)]
+  [surface-start : i64]
+  [new-name : (& new-name str)])
+  (:cold) : bool
+  (if (or (<= surface-start 0) (> surface-start (string.string-length text)))
+    false
+    (if (!= (string.string-ref text (- surface-start 1)) '.')
+      false
+      (let
+        [token-start : i64 surface-start]
+        (while (and
+          (> token-start 0)
+          (lsp-rename-dotted-import-char?
+            (string.string-ref text (- token-start 1))))
+          (-= token-start 1))
+        (let
+          [cursor : i64 token-start]
+          (while (and
+            (> cursor 0)
+            (lsp-rename-import-whitespace?
+              (string.string-ref text (- cursor 1))))
+            (-= cursor 1))
+          (let
+            [head-end : i64 cursor]
+            (while (and
+              (> cursor 0)
+              (lsp-ident-char? (string.string-ref text (- cursor 1))))
+              (-= cursor 1))
+            (if (and
+              (= (- head-end cursor) 6)
+              (string.is-string-prefix-at text "import" cursor)
+              (> cursor 0)
+              (= (string.string-ref text (- cursor 1)) '('))
+              (let
+                [prefix : String
+                  (string.substring
+                    text
+                    token-start
+                    (- surface-start token-start))]
+                [candidate-module : String
+                  (string.concat3-borrowed prefix new-name "")]
+                (or
+                  (lsp-completion-workspace-module-exists?
+                    (& state.workspace)
+                    (& candidate-module))
+                  (match (compiler_load.compiler-load-resolve-module-import-with-roots
+                    (& fact.span.path)
+                    (compiler_load.compiler-load-dirname (& fact.span.path))
+                    (& candidate-module)
+                    stdlib-roots)
+                    [(Ok _) true]
+                    [_ false])))
+              false)))))))
+
 (define (lsp-rename-validate-query
   [state : (& state lvf.LspServerState)]
+  [stdlib-roots : (& lsp_svec.Vec)]
   [query : (& query LspWorkspaceSemanticQuery)]
   [target : (& target LspRenameTarget)]
   [new-name : (& str)]
@@ -10718,30 +10785,45 @@
             [(Found text)
               (when
                 (lsp-rename-fact-selected? (& fact) text target.surface-name)
-                (+= selected 1)
-                (when
-                  (lsp-workspace-semantic-fact-definition? fact)
-                  (+= definitions 1))
-                (cond
-                  [(not (lsp-rename-fact-workspace-editable? state (& fact)))
-                    (set!
-                      error
-                      "Rename would modify generated, stale, or non-workspace source")]
-                  [(not
-                      (lsp-rename-bounds-real?
-                        (lsp-rename-fact-surface-start (& fact) text)
-                        fact.span.end-byte
-                        text))
-                    (set! error "Rename occurrence has an invalid source range")]
-                  [(and
-                      check-collisions
-                      (lsp-rename-fact-collision?
-                        state
-                        (& fact)
-                        target.canonical-key
-                        new-name))
-                    (set! error "New name collides with a visible binding")]
-                  [else unit]))])
+                (let
+                  [surface-start : i64
+                    (lsp-rename-fact-surface-start (& fact) text)]
+                  (+= selected 1)
+                  (when
+                    (lsp-workspace-semantic-fact-definition? fact)
+                    (+= definitions 1))
+                  (cond
+                    [(not (lsp-rename-fact-workspace-editable? state (& fact)))
+                      (set!
+                        error
+                        "Rename would modify generated, stale, or non-workspace source")]
+                    [(not
+                        (lsp-rename-bounds-real?
+                          surface-start
+                          fact.span.end-byte
+                          text))
+                      (set!
+                        error
+                        "Rename occurrence has an invalid source range")]
+                    [(and
+                        check-collisions
+                        (lsp-rename-fact-collision?
+                          state
+                          (& fact)
+                          target.canonical-key
+                          new-name))
+                      (set! error "New name collides with a visible binding")]
+                    [(and
+                        check-collisions
+                        (lsp-rename-import-module-collision?
+                          state
+                          stdlib-roots
+                          (& fact)
+                          text
+                          surface-start
+                          new-name))
+                      (set! error "New name collides with an existing module")]
+                    [else unit])))])
           (+= index 1)))
       (cond
         [(> (string.string-length error) 0) (Err error)]
@@ -15922,11 +16004,12 @@
   [id : json.Json]
   [params : json.Json]
   [state : (& state lvf.LspServerState)]
+  [stdlib-roots : (& lsp_svec.Vec)]
   [query : (& query LspWorkspaceSemanticQuery)]
   [target : LspRenameTarget])
   (:cold) : unit
   (if (string.eq method "textDocument/prepareRename")
-    (match (lsp-rename-validate-query state query target "" false)
+    (match (lsp-rename-validate-query state stdlib-roots query target "" false)
       [(Ok _) (lsp-write-response id (lsp-prepare-rename-result target))]
       [(Err message) (lsp-write-error id -32803 message)])
     (match (lsp-json-string-field params "newName")
@@ -15947,6 +16030,7 @@
               [(Ok module-move)
                 (match (lsp-rename-validate-query
                   state
+                  stdlib-roots
                   query
                   target
                   new-name
@@ -16026,6 +16110,7 @@
                             id
                             params
                             (& refreshed)
+                            stdlib-roots
                             (& query)
                             target)
                           refreshed)]
@@ -16042,6 +16127,7 @@
                             id
                             params
                             (& state)
+                            stdlib-roots
                             (& query)
                             target)
                           state)]
@@ -16057,6 +16143,7 @@
                             id
                             params
                             (& state)
+                            stdlib-roots
                             (& query)
                             target)
                           state)])])])))]

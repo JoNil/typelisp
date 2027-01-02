@@ -268,7 +268,9 @@
   (top-candidates (__tl_dyn-array CompilerSemanticTopCandidateRef))
   (top-labels (__tl_dyn-array String))
   (top-visible-bindings (__tl_dyn-array CompilerSemanticVisibleBinding))
-  (top-candidate-len i64))
+  (top-candidate-len i64)
+  (import-alias-indices (__tl_dyn-array i64))
+  (import-alias-len i64))
 
 (defstruct CompilerSemanticCheckFailure
   (diagnostics (Box cdiag.CompilerDiagnosticList))
@@ -346,7 +348,10 @@
   ;; while allowing the semantic AST walk to interleave type, member, and
   ;; module references differently from the parser's capture code.
   (semantic-origin-run parse_core.CompilerParseMaybeSemanticOriginRun)
-  (semantic-origin-cursors (__tl_dyn-array i64)))
+  (semantic-origin-cursors (__tl_dyn-array i64))
+  (nameless-root? bool)
+  (import-alias-indices (__tl_dyn-array i64))
+  (import-alias-len i64))
 
 ;; The checker context and environment are immutable capability records.
 (define (walk-context [state : (& CompilerSemanticWalkState)])
@@ -500,6 +505,8 @@
     (__tl_make-array CompilerSemanticTopCandidateRef 0)
     (__tl_make-array String 0)
     (__tl_make-array CompilerSemanticVisibleBinding 0)
+    0
+    (__tl_make-array i64 0)
     0))
 
 (define (compiler-semantic-source-index-empty)
@@ -861,6 +868,7 @@
       (set! index.scope-region-count 0)
       (set! index.binding-len 0)
       (set! index.top-candidate-len 0)
+      (set! index.import-alias-len 0)
       (-= compiler-semantic-source-index-live-owners 1)
       (unsafe
         (arena.tl_arena_destroy owner)))))
@@ -2177,11 +2185,26 @@
     ":"
     value))
 
-(define (canonical-top-key [record : (& record CompilerSemanticRecord)])
+(define (canonical-top-key
+  [record : (& record CompilerSemanticRecord)]
+  [decl-nameless : (& (__tl_dyn-array bool))])
   (:cold) : String
   (let
+    [owner-ordinal : i64
+      (match record.kind
+        [(or (Field) (EnumMember))
+          (csym.compiler-registry-handle-owner-index
+            record.symbol.declaration-ordinal)]
+        [_ record.symbol.declaration-ordinal])]
+    [nameless-owner? : bool
+      (and
+        (>= owner-ordinal 0)
+        (< owner-ordinal (array-length decl-nameless))
+        (array-ref decl-nameless owner-ordinal))]
     [module-identity : String
-      (tc.macro-decl-module-display record.symbol.module-id)]
+      (if nameless-owner?
+        ""
+        (tc.macro-decl-module-display record.symbol.module-id))]
     [source-owner : String
       (if (string.eq module-identity "")
         (cload.compiler-load-normalize-path record.span.path)
@@ -2253,7 +2276,8 @@
 
 (define (canonical-build
   [records : (&mut records (__tl_dyn-array CompilerSemanticRecord))]
-  [record-len : i64])
+  [record-len : i64]
+  [decl-nameless : (& (__tl_dyn-array bool))])
   (:cold) : CompilerSemanticCanonicalBuildResult
   (let
     [capacity : i64 (canonical-map-capacity record-len)]
@@ -2352,7 +2376,7 @@
                           (canonical-local-key
                             (array-ref symbols parent-canonical-index)
                             record)
-                          (canonical-top-key record)))]
+                          (canonical-top-key record decl-nameless)))]
                     (set! assigned canonical-len)
                     (set! (array-ref symbols canonical-len) owned-key)
                     (set!
@@ -2518,8 +2542,12 @@
         (match (use-handle ctx name-id lookup-id)
           [(Some handle)
             (let
-              [module-id : i64 (handle-module-id ctx handle)]
               [handle-kind : i64 (csym.compiler-symbol-handle-kind handle)]
+              [owner-handle : i64
+                (if (= handle-kind (csym.compiler-symbol-kind-enum-variant))
+                  (csym.compiler-registry-variant-owner-handle handle)
+                  handle)]
+              [module-id : i64 (handle-module-id ctx owner-handle)]
               [use-span : CompilerSemanticSpan
                 (value-use-span!
                   state
@@ -2529,7 +2557,10 @@
                   (or
                     (= handle-kind (csym.compiler-symbol-kind-defstruct))
                     (= handle-kind (csym.compiler-symbol-kind-defenum))
-                    (= handle-kind (csym.compiler-symbol-kind-enum-variant))))]
+                    (= handle-kind (csym.compiler-symbol-kind-enum-variant)))
+                  (if (= handle-kind (csym.compiler-symbol-kind-enum-variant))
+                    owner-handle
+                    (csym.compiler-symbols-missing-handle)))]
               (when
                 (and
                   (= handle-kind (csym.compiler-symbol-kind-defstruct))
@@ -2591,7 +2622,8 @@
                     name-id
                     span
                     (csym.compiler-composite-pair-left-id lookup-id)
-                    true)]
+                    true
+                    (csym.compiler-symbols-missing-handle))]
                 unit))])]
       [(Err _) unit])))
 
@@ -2623,7 +2655,14 @@
       (csym.compiler-symbols-handle-found? macro-handle)
       (let
         [module-id : i64 (handle-module-id (walk-context state) macro-handle)]
-        [use-span (value-use-span! state name-id span module-id false)]
+        [use-span
+          (value-use-span!
+            state
+            name-id
+            span
+            module-id
+            false
+            (csym.compiler-symbols-missing-handle))]
         [_ (record-item-use! state module-id name-id macro-handle use-span)]
         (return unit)))
     (when
@@ -2730,12 +2769,104 @@
     start.utf16-start-col
     end.utf16-end-col))
 
+(define (record-variant-qualifiers-before!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [origin-kind : parse_core.CompilerParseSemanticOriginKind]
+  [ordinal-limit : i64]
+  [owner-handle : i64]
+  [owner-module-id : i64])
+  (:cold) : unit
+  (let
+    [origins : (__tl_dyn-array parse_core.CompilerParseSemanticOrigin)
+      (__tl_make-array parse_core.CompilerParseSemanticOrigin 8)]
+    [count : i64 0]
+    [done : bool false]
+    (while (not done)
+      (match (origin-take-before! state origin-kind ordinal-limit)
+        [(Some origin)
+          (when
+            (>= count (array-length origins))
+            (let
+              [grown : (__tl_dyn-array parse_core.CompilerParseSemanticOrigin)
+                (__tl_make-array
+                  parse_core.CompilerParseSemanticOrigin
+                  (* (array-length origins) 2))]
+              (for [i (iterator.range 0 count)]
+                (set! (array-ref grown i) (array-ref origins i)))
+              (set! origins grown)))
+          (set! (array-ref origins count) origin)
+          (+= count 1)]
+        [(None) (set! done true)]))
+    (when (= count 0) (return unit))
+    (let
+      [ctx : tc.TcContext (walk-context state)]
+      [session : cis.InternStructuralSessionHandle
+        (tc.tc-context-structural-session ctx)]
+      [owner-decl : ast.AstDecl (handle-decl ctx owner-handle)]
+      [owner-name-id : i64
+        (match (decl-symbol owner-decl)
+          [(Some decl-name-id (Enum)) decl-name-id]
+          [_ -1])]
+      [last-index : i64 (- count 1)]
+      [trailing : parse_core.CompilerParseSemanticOrigin
+        (array-ref origins last-index)]
+      [trailing-matches-enum? : bool
+        (and
+          (>= owner-name-id 0)
+          (string.eq
+            (tc.tc-env-key-name-text-for-session session trailing.written-name)
+            (tc.tc-env-key-name-text-for-session session owner-name-id)))]
+      [trailing-is-module? : bool
+        (if (or
+          (not trailing-matches-enum?)
+          (= owner-module-id state.module-id))
+          false
+          (let
+            [prefix : String ""]
+            (for [i (iterator.range 0 count)]
+              (let
+                [seg : String
+                  (tc.tc-env-key-name-text-for-session
+                    session
+                    (array-ref origins i).written-name)]
+                (set!
+                  prefix
+                  (if (= i 0)
+                    seg
+                    (string.concat3-borrowed prefix "." seg)))))
+            (let
+              [prefix-id : i64
+                (ci.intern-slice prefix 0 (string.string-length prefix))]
+              (=
+                (tc.tc-qualified-access-target-module-id ctx prefix-id)
+                owner-module-id))))]
+      [emit-enum-trailing? : bool
+        (and trailing-matches-enum? (not trailing-is-module?))]
+      [module-count : i64
+        (if emit-enum-trailing?
+          last-index
+          count)]
+      (for [i (iterator.range 0 module-count)]
+        (record-module-origin! state (array-ref origins i) owner-module-id Use))
+      (when
+        emit-enum-trailing?
+        (record-type-name-use-with-kind!
+          state
+          trailing
+          owner-decl
+          owner-handle
+          owner-module-id
+          owner-name-id
+          Enum
+          false)))))
+
 (define (value-use-span!
   [state : (&mut state CompilerSemanticWalkState)]
   [source-name-id : i64]
   [fallback : CompilerSemanticSpan]
   [target-module-id : i64]
-  [component-only : bool])
+  [component-only : bool]
+  [variant-owner-handle : i64])
   (:cold) : CompilerSemanticSpan
   (let
     [session : cis.InternStructuralSessionHandle
@@ -2762,19 +2893,29 @@
           (let
             [final-span : CompilerSemanticSpan
               (exact-span-from-origin state origin)]
-            [first-qualifier : CompilerSemanticMaybeOrigin
-              (record-value-qualifiers-before!
-                state
-                origin.ordinal
-                target-module-id)]
-            (if component-only
-              final-span
-              (match first-qualifier
-                [(Some qualifier)
-                  (span-through
-                    (exact-span-from-origin state qualifier)
-                    final-span)]
-                [(None) final-span])))]))))
+            (if (csym.compiler-symbols-handle-found? variant-owner-handle)
+              (begin
+                (record-variant-qualifiers-before!
+                  state
+                  ValueQualifier
+                  origin.ordinal
+                  variant-owner-handle
+                  target-module-id)
+                final-span)
+              (let
+                [first-qualifier : CompilerSemanticMaybeOrigin
+                  (record-value-qualifiers-before!
+                    state
+                    origin.ordinal
+                    target-module-id)]
+                (if component-only
+                  final-span
+                  (match first-qualifier
+                    [(Some qualifier)
+                      (span-through
+                        (exact-span-from-origin state qualifier)
+                        final-span)]
+                    [(None) final-span])))))]))))
 
 (define (type-name-handle [ctx : tc.TcContext] [name-id : i64])
   (:cold) : i64
@@ -2836,7 +2977,8 @@
                       handle
                       module-id
                       decl-name-id
-                      kind)]
+                      kind
+                      true)]
                   [_ unit])]))))]))
 
 (define (record-type-name-use-with-kind!
@@ -2846,7 +2988,8 @@
   [handle : i64]
   [module-id : i64]
   [decl-name-id : i64]
-  [kind : CompilerSemanticSymbolKind])
+  [kind : CompilerSemanticSymbolKind]
+  [record-module-origins? : bool])
   (:cold) : unit
   (let
     [ctx : tc.TcContext (walk-context state)]
@@ -2862,7 +3005,9 @@
         (tc.tc-context-structural-session ctx)
         decl-name-id)]
     [span : CompilerSemanticSpan (exact-span-from-origin state origin)]
-    (record-module-origins-before! state origin.ordinal module-id)
+    (when
+      record-module-origins?
+      (record-module-origins-before! state origin.ordinal module-id))
     (compiler-semantic-record-vec-push!
       (&mut state.records)
       (walk-record
@@ -3067,15 +3212,36 @@
             bound.next-search))]
       [_
         ;; Partial checks can legitimately lack a fact after their first error.
-        ;; Do not fabricate an annotation-only binding: retain syntax records,
-        ;; leave the environment unchanged, and make complete callers fail.
+        ;; Do not fabricate an annotation-only binding for runtime-checked
+        ;; bodies: retain syntax records, leave the environment unchanged, and
+        ;; make complete callers fail. Non-runtime bodies (Test/DefMacro) have
+        ;; no retained let facts, so bind them locally to preserve shadowing.
         (if state.runtime-checked-body?
-          (set! state.checked-let-fact-mismatch true)
-          unit)
-        (match maybe-ty
-          [(Some ty) (walk-type! state ty)]
-          [(No) unit])
-        (CompilerSemanticBindResult scope env search-start)])))
+          (begin
+            (set! state.checked-let-fact-mismatch true)
+            (match maybe-ty
+              [(Some ty) (walk-type! state ty)]
+              [(No) unit])
+            (CompilerSemanticBindResult scope env search-start))
+          (let
+            [recorded-maybe-ty : ast.AstMaybeType
+              (match maybe-ty
+                [(Some ty) (Some (tc.tc-resolve-type ctx ty))]
+                [(No) (No)])]
+            [bound : CompilerSemanticBindResult
+              (bind-local!
+                state
+                scope
+                env
+                name-id
+                Local
+                recorded-maybe-ty
+                search-start
+                search-limit)]
+            (match maybe-ty
+              [(Some ty) (walk-type! state ty)]
+              [(No) unit])
+            bound))])))
 
 (define (span-boundary
   [state : (& CompilerSemanticWalkState)]
@@ -3571,6 +3737,24 @@
     (record-name-use-span! state scope name-id span Write)
     (walk-node! state scope env value-id)))
 
+(define (unwrap-ref-region-type
+  [state : (& state CompilerSemanticWalkState)]
+  [ty : ast.AstType])
+  (:cold) : ast.AstType
+  (let
+    [ctx : tc.TcContext (walk-context state)]
+    [current : ast.AstType (tc.tc-resolve-type ctx ty)]
+    [depth : i64 0]
+    (while (< depth 64)
+      (match current
+        [(or (Ref _ inner) (MutRef _ inner) (Region _ inner))
+          (set!
+            current
+            (tc.tc-resolve-type ctx (tc.tc-context-type-get ctx inner)))
+          (+= depth 1)]
+        [_ (return current)]))
+    current))
+
 (define (record-field-use-for-type!
   [state : (&mut state CompilerSemanticWalkState)]
   [receiver-ty : ast.AstType]
@@ -3578,7 +3762,7 @@
   [origin : parse_core.CompilerParseSemanticOrigin]
   [access : CompilerSemanticAccess])
   (:cold) : unit
-  (match receiver-ty
+  (match (unwrap-ref-region-type state receiver-ty)
     [(or (Struct struct-name-id) (StructArgs struct-name-id _))
       (record-field-use!
         state
@@ -3587,13 +3771,6 @@
         (FieldOrigin origin)
         access)
       unit]
-    [(or (Ref _ inner) (MutRef _ inner))
-      (record-field-use-for-type!
-        state
-        (tc.tc-context-type-get (walk-context state) inner)
-        field-name-id
-        origin
-        access)]
     [_ unit]))
 
 (defenum CompilerSemanticFieldUseSite
@@ -3696,8 +3873,7 @@
         [(No) unit]
         [(Some scrutinee-ty)
           (let
-            [resolved : ast.AstType
-              (tc.tc-resolve-type (walk-context state) scrutinee-ty)]
+            [resolved : ast.AstType (unwrap-ref-region-type state scrutinee-ty)]
             [enum-name-id : i64
               (match resolved
                 [(or (Enum name) (EnumArgs name _)) name]
@@ -3735,9 +3911,11 @@
                         enum-name-id)]
                     [span : CompilerSemanticSpan
                       (exact-span-from-origin state origin)]
-                    (record-module-origins-before!
+                    (record-variant-qualifiers-before!
                       state
+                      ModulePath
                       origin.ordinal
+                      owner-handle
                       symbol.module-id)
                     (compiler-semantic-record-vec-push!
                       (&mut state.records)
@@ -4249,12 +4427,8 @@
   [state : (& state CompilerSemanticWalkState)]
   [ty : (& ty ast.AstType)])
   (:cold) : i64
-  (match (tc.tc-resolve-type (walk-context state) (deref ty))
+  (match (unwrap-ref-region-type state (deref ty))
     [(or (Struct name-id) (StructArgs name-id _)) name-id]
-    [(or (Ref _ inner) (MutRef _ inner))
-      (struct-name-for-type
-        state
-        (& (tc.tc-context-type-get (walk-context state) inner)))]
     [_ -1]))
 
 (define (dotted-component-span
@@ -4858,6 +5032,28 @@
           (record-module-origin! state origin state.module-id Definition)]
         [(None) (set! done true)]))))
 
+(define (import-alias-index-push!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [record-index : i64])
+  (:cold) : unit
+  (when (< record-index 0) (return unit))
+  (when
+    (>= state.import-alias-len (array-length state.import-alias-indices))
+    (let
+      [old-cap : i64 (array-length state.import-alias-indices)]
+      [new-cap : i64
+        (if (< old-cap 8)
+          8
+          (* old-cap 2))]
+      [grown : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
+      (for [i (iterator.range 0 state.import-alias-len)]
+        (set! (array-ref grown i) (array-ref state.import-alias-indices i)))
+      (set! state.import-alias-indices grown)))
+  (set!
+    (array-ref state.import-alias-indices state.import-alias-len)
+    record-index)
+  (+= state.import-alias-len 1))
+
 (define (record-import-alias-from-record!
   [state : (&mut state CompilerSemanticWalkState)]
   [record-index : i64]
@@ -4868,24 +5064,30 @@
     (let
       [record : (& state CompilerSemanticRecord)
         (& (array-ref state.records.items record-index))]
+      [alias-name : String
+        (tc.tc-env-key-name-text-for-session
+          (tc.tc-context-structural-session (walk-context state))
+          origin.written-name)]
       [span : CompilerSemanticSpan (exact-span-from-origin state origin)]
-      (compiler-semantic-record-vec-push!
-        (&mut state.records)
-        (let
-          [editable : bool (and (not state.generated) (>= span.start-byte 0))]
-          (CompilerSemanticRecord
-            (symbol-copy record.symbol)
-            -1
-            Definition
-            None
-            (kind-copy record.kind)
-            (string.copy (& record.display-name))
-            (string.copy (& record.resolved-type))
-            (string.copy (& record.documentation))
-            record.module-id
-            span
-            editable
-            (provenance-copy state.provenance)))))))
+      [alias-record-index : i64
+        (record-vec-push-index!
+          (&mut state.records)
+          (let
+            [editable : bool (and (not state.generated) (>= span.start-byte 0))]
+            (CompilerSemanticRecord
+              (symbol-copy record.symbol)
+              -1
+              Definition
+              None
+              (kind-copy record.kind)
+              (string.copy (& alias-name))
+              (string.copy (& record.resolved-type))
+              (string.copy (& record.documentation))
+              record.module-id
+              span
+              editable
+              (provenance-copy state.provenance))))]
+      (import-alias-index-push! state alias-record-index))))
 
 (define (selected-import-handle
   [state : (& state CompilerSemanticWalkState)]
@@ -5015,7 +5217,8 @@
                       target-module-id
                       item-id
                       (selected-import-handle state target-module-id item-id)
-                      (exact-span-from-origin state item-origin)))]
+                      (exact-span-from-origin state item-origin)))
+                  (import-alias-index-push! state selected-record-index)]
                 [(None) unit])
               (match (origin-take! state ImportAlias)
                 [(Some origin)
@@ -5840,6 +6043,90 @@
           records)))
     unit))
 
+(define (source-module-token-char? [c : char]) : bool
+  (not
+    (or
+      (source_text.source-text-space? c)
+      (= c '(')
+      (= c ')')
+      (= c '[')
+      (= c ']')
+      (= c '{')
+      (= c '}')
+      (= c ';')
+      (= c '"')
+      (= c '\''))))
+
+(define (source-skip-space-and-comments
+  [text : (& text str)]
+  [start : i64]
+  [n : i64])
+  (:cold) : i64
+  (let
+    [i : i64 (source_text.source-text-skip-space text start n)]
+    (while (and (< i n) (= (string.string-ref text i) ';'))
+      (set!
+        i
+        (source_text.source-text-skip-space
+          text
+          (source_text.source-text-skip-line text i n)
+          n)))
+    i))
+
+(define (source-declares-file-module? [text : (& text str)])
+  (:cold) : bool
+  (let
+    [n : i64 (string.string-length text)]
+    [i : i64 0]
+    [depth : i64 0]
+    (while (< i n)
+      (let
+        [c : char (string.string-ref text i)]
+        (cond
+          [(= c ';') (set! i (source_text.source-text-skip-line text i n))]
+          [(= c '\'')
+            (set! i (source_text.source-text-skip-char-literal text i n))]
+          [(= c '"') (set! i (source_text.source-text-skip-string text i n))]
+          [(= c '(')
+            (when
+              (= depth 0)
+              (let
+                [kw-start : i64 (source-skip-space-and-comments text (+ i 1) n)]
+                [kw-end : i64 kw-start]
+                (while (and
+                  (< kw-end n)
+                  (source-module-token-char? (string.string-ref text kw-end)))
+                  (+= kw-end 1))
+                (when
+                  (and
+                    (= (- kw-end kw-start) 6)
+                    (string.eq (string.substring text kw-start 6) "module"))
+                  (let
+                    [name-start : i64
+                      (source-skip-space-and-comments text kw-end n)]
+                    [name-end : i64 name-start]
+                    (while (and
+                      (< name-end n)
+                      (source-module-token-char?
+                        (string.string-ref text name-end)))
+                      (+= name-end 1))
+                    (let
+                      [after-name : i64
+                        (source-skip-space-and-comments text name-end n)]
+                      (when
+                        (and
+                          (> name-end name-start)
+                          (< after-name n)
+                          (= (string.string-ref text after-name) ')'))
+                        (return true)))))))
+            (+= depth 1)
+            (+= i 1)]
+          [(= c ')')
+            (when (> depth 0) (-= depth 1))
+            (+= i 1)]
+          [else (+= i 1)])))
+    false))
+
 (define (index-build-owned
   [ctx : tc.TcContext]
   [env : tc.TcTypeEnv]
@@ -5878,6 +6165,10 @@
         [module-capacity : i64 (+ checked-decl-count 4)]
         [decl-record-indices : (__tl_dyn-array i64)
           (__tl_make-array i64 symbol-count)]
+        [decl-nameless : (__tl_dyn-array bool)
+          (__tl_make-array bool symbol-count)]
+        [path-explicit-module : (__tl_dyn-array i64)
+          (__tl_make-array i64 path-capacity)]
         [state : CompilerSemanticWalkState
           (CompilerSemanticWalkState
             ctx
@@ -5913,9 +6204,13 @@
             0
             false
             None
-            (__tl_make-array i64 13))]
+            (__tl_make-array i64 13)
+            false
+            (__tl_make-array i64 8)
+            0)]
         [cached-path : String ""]
         [cached-embedded? : bool false]
+        [cached-file-module? : bool false]
         [cached-omissions : ces.CompilerEmbeddedStdlibTestRanges (Unscannable)]
         [form-search-start : i64 0]
         [module-id : i64 cbi.compiler-builtin-id-fix-empty]
@@ -5973,6 +6268,12 @@
                   (ces.compiler-embedded-stdlib-inline-test-ranges
                     (& state.source))
                   (Unscannable)))
+              (set!
+                cached-file-module?
+                (or
+                  cached-embedded?
+                  (string.eq state.source "")
+                  (source-declares-file-module? (& state.source))))
               (set! state.path (cdiag.compiler-diagnostic-shown-path (& path)))
               (set!
                 state.line-starts
@@ -6018,6 +6319,50 @@
                     (Some
                       (canonical-origin (& cached-omissions) (& state) origin))]
                   [(None) None])]
+              [_nameless-root : unit
+                (match (& decl)
+                  [(Module next-module)
+                    (let
+                      [explicit? : bool
+                        (match maybe-origin
+                          [(Some _) true]
+                          [(None) false])]
+                      [tracked? : bool
+                        (and
+                          (>= state.path-index 0)
+                          (<
+                            state.path-index
+                            (array-length path-explicit-module))
+                          (> next-module 1)
+                          (!= next-module cbi.compiler-builtin-id-fix-empty))]
+                      (when
+                        (and
+                          explicit?
+                          tracked?
+                          (=
+                            (array-ref path-explicit-module state.path-index)
+                            0))
+                        (set!
+                          (array-ref path-explicit-module state.path-index)
+                          next-module))
+                      (set!
+                        state.nameless-root?
+                        (cond
+                          [explicit? false]
+                          [cached-embedded? false]
+                          [cached-file-module? false]
+                          [(cload.compiler-load-stdlib-module-id? next-module)
+                            false]
+                          [(and
+                              tracked?
+                              (=
+                                (array-ref
+                                  path-explicit-module
+                                  state.path-index)
+                                next-module))
+                            false]
+                          [else true])))]
+                  [_ unit])]
               [editable-source : bool
                 (and (not generated) (not (string.eq state.source "")))]
               [form-start : i64
@@ -6170,11 +6515,23 @@
                       (if (and
                         (>= symbol.declaration-ordinal 0)
                         (< symbol.declaration-ordinal symbol-count))
-                        (set!
-                          (array-ref
-                            decl-record-indices
-                            symbol.declaration-ordinal)
-                          (+ record-index 1))
+                        (begin
+                          (set!
+                            (array-ref
+                              decl-record-indices
+                              symbol.declaration-ordinal)
+                            (+ record-index 1))
+                          (when
+                            (or
+                              state.nameless-root?
+                              (=
+                                symbol.module-id
+                                cbi.compiler-builtin-id-fix-empty))
+                            (set!
+                              (array-ref
+                                decl-nameless
+                                symbol.declaration-ordinal)
+                              true)))
                         unit)))]
                 [(None)
                   ;; Module markers change visibility even without a definition row.
@@ -6224,7 +6581,7 @@
           [record-items : (__tl_dyn-array CompilerSemanticRecord)
             state.records.items]
           [canonical-build : CompilerSemanticCanonicalBuildResult
-            (canonical-build (&mut record-items) record-count)]
+            (canonical-build (&mut record-items) record-count (& decl-nameless))]
           [binding-count : i64 state.bindings.len]
           [binding-items : (__tl_dyn-array CompilerSemanticBinding)
             state.bindings.items]
@@ -6294,7 +6651,9 @@
                   top-candidates
                   top-labels
                   top-visible-bindings
-                  top-candidate-count)]
+                  top-candidate-count
+                  state.import-alias-indices
+                  state.import-alias-len)]
               result)))))))
 
 (define (compiler-check-program-with-paths-index-cache
@@ -6501,7 +6860,9 @@
               source-index.top-candidates
               source-index.top-labels
               source-index.top-visible-bindings
-              source-index.top-candidate-len)))]
+              source-index.top-candidate-len
+              source-index.import-alias-indices
+              source-index.import-alias-len)))]
       [(Partial semantic-diagnostics source-index)
         (if (= count 0)
           (Partial
@@ -6834,6 +7195,27 @@
   (:cold) : bool
   (= (canonical-kind-tag left) (canonical-kind-tag right)))
 
+(define (rename-import-alias-record?
+  [index : (& index CompilerSemanticSourceIndex)]
+  [record-index : i64])
+  (:cold) : bool
+  (for [i (iterator.range 0 index.import-alias-len)]
+    (when
+      (= (array-ref index.import-alias-indices i) record-index)
+      (return true)))
+  false)
+
+(define (rename-import-namespace-record?
+  [index : (& index CompilerSemanticSourceIndex)]
+  [record-index : i64]
+  [record : (& CompilerSemanticRecord)])
+  (:cold) : bool
+  (or
+    (match record.kind
+      [(Module) true]
+      [_ false])
+    (rename-import-alias-record? index record-index)))
+
 ;; Return true when changing one exact canonical occurrence to `new-name`
 ;; would capture or collide with a different checked binding. The occurrence
 ;; coordinates disambiguate aliases and component records that deliberately
@@ -6869,6 +7251,8 @@
       (let
         [target : CompilerSemanticRecord
           (compiler-semantic-source-index-get index target-index)]
+        [target-import-ns? : bool
+          (rename-import-namespace-record? index target-index (& target))]
         (when
           (or
             (rename-visible-collision-at?
@@ -6888,12 +7272,21 @@
               (compiler-semantic-source-index-get index scan)]
             (when
               (and
-                (match candidate.role
-                  [(Definition) true]
-                  [_ false])
                 (string.eq candidate.display-name new-name)
                 (not (rename-symbol-eq? (& candidate.symbol) (& target.symbol)))
                 (cond
+                  [(and
+                      target-import-ns?
+                      (rename-import-namespace-record? index scan (& candidate))
+                      (cload.compiler-load-path-eq?
+                        (& candidate.span.path)
+                        (& target.span.path)))
+                    true]
+                  [(not
+                      (match candidate.role
+                        [(Definition) true]
+                        [_ false]))
+                    false]
                   [(or
                       (match target.kind
                         [(Field) true]
@@ -6904,14 +7297,6 @@
                     (and
                       (rename-kind-eq? (& target.kind) (& candidate.kind))
                       (rename-member-owner-eq? (& target) (& candidate)))]
-                  [(match target.kind
-                      [(Module) true]
-                      [_ false])
-                    (and
-                      (match candidate.kind
-                        [(Module) true]
-                        [_ false])
-                      (string.eq candidate.span.path target.span.path))]
                   [(or
                       (match target.kind
                         [(Parameter) true]

@@ -1,0 +1,276 @@
+# Portable Linux + Windows LSP regression tests for selected-import alias and
+# module collision refusal (#12441), qualified enum variant type rename (#12442),
+# ref/mut-ref/macro enum pattern indexing (#12282), moduleless declaration
+# rename across wildcard and qualified importers (#12287), test-local let
+# shadowing (#12285), and dot-segment URI collision refusal (#12316).
+do none
+target -
+opt -
+
+case lsp-selected-import-alias-collision
+file lib.tl
+(define (plain [x : i64]) : i64 x)
+end-file
+file other.tl
+(define (renamed [x : i64]) : i64 91)
+end-file
+file main.tl
+(import lib.plain as here)
+(import other.renamed)
+(define (main) : i64 (here 42))
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(define (plain [x : i64]) : i64 x)\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/other.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(define (renamed [x : i64]) : i64 91)\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import lib.plain as here)\\n(import other.renamed)\\n(define (main) : i64 (here 42))\\n\"}}}"
+# Rename alias `here` -> `renamed` at declaration (line 0, col 21)
+frame "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":0,\"character\":21},\"newName\":\"renamed\"}}"
+# Rename alias `here` -> `renamed` at call site (line 2, col 22)
+frame "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":2,\"character\":22},\"newName\":\"renamed\"}}"
+frame '{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "id":10,"error":{"code":-32803
+stdout contains "id":11,"error":{"code":-32803
+
+case lsp-selected-import-module-collision
+file lib.tl
+(define (plain [x : i64]) : i64 x)
+end-file
+file lib/renamed.tl
+(module lib.renamed)
+(define (plain [x : i64]) : i64 x)
+end-file
+file main.tl
+(import lib.plain as here)
+(define (main) : i64 (here 42))
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(define (plain [x : i64]) : i64 x)\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib/renamed.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(module lib.renamed)\\n(define (plain [x : i64]) : i64 x)\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import lib.plain as here)\\n(define (main) : i64 (here 42))\\n\"}}}"
+# Rename `plain` -> `renamed` from `(import lib.plain as here)` (line 0, col 12)
+frame "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":0,\"character\":12},\"newName\":\"renamed\"}}"
+# Rename `plain` -> `renamed` from `lib.tl` declaration (line 0, col 9)
+frame "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\"},\"position\":{\"line\":0,\"character\":9},\"newName\":\"renamed\"}}"
+frame '{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "id":10,"error":{"code":-32803
+stdout contains "id":11,"error":{"code":-32803
+
+case lsp-enum-qualified-variant-rename
+file lib.tl
+(defenum Color (Red) (Green))
+end-file
+file main.tl
+(import lib as p)
+(define (main) : i64 (match p.Color.Red [p.Color.Red 42] [p.Color.Green 0]))
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(defenum Color (Red) (Green))\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import lib as p)\\n(define (main) : i64 (match p.Color.Red [p.Color.Red 42] [p.Color.Green 0]))\\n\"}}}"
+# Rename enum `Color` -> `Hue` from `lib.tl` declaration (line 0, col 9)
+frame "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\"},\"position\":{\"line\":0,\"character\":9},\"newName\":\"Hue\"}}"
+# References on `Color` in `p.Color.Red` expression (line 1, col 30)
+frame "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":30},\"context\":{\"includeDeclaration\":true}}}"
+# References on `Color` in `p.Color.Red` pattern (line 1, col 43)
+frame "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":43},\"context\":{\"includeDeclaration\":true}}}"
+frame '{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "id":10,"result":{"documentChanges":[{"textDocument":{"uri":"{{root-uri}}/lib.tl","version":1},"edits":[{"range":{"start":{"line":0,"character":9},"end":{"line":0,"character":14}},"newText":"Hue"}]},{"textDocument":{"uri":"{{root-uri}}/main.tl","version":1},"edits":[{"range":{"start":{"line":1,"character":30},"end":{"line":1,"character":35}},"newText":"Hue"},{"range":{"start":{"line":1,"character":43},"end":{"line":1,"character":48}},"newText":"Hue"},{"range":{"start":{"line":1,"character":60},"end":{"line":1,"character":65}},"newText":"Hue"}]}]}
+stdout contains "id":11,"result":[{"uri":"{{root-uri}}/lib.tl","range":{"start":{"line":0,"character":9},"end":{"line":0,"character":14}}},{"uri":"{{root-uri}}/main.tl","range":{"start":{"line":1,"character":30},"end":{"line":1,"character":35}}},{"uri":"{{root-uri}}/main.tl","range":{"start":{"line":1,"character":43},"end":{"line":1,"character":48}}},{"uri":"{{root-uri}}/main.tl","range":{"start":{"line":1,"character":60},"end":{"line":1,"character":65}}}]
+stdout contains "id":12,"result":[{"uri":"{{root-uri}}/lib.tl","range":{"start":{"line":0,"character":9},"end":{"line":0,"character":14}}},{"uri":"{{root-uri}}/main.tl","range":{"start":{"line":1,"character":30},"end":{"line":1,"character":35}}},{"uri":"{{root-uri}}/main.tl","range":{"start":{"line":1,"character":43},"end":{"line":1,"character":48}}},{"uri":"{{root-uri}}/main.tl","range":{"start":{"line":1,"character":60},"end":{"line":1,"character":65}}}]
+
+case lsp-enum-pattern-ref-mut-and-macro
+file same.tl
+(defenum Choice (First i64) (Second i64) (Left) (Right))
+end-file
+file main.tl
+(import same.Choice)
+(define (test-ref [c : (& Choice)]) : i64 (match c [(Left) 40] [(Right) 2] [_ 0]))
+(define (test-mut [c : (&mut Choice)]) : i64 (match (deref c) [(Left) 1] [(Right) 0] [_ 0]))
+(define (main) : i64
+  (let [v : Choice Choice.Right]
+    (+ (test-ref (& Choice.Left)) (test-mut (&mut v)))))
+end-file
+file wrap.tl
+(module wrap)
+(defmacro (wrap-add [a : Expr]) : Expr `(+ ,a 0))
+(defenum E (A i64))
+(define (run-wrap) : i64
+  (let [p (E.A 42)]
+    (wrap-add (match (& p) [(A x) x]))))
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/same.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(defenum Choice (First i64) (Second i64) (Left) (Right))\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import same.Choice)\\n(define (test-ref [c : (& Choice)]) : i64 (match c [(Left) 40] [(Right) 2] [_ 0]))\\n(define (test-mut [c : (&mut Choice)]) : i64 (match (deref c) [(Left) 1] [(Right) 0] [_ 0]))\\n(define (main) : i64\\n  (let [v : Choice Choice.Right]\\n    (+ (test-ref (& Choice.Left)) (test-mut (&mut v)))))\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/wrap.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(module wrap)\\n(defmacro (wrap-add [a : Expr]) : Expr \`(+ ,a 0))\\n(defenum E (A i64))\\n(define (run-wrap) : i64\\n  (let [p (E.A 42)]\\n    (wrap-add (match (& p) [(A x) x]))))\\n\"}}}"
+# Rename `Choice.Left` -> `East` from constructor use (line 5, col 27)
+frame "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":5,\"character\":27},\"newName\":\"East\"}}"
+# References on `Left` pattern under `& Choice` (line 1, col 53)
+frame "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":53},\"context\":{\"includeDeclaration\":true}}}"
+# Rename `E.A` -> `Fresh` from declaration (line 2, col 12)
+frame "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/wrap.tl\"},\"position\":{\"line\":2,\"character\":12},\"newName\":\"Fresh\"}}"
+frame '{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "id":10,"result":{"documentChanges":[{"textDocument":{"uri":"{{root-uri}}/main.tl","version":1},"edits":[{"range":{"start":{"line":1,"character":53},"end":{"line":1,"character":57}},"newText":"East"},{"range":{"start":{"line":2,"character":64},"end":{"line":2,"character":68}},"newText":"East"},{"range":{"start":{"line":5,"character":27},"end":{"line":5,"character":31}},"newText":"East"}]},{"textDocument":{"uri":"{{root-uri}}/same.tl","version":1},"edits":[{"range":{"start":{"line":0,"character":42},"end":{"line":0,"character":46}},"newText":"East"}]}]}
+stdout contains "id":11,"result":[{"uri":"{{root-uri}}/main.tl","range":{"start":{"line":1,"character":53},"end":{"line":1,"character":57}}},{"uri":"{{root-uri}}/main.tl","range":{"start":{"line":2,"character":64},"end":{"line":2,"character":68}}},{"uri":"{{root-uri}}/main.tl","range":{"start":{"line":5,"character":27},"end":{"line":5,"character":31}}},{"uri":"{{root-uri}}/same.tl","range":{"start":{"line":0,"character":42},"end":{"line":0,"character":46}}}]
+stdout contains "id":12,"result":{"documentChanges":[{"textDocument":{"uri":"{{root-uri}}/wrap.tl","version":1},"edits":[{"range":{"start":{"line":2,"character":12},"end":{"line":2,"character":13}},"newText":"Fresh"},{"range":{"start":{"line":4,"character":13},"end":{"line":4,"character":14}},"newText":"Fresh"},{"range":{"start":{"line":5,"character":29},"end":{"line":5,"character":30}},"newText":"Fresh"}]}]}
+
+case lsp-moduleless-rename-all-importers
+file lib.tl
+(define (plain [a : i64]) : i64 a)
+end-file
+file main.tl
+(import lib.*)
+(define (main) : i64 (plain 7))
+end-file
+file second.tl
+(import lib as m)
+(define (other) : i64 (m.plain 0))
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(define (plain [a : i64]) : i64 a)\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import lib.*)\\n(define (main) : i64 (plain 7))\\n\"}}}"
+# second.tl is intentionally left closed.
+# Declaration-initiated rename from lib.tl (line 0, col 9)
+frame "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\"},\"position\":{\"line\":0,\"character\":9},\"newName\":\"renamed\"}}"
+# Use-initiated rename from main.tl (line 1, col 22)
+frame "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":22},\"newName\":\"renamed\"}}"
+frame '{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "id":10,"result":{"documentChanges":[{"textDocument":{"uri":"{{root-uri}}/lib.tl","version":1},"edits":[{"range":{"start":{"line":0,"character":9},"end":{"line":0,"character":14}},"newText":"renamed"}]},{"textDocument":{"uri":"{{root-uri}}/main.tl","version":1},"edits":[{"range":{"start":{"line":1,"character":22},"end":{"line":1,"character":27}},"newText":"renamed"}]},{"textDocument":{"uri":"{{root-uri}}/second.tl","version":null},"edits":[{"range":{"start":{"line":1,"character":25},"end":{"line":1,"character":30}},"newText":"renamed"}]}]}
+stdout contains "id":11,"result":{"documentChanges":[{"textDocument":{"uri":"{{root-uri}}/lib.tl","version":1},"edits":[{"range":{"start":{"line":0,"character":9},"end":{"line":0,"character":14}},"newText":"renamed"}]},{"textDocument":{"uri":"{{root-uri}}/main.tl","version":1},"edits":[{"range":{"start":{"line":1,"character":22},"end":{"line":1,"character":27}},"newText":"renamed"}]},{"textDocument":{"uri":"{{root-uri}}/second.tl","version":null},"edits":[{"range":{"start":{"line":1,"character":25},"end":{"line":1,"character":30}},"newText":"renamed"}]}]}
+
+case lsp-test-local-let-shadowing
+file lib.tl
+(defmacro (bar [a : i64]) : i64 `(+ ,a 1))
+(define (plain [a : i64]) : i64 a)
+end-file
+file main.tl
+(import lib.bar as plain)
+(define (main) : i64 (let [plain : i64 41] (plain plain)))
+(test t (if (= (let [plain : i64 41] (plain plain)) 42) unit unit))
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(defmacro (bar [a : i64]) : i64 \`(+ ,a 1))\\n(define (plain [a : i64]) : i64 a)\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import lib.bar as plain)\\n(define (main) : i64 (let [plain : i64 41] (plain plain)))\\n(test t (if (= (let [plain : i64 41] (plain plain)) 42) unit unit))\\n\"}}}"
+# Definition on test-local `plain` argument (line 2, col 45)
+frame "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":2,\"character\":45}}}"
+# Rename unrelated `lib.tl` `plain` -> `other` (line 1, col 9)
+frame "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\"},\"position\":{\"line\":1,\"character\":9},\"newName\":\"other\"}}"
+# Rename test-local `plain` -> `val` (line 2, col 45)
+frame "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":2,\"character\":45},\"newName\":\"val\"}}"
+frame '{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "id":10,"result":{"uri":"{{root-uri}}/main.tl","range":{"start":{"line":2,"character":21},"end":{"line":2,"character":26}}}
+stdout contains "id":11,"result":{"documentChanges":[{"textDocument":{"uri":"{{root-uri}}/lib.tl","version":1},"edits":[{"range":{"start":{"line":1,"character":9},"end":{"line":1,"character":14}},"newText":"other"}]}]}
+stdout contains "id":12,"result":{"documentChanges":[{"textDocument":{"uri":"{{root-uri}}/main.tl","version":1},"edits":[{"range":{"start":{"line":2,"character":21},"end":{"line":2,"character":26}},"newText":"val"},{"range":{"start":{"line":2,"character":44},"end":{"line":2,"character":49}},"newText":"val"}]}]}
+
+case lsp-dot-segment-uri-collision
+file lib.tl
+(define (plain [x : i64]) : i64 x)
+end-file
+file main.tl
+(import lib.*)
+(define (main) : i64 (let [updated (lambda ([x : i64]) : i64 91)] (plain 42)))
+end-file
+file sub/keep.tl
+(define (keep) : i64 0)
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+dot_uri="$root/./main.tl"
+dotdot_uri="$root/sub/../main.tl"
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\",\"languageId\":\"typelisp\",\"version\":12,\"text\":\"(define (plain [x : i64]) : i64 x)\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$dot_uri\",\"languageId\":\"typelisp\",\"version\":11,\"text\":\"(import lib.*)\\n(define (main) : i64 (let [updated (lambda ([x : i64]) : i64 91)] (plain 42)))\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$dot_uri\"},\"position\":{\"line\":1,\"character\":68},\"newName\":\"updated\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"$dot_uri\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$dotdot_uri\",\"languageId\":\"typelisp\",\"version\":13,\"text\":\"(import lib.*)\\n(define (main) : i64 (let [updated (lambda ([x : i64]) : i64 91)] (plain 42)))\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$dotdot_uri\"},\"position\":{\"line\":1,\"character\":68},\"newName\":\"updated\"}}"
+frame '{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "id":10,"error":{"code":-32803
+stdout contains "id":11,"error":{"code":-32803
