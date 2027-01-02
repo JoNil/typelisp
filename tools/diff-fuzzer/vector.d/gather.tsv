@@ -16,6 +16,7 @@ gather_max_i64	sse2	linux,windows	0,2	no-vector-ir
 gather_min_i64	sse2	linux,windows	0,2	no-vector-ir
 gather_offset_i16	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
 gather_offset_i8	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+gather_offset_sum_i64	sse2	linux,windows	0,2	no-vector-ir
 gather_offset_u16	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
 gather_offset_u8	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
 gather_u16	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
