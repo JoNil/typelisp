@@ -1,0 +1,65 @@
+# Inline test files with >=659 runnable tests must compile and run without
+# hitting ownership state-cell limits (E0211) by chunking the generated runner
+# and expanding each case expression once (#13440).
+do none
+target -
+opt -
+
+case chunked-inline-test-runner
+cwd .
+sh awk 'BEGIN { print "(import stdlib.io)"; print "(import stdlib.test)"; for (i = 0; i < 770; i++) { if (i == 59) printf "(test case-%d (io.println \"chunk0-last\") (test.assert-i64-eq %d %d \"b59\"))\n", i, i, i; else if (i == 60) printf "(test case-%d (test.assert-i64-eq %d %d \"b60\"))\n", i, i, i; else if (i == 62) printf "(test case-%d (:should-fail \"expected boundary fail\") (test.assert-false true \"exp-62\"))\n", i; else if (i == 63) printf "(test case-%d (:ignore \"skip-63\") unit)\n", i; else if (i == 64) printf "(test case-%d (:slow) unit)\n", i; else if (i >= 120 && i < 180) printf "(test case-%d (:ignore \"all-ignored-chunk\") unit)\n", i; else if (i == 769) printf "(test case-%d (io.println \"chunk-last\") (test.assert-i64-eq %d %d \"b769\"))\n", i, i, i; else printf "(test case-%d unit)\n", i } }' > "{{dir}}/many.tl"
+sh awk 'BEGIN { print "(import stdlib.test)"; for (i = 0; i < 700; i++) { if (i == 65) printf "(test ff-%d (test.assert-false true \"boom-65\"))\n", i; else printf "(test ff-%d unit)\n", i } }' > "{{dir}}/fail_fast.tl"
+file extra.tl
+(test extra-case unit)
+end-file
+file batch.txt
+many.tl
+extra.tl
+end-file
+step whole-file-isolated
+run test many.tl --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains chunk0-last
+stdout contains chunk-last
+stderr contains expected failure case-62
+stderr contains ok case-769
+stderr contains TypeLisp tests: 707 passed; 0 failed; 61 ignored; 1 slow-skipped; 770 total
+stderr contains TypeLisp test outcomes: 1 expected-failed; 0 timed-out; 0 not-run
+step whole-file-in-process
+run test many.tl --isolation in-process --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains chunk0-last
+stdout contains chunk-last
+stderr contains expected failure case-62
+stderr contains ok case-769
+stderr contains TypeLisp tests: 707 passed; 0 failed; 61 ignored; 1 slow-skipped; 770 total
+stderr contains TypeLisp test outcomes: 1 expected-failed; 0 timed-out; 0 not-run
+step selected-ordinal
+run test many.tl --exact case-769 --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains chunk-last
+stdout not-contains chunk0-last
+stderr contains ok case-769
+stderr contains TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
+step fail-fast-isolated
+run test fail_fast.tl --fail-fast --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains FAILED ff-65
+stderr contains boom-65
+stderr not-contains test ff-66
+stderr contains TypeLisp tests: 65 passed; 1 failed; 0 ignored; 0 slow-skipped; 700 total
+stderr contains TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 634 not-run
+step fail-fast-in-process
+run test fail_fast.tl --isolation in-process --fail-fast --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains FAILED ff-65
+stderr contains boom-65
+stderr not-contains test ff-66
+stderr contains TypeLisp tests: 65 passed; 1 failed; 0 ignored; 0 slow-skipped; 700 total
+stderr contains TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 634 not-run
+step combined-batch
+run test --batch batch.txt --combined --isolation in-process --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains TypeLisp test batch passed: 771 test(s) in 2 file(s)
+stderr contains ok extra-case
+stderr not-contains --combined fallback

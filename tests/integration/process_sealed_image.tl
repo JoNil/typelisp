@@ -1,7 +1,9 @@
-;; Sealed launch images on Linux: the child runs the sealed bytes with the
-;; caller's logical `argv[0]`, an in-place rewrite of the original after
-;; sealing changes nothing, scripts and non-executables are refused, and
-;; every image descriptor is released. refs #7509
+;; Sealed launch images on Linux: the child runs the sealed bytes across
+;; plain, contained, and bounded `start-image` modes with the caller's logical
+;; `argv[0]`; `sealed-image-identity` matches the opened file; rewriting,
+;; replacing, or unlinking the original after sealing changes nothing; scripts
+;; and non-executables are refused; and every image descriptor is released.
+;; refs #7509 #11167
 (import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.io)
@@ -18,24 +20,48 @@
     [(OkProcessCaptureLimits limits) limits]
     [(ErrProcessCaptureLimits _) (io.panic "capture limits")]))
 
-;: Run `command` from `image` and return its stdout, or a failure marker.
-(define (run-image
+;: Run `command` from `image` with `mode` and return its stdout, or a failure
+;: marker.
+(define (run-image-mode
   [image : (& process.ProcessSealedImage)]
-  [command : process.ProcessCommand]) : String
-  (match (process.start-bounded-image command image (& (capture-limits)))
-    [(ErrProcessChild _) "<spawn-failed>"]
+  [command : process.ProcessCommand]
+  [mode : (& process.ProcessImageStartMode)]) : String
+  (match (process.start-image command image mode)
+    [(ErrProcessChild error)
+      (if (process.error-image-changed? error)
+        "<image-changed>"
+        "<spawn-failed>")]
     [(OkProcessChild started)
       (with
         ([child started process.cleanup-process-child])
-        (match (process.wait-for-capture (&mut child) 10000)
-          [(ProcessCaptureReady output)
-            (if (= output.status 0)
-              (byte_buf.to-string output.stdout.bytes)
-              "<nonzero-status>")]
-          [(ProcessCaptureOutputLimit _) "<output-limit>"]
-          [(ProcessCaptureTimeout live)
-            (with ([_late live process.cleanup-process-child]) "<timeout>")]
-          [(ProcessCaptureWaitErr _) "<wait-failed>"]))]))
+        (match mode
+          [(ProcessImageBounded _)
+            (match (process.wait-for-capture (&mut child) 10000)
+              [(ProcessCaptureReady output)
+                (if (= output.status 0)
+                  (byte_buf.to-string output.stdout.bytes)
+                  "<nonzero-status>")]
+              [(ProcessCaptureOutputLimit _) "<output-limit>"]
+              [(ProcessCaptureTimeout live)
+                (with ([_late live process.cleanup-process-child]) "<timeout>")]
+              [(ProcessCaptureWaitErr _) "<wait-failed>"])]
+          [_
+            (match (process.wait-for (&mut child) 10000)
+              [(ProcessWaitReady output)
+                (if (= output.status 0)
+                  output.stdout
+                  "<nonzero-status>")]
+              [(ProcessWaitTimeout live)
+                (with ([_late live process.cleanup-process-child]) "<timeout>")]
+              [(ProcessWaitErr _) "<wait-failed>"])]))]))
+
+(define (run-image
+  [image : (& process.ProcessSealedImage)]
+  [command : process.ProcessCommand]) : String
+  (let
+    [mode : process.ProcessImageStartMode
+      (process.ProcessImageBounded (capture-limits))]
+    (run-image-mode image command (& mode))))
 
 (define (seal-or-panic [path : (& str)] [label : (& str)]) : process.ProcessSealedImage
   (match (process.seal-image path 268435456)
@@ -70,50 +96,181 @@
 (define (nul) : String
   (byte_buf.to-string (byte_buf.push (byte_buf.new) (cast 0 : u8))))
 
-;: The child sees the logical `argv[0]`, not the descriptor.
+;: Verify `sealed-image-identity` matches the file's device, inode and size.
+(define (check-identity
+  [image : (& process.ProcessSealedImage)]
+  [path : (& str)]) : unit
+  (let
+    [id : process.ProcessImageIdentity (process.sealed-image-identity image)]
+    (match (fs.file-identity path)
+      [(ErrFsFileIdentity _) (io.panic "file identity")]
+      [(OkFsFileIdentity expected)
+        (test.assert-true (= id.device expected.device) "identity device")
+        (test.assert-true (= id.file-low expected.file) "identity inode")
+        (test.assert-true (= id.file-high (cast 0 : u64)) "identity high word")])
+    (match (fs.try-file-metadata path)
+      [(ErrFsMetadata _) (io.panic "file metadata")]
+      [(OkFsMetadata metadata)
+        (test.assert-i64-eq id.size (fs.metadata-size metadata) "identity size")])))
+
+;: The child sees the logical `argv[0]`, not the descriptor, across all three
+;: start modes.
 (define (check-argv0) : unit
   (let
     [image : process.ProcessSealedImage
       (seal-or-panic "/usr/bin/cat" "seal cat")]
-    [cmdline : String
-      (run-image
-        (& image)
-        (process.command
-          "/opt/selected/bin/cat"
-          (process.args-single "/proc/self/cmdline")))]
-    (process.cleanup-process-sealed-image image)
+    [expected : String
+      (str_cat.str-cat "/opt/selected/bin/cat" (nul) "/proc/self/cmdline" (nul))]
+    [plain : process.ProcessImageStartMode (process.ProcessImagePlain)]
+    [contained : process.ProcessImageStartMode (process.ProcessImageContained)]
+    (check-identity (& image) "/usr/bin/cat")
     (test.assert-string-eq
-      (& cmdline)
       (&
-        (str_cat.str-cat
-          "/opt/selected/bin/cat"
-          (nul)
-          "/proc/self/cmdline"
-          (nul)))
-      "logical argv[0]")))
+        (run-image-mode
+          (& image)
+          (process.command
+            "/opt/selected/bin/cat"
+            (process.args-single "/proc/self/cmdline"))
+          (& plain)))
+      (& expected)
+      "plain logical argv[0]")
+    (test.assert-string-eq
+      (&
+        (run-image-mode
+          (& image)
+          (process.command
+            "/opt/selected/bin/cat"
+            (process.args-single "/proc/self/cmdline"))
+          (& contained)))
+      (& expected)
+      "contained logical argv[0]")
+    (test.assert-string-eq
+      (&
+        (run-image
+          (& image)
+          (process.command
+            "/opt/selected/bin/cat"
+            (process.args-single "/proc/self/cmdline"))))
+      (& expected)
+      "bounded logical argv[0]")
+    (process.cleanup-process-sealed-image image)))
 
-;: Rewriting the original in place after sealing does not reach the image,
+;: Rewriting, replacing (rename-over), or unlinking the original after
+;: sealing does not reach the image in plain, contained, or bounded starts,
 ;: and reading the image back yields exactly the sealed bytes.
-(define (check-in-place-mutation [dir : (& str)]) : unit
+(define (check-mutation-and-unlink [dir : (& str)]) : unit
   (let
     [path : String (fs.path-join dir "tool")]
+    [replacement-path : String (fs.path-join dir "tool-replacement")]
     [original : byte_buf.ByteBuf (io.read-file "/usr/bin/echo")]
+    [replacement : byte_buf.ByteBuf (io.read-file "/usr/bin/true")]
+    [plain : process.ProcessImageStartMode (process.ProcessImagePlain)]
+    [contained : process.ProcessImageStartMode (process.ProcessImageContained)]
     (io.write-file (& path) (byte_buf.as-bytes (& original)))
     (chmod "755" (& path))
     (let
       [image : process.ProcessSealedImage (seal-or-panic (& path) "seal copy")]
-      (let
-        [replacement : byte_buf.ByteBuf (io.read-file "/usr/bin/true")]
-        (io.write-file (& path) (byte_buf.as-bytes (& replacement))))
+      (check-identity (& image) (& path))
+      ;; In-place overwrite.
+      (io.write-file (& path) (byte_buf.as-bytes (& replacement)))
+      (test.assert-string-eq
+        (&
+          (run-image-mode
+            (& image)
+            (process.command
+              (string.copy (& path))
+              (process.args-single "sealed-overwrite"))
+            (& plain)))
+        "sealed-overwrite\n"
+        "plain runs sealed bytes after overwrite")
+      (test.assert-string-eq
+        (&
+          (run-image-mode
+            (& image)
+            (process.command
+              (string.copy (& path))
+              (process.args-single "sealed-overwrite"))
+            (& contained)))
+        "sealed-overwrite\n"
+        "contained runs sealed bytes after overwrite")
       (test.assert-string-eq
         (&
           (run-image
             (& image)
             (process.command
               (string.copy (& path))
-              (process.args-single "sealed"))))
-        "sealed\n"
-        "the sealed bytes run after an in-place rewrite")
+              (process.args-single "sealed-overwrite"))))
+        "sealed-overwrite\n"
+        "bounded runs sealed bytes after overwrite")
+      ;; Rename-over replacement.
+      (io.write-file (& replacement-path) (byte_buf.as-bytes (& replacement)))
+      (chmod "755" (& replacement-path))
+      (match (fs.try-rename (& replacement-path) (& path))
+        [(OkIoUnit) unit]
+        [(ErrIoUnit _) (io.panic "rename replacement")])
+      (test.assert-true
+        (process.sealed-image-names-path? (& image))
+        "linux sealed memfd ignores path replacement")
+      (test.assert-string-eq
+        (&
+          (run-image-mode
+            (& image)
+            (process.command
+              (string.copy (& path))
+              (process.args-single "sealed-replaced"))
+            (& plain)))
+        "sealed-replaced\n"
+        "plain runs sealed bytes after rename replacement")
+      (test.assert-string-eq
+        (&
+          (run-image-mode
+            (& image)
+            (process.command
+              (string.copy (& path))
+              (process.args-single "sealed-replaced"))
+            (& contained)))
+        "sealed-replaced\n"
+        "contained runs sealed bytes after rename replacement")
+      (test.assert-string-eq
+        (&
+          (run-image
+            (& image)
+            (process.command
+              (string.copy (& path))
+              (process.args-single "sealed-replaced"))))
+        "sealed-replaced\n"
+        "bounded runs sealed bytes after rename replacement")
+      ;; Unlink completely.
+      (fs.remove-file-status (& path))
+      (test.assert-string-eq
+        (&
+          (run-image-mode
+            (& image)
+            (process.command
+              (string.copy (& path))
+              (process.args-single "sealed-unlinked"))
+            (& plain)))
+        "sealed-unlinked\n"
+        "plain runs sealed bytes after unlink")
+      (test.assert-string-eq
+        (&
+          (run-image-mode
+            (& image)
+            (process.command
+              (string.copy (& path))
+              (process.args-single "sealed-unlinked"))
+            (& contained)))
+        "sealed-unlinked\n"
+        "contained runs sealed bytes after unlink")
+      (test.assert-string-eq
+        (&
+          (run-image
+            (& image)
+            (process.command
+              (string.copy (& path))
+              (process.args-single "sealed-unlinked"))))
+        "sealed-unlinked\n"
+        "bounded runs sealed bytes after unlink")
       (match (process.sealed-image-read
         (& image)
         0
@@ -126,7 +283,6 @@
             "readback is the sealed bytes")]
         [(ProcessImageReadErr _) (io.panic "image readback")])
       (process.cleanup-process-sealed-image image))
-    (fs.remove-file-status (& path))
     unit))
 
 (define (check-refusals [dir : (& str)]) : unit
@@ -193,7 +349,7 @@
     (let
       [baseline : i64 (fd-count)]
       (check-argv0)
-      (check-in-place-mutation (& dir))
+      (check-mutation-and-unlink (& dir))
       (check-refusals (& dir))
       (test.assert-i64-eq
         (fd-count)

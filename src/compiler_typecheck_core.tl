@@ -4126,9 +4126,7 @@
   ;; sources, and whether it named none of them.
   (provenance i64)
   (provenance-skips bool)
-  (tile-buf i64)
-  ;; The path rows of the checked program.
-  (rows ast.AstDeclPathList))
+  (tile-buf i64))
 
 (define (tc-semantic-observer-new
   [context : i64]
@@ -4149,8 +4147,7 @@
           false
           -1
           true
-          0
-          (ast.ast-decl-path-list-new))))
+          0)))
     (TcSemanticObserver
       (cast
         (unsafe
@@ -4201,21 +4198,6 @@
   (and
     (!= observer.address 0)
     (not (tc-semantic-observer-discard-only? observer))))
-
-;; Give an installed observer its own copy of the final rows; typechecking
-;; consumes the original.
-(define (tc-obs-rows! [a : i64] [ps : (& ast.AstDeclPathList)]) : unit
-  (when
-    (> a 1)
-    (let
-      [rows
-        (ast.ast-decl-path-list-with-capacity (ast.ast-decl-path-list-len ps))]
-      (ast.ast-decl-path-list-append-from (&mut rows) ps 0)
-      (unsafe
-        (set! (deref (tc-state-cell-ptr a TcSemanticObserverData)).rows rows)))))
-
-(define (tc-obs-rows [o : TcSemanticObserver]) : ast.AstDeclPathList
-  (tc-state-cell-read o.address TcSemanticObserverData).rows)
 
 (define (tc-obs-tile! [a : i64] [b : i64]) : unit
   (when
@@ -11744,9 +11726,9 @@
         ty)]
     [_ ty]))
 
-;; A shared reference to an enum, a struct, a tuple or a fixed array (outer
-;; regions aside, as legacy matches it): its bindings are references into the
-;; referent (SPEC 5.13).
+;; A shared reference to an enum, a struct, a tuple or a fixed array, or a
+;; mutable reference to an enum (outer regions aside, as legacy matches it):
+;; its bindings are references into the referent (SPEC 5.13).
 (define (tc-selected-borrowed-scrutinee?
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]) : bool
@@ -11760,6 +11742,12 @@
         [(ast.AstType.StructArgs _ _) true]
         [(ast.AstType.Tuple _) true]
         [(ast.AstType.Array _ _) true]
+        [_ false])]
+    [(ast.AstType.MutRef _ inner)
+      (match (tc-type-strip-region
+        (tc-resolve-type ctx (tc-context-type-get ctx inner)))
+        [(ast.AstType.Enum _) true]
+        [(ast.AstType.EnumArgs _ _) true]
         [_ false])]
     [_ false]))
 
@@ -41219,34 +41207,13 @@
   (let
     [text-len : i64 (string.string-length text)]
     [prefix-len : i64 (string.string-length prefix)]
-    [text-data : (Ptr u8)
-      (unsafe
-        (string-data (& text)))]
-    [prefix-data : (Ptr u8)
-      (unsafe
-        (string-data (& prefix)))]
-    [i : i64 0]
-    [word-end : i64 (- prefix-len 7)]
     (if (< text-len prefix-len)
       false
-      (begin
-        (while (< i word-end)
-          (if (=
-            (unsafe
-              (ptr-read (ptr-cast (ptr-offset text-data i) : (Ptr i64))))
-            (unsafe
-              (ptr-read (ptr-cast (ptr-offset prefix-data i) : (Ptr i64)))))
-            (+= i 8)
-            (return false)))
-        (while (< i prefix-len)
-          (if (=
-            (unsafe
-              (ptr-read (ptr-offset text-data i)))
-            (unsafe
-              (ptr-read (ptr-offset prefix-data i))))
-            (+= i 1)
-            (return false)))
-        true))))
+      (unsafe
+        (let
+          [text-data : (Ptr u8) (string-data (& text))]
+          [prefix-data : (Ptr u8) (string-data (& prefix))]
+          (string.string-bytes-eq text-data prefix-data prefix-len))))))
 
 (define (tc-hygiene-name-base [name : String] [prefix : String]) : String
   (string.substring
@@ -96191,6 +96158,7 @@
   (Element)
   (StructField)
   (BorrowedSub i64)
+  (MutBorrowedSub i64)
   (BorrowedElement i64))
 
 (define (tc-pattern-projected-type
@@ -96201,7 +96169,7 @@
   (when (tc-name-id-list-empty? regions) (return ty))
   ;; Explicitly borrowed patterns construct their own binder reference.
   (match mode
-    [(or (BorrowedSub _) (BorrowedElement _)) (return ty)]
+    [(or (BorrowedSub _) (MutBorrowedSub _) (BorrowedElement _)) (return ty)]
     [_ unit])
   ;; A stored exclusive reference lends through the view of its container.
   ;; Reborrow only its outer reference. The referent stays invariant.
@@ -96323,6 +96291,8 @@
               "typecheck: struct field pattern only supports binding, wildcard, or nested struct patterns")]))]
     [(BorrowedSub lifetime)
       (tc-bind-borrowed-sub-pattern ctx env lifetime pattern ty)]
+    [(MutBorrowedSub lifetime)
+      (tc-bind-mut-borrowed-sub-pattern ctx env lifetime pattern ty)]
     [(BorrowedElement lifetime)
       (let
         [elem-ty : ast.AstType ty]
@@ -97805,36 +97775,108 @@
           (deref entries-box))]
       [_ (ResultTcEnv.Err "typecheck: unsupported nested match pattern")])))
 
+(define (tc-bind-mut-borrowed-sub-pattern
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [lifetime : i64]
+  [pattern : (& ast.AstPattern)]
+  [field-ty : ast.AstType]) : ResultTcEnv
+  (let
+    [ty : ast.AstType (tc-resolve-type ctx field-ty)]
+    (if (tc-type-copyable-ref? ctx (& ty))
+      (tc-bind-sub-pattern ctx env Nil pattern ty)
+      (match pattern
+        [(ast.AstPattern.Wildcard) (ResultTcEnv.Ok env)]
+        [(ast.AstPattern.Binding name)
+          (let
+            [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
+            (ResultTcEnv.Ok
+              (tc-bind-pattern-var-id
+                ctx
+                env
+                name
+                (ast.ast-ty-mut-ref lifetime (& (tc-type-without-regions ty))))))]
+        [(ast.AstPattern.Var name maybe-ty)
+          (let
+            [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
+            [borrowed-ty : ast.AstType
+              (ast.ast-ty-mut-ref lifetime (& (tc-type-without-regions ty)))]
+            (match maybe-ty
+              [(No) (Ok (tc-bind-pattern-var-id ctx env name borrowed-ty))]
+              [(Some annotation)
+                (let
+                  [expected : ast.AstType (tc-resolve-type ctx annotation)]
+                  [_
+                    (try
+                      (tc-expect-noting-shadow
+                        ctx
+                        env
+                        (& borrowed-ty)
+                        (& expected)
+                        "typecheck: pattern binding type mismatch"))]
+                  (Ok
+                    (tc-bind-pattern-var-id
+                      ctx
+                      env
+                      name
+                      (tc-contextual-result-type-inline expected borrowed-ty))))]))]
+        [_
+          (ResultTcEnv.Err
+            (tc-kind-message
+              (cdiag.CompilerTypecheckKind.Pattern)
+              "typecheck: a mutable borrowed enum pattern binds a non-Copy payload only to a name or `_`; match the payload through its reference"))]))))
+
+(define (tc-borrowed-enum-mut-lifetime
+  [env : TcTypeEnv]
+  [scrut-ty : (& ast.AstType)]
+  [lifetime : i64]) : i64
+  (let
+    [remaining : TcNameIdList (tc-type-outer-regions scrut-ty)]
+    (while (not (tc-name-id-list-empty? remaining))
+      (let
+        [region : i64 (tc-name-id-list-head remaining)]
+        (unless (tc-selected-arena-region? env region) (return region))
+        (set! remaining (tc-name-id-list-rest remaining))))
+    lifetime))
+
 (define (tc-bind-borrowed-enum-match-pattern
   [ctx : TcContext]
   [env : TcTypeEnv]
   [lifetime : i64]
+  [mutable? : bool]
   [enum-name-id : i64]
   [enum-lifetimes : ast.AstLifetimeList]
   [pattern : (& ast.AstPattern)]) : ResultTcEnv
-  (match pattern
-    [(Wildcard) (Ok env)]
-    [(Binding variant-name)
-      (tc-bind-borrowed-variant-pattern
-        ctx
-        env
-        lifetime
-        enum-name-id
-        variant-name
-        enum-lifetimes
-        (& (ast.ast-pattern-list-new)))]
-    [(Variant variant-name args-box)
-      (let
-        [args (& (deref args-box))]
-        (tc-bind-borrowed-variant-pattern
+  (let
+    [mode : TcPatternListMode
+      (if mutable?
+        (MutBorrowedSub lifetime)
+        (BorrowedSub lifetime))]
+    (match pattern
+      [(Wildcard) (Ok env)]
+      [(Binding variant-name)
+        (tc-bind-variant-pattern-with-mode
           ctx
           env
-          lifetime
+          mode
           enum-name-id
           variant-name
           enum-lifetimes
-          args))]
-    [_ (Err "typecheck: unsupported enum match pattern")]))
+          (& (ast.ast-pattern-list-new))
+          Nil)]
+      [(Variant variant-name args-box)
+        (let
+          [args (& (deref args-box))]
+          (tc-bind-variant-pattern-with-mode
+            ctx
+            env
+            mode
+            enum-name-id
+            variant-name
+            enum-lifetimes
+            args
+            Nil))]
+      [_ (Err "typecheck: unsupported enum match pattern")])))
 
 ;; No pattern takes a slash-qualified name (SPEC 4.4.3), whatever its position.
 (define (tc-pattern-slash-source-id
@@ -97924,6 +97966,7 @@
               ctx
               env
               lifetime
+              false
               enum-name
               (ast.ast-lifetime-list-new)
               pattern)]
@@ -97932,6 +97975,7 @@
               ctx
               env
               lifetime
+              false
               enum-name
               (ast.ty-node-lifetimes lifetimes)
               pattern)]
@@ -98021,7 +98065,34 @@
                     (tc-err-env
                       (Pattern)
                       "typecheck: borrowed struct match requires a constructor-shaped struct pattern, binding, or wildcard")])))]))]
-    [(MutRef _ _) (tc-bind-slice-scrutinee-pattern ctx env scrut-ty pattern)]
+    [(MutRef lifetime referent-box)
+      (let
+        [referent-ty : ast.AstType
+          (tc-type-strip-region
+            (tc-resolve-type ctx (ast.ty-node-get referent-box)))]
+        [resolved-scrut : ast.AstType (tc-resolve-type-ref ctx (& scrut-ty))]
+        [bound-lt : i64
+          (tc-borrowed-enum-mut-lifetime env (& resolved-scrut) lifetime)]
+        (match referent-ty
+          [(Enum enum-name)
+            (tc-bind-borrowed-enum-match-pattern
+              ctx
+              env
+              bound-lt
+              true
+              enum-name
+              (ast.ast-lifetime-list-new)
+              pattern)]
+          [(EnumArgs enum-name lifetimes)
+            (tc-bind-borrowed-enum-match-pattern
+              ctx
+              env
+              bound-lt
+              true
+              enum-name
+              (ast.ty-node-lifetimes lifetimes)
+              pattern)]
+          [_ (tc-bind-slice-scrutinee-pattern ctx env scrut-ty pattern)]))]
     [(Enum enum-name)
       (match pattern
         [(Wildcard) (Ok env)]
@@ -100865,7 +100936,7 @@
 
 (define (tc-match-coverage-type [ctx : TcContext] [scrut-ty : ast.AstType]) : ast.AstType
   (match (tc-type-strip-region (tc-resolve-type-ref ctx (& scrut-ty)))
-    [(Ref _ referent-box)
+    [(or (Ref _ referent-box) (MutRef _ referent-box))
       (let
         [referent-ty : ast.AstType
           (tc-type-strip-region
@@ -126390,8 +126461,6 @@
   (macro-expand-program-structurally-changed bool)
   (macro-active-decl-owner-id i64)
   (macro-active-decl-provenance-id i64)
-  ;; The owner id of the latest `Module` marker the walk passed.
-  (macro-active-module-owner-id i64)
   ;; What a program that imports the entry file calls it.
   (macro-entry-module-id i64)
   (macro-dependency-catalog-handle cload.CompilerLoadDependencyCatalogHandle)
@@ -126586,7 +126655,6 @@
     false
     false
     cbi.compiler-builtin-id-fix-empty
-    -1
     cbi.compiler-builtin-id-fix-empty
     cbi.compiler-builtin-id-fix-empty
     (cload.compiler-load-session-state-dependency-catalog-handle
@@ -130137,7 +130205,17 @@
     [out : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity index)]
     (while (> index 0)
       (-= index 1)
-      (ast.ast-decl-path-list-push-row-from! (&mut out) items index))
+      (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+        (&mut out)
+        (ast.ast-decl-path-list-get items index "")
+        (ast.ast-decl-path-list-owner-id
+          items
+          index
+          cbi.compiler-builtin-id-fix-empty)
+        (ast.ast-decl-path-list-provenance-id
+          items
+          index
+          cbi.compiler-builtin-id-fix-empty)))
     out))
 
 (define (macro-decl-path-list-reverse [items : (& ast.AstDeclPathList)]) : ast.AstDeclPathList
@@ -130800,11 +130878,30 @@
     [middle-events : (__tl_dyn-array i64) middle-event-data.events]
     [stable-paths : ast.AstDeclPathList
       (let
-        [out : ast.AstDeclPathList
-          (ast.ast-decl-path-list-with-capacity middle-count)]
-        (for [index (iterator.range 0 middle-count)]
-          (ast.ast-decl-path-list-push-row-from! (&mut out) middle-paths index))
-        out)]
+        [decl-count : i64 middle-count]
+        [capacity : i64
+          (if (< decl-count 1)
+            1
+            decl-count)]
+        [slots : (__tl_dyn-array String) (__tl_make-array String capacity)]
+        [owner-ids : (__tl_dyn-array i64) (__tl_make-array i64 (* capacity 2))]
+        (for [index (iterator.range 0 decl-count)]
+          (set!
+            (array-ref slots index)
+            (ast.ast-decl-path-list-get middle-paths index ""))
+          (set!
+            (array-ref owner-ids index)
+            (ast.ast-decl-path-list-owner-id
+              middle-paths
+              index
+              cbi.compiler-builtin-id-fix-empty))
+          (set!
+            (array-ref owner-ids (+ capacity index))
+            (ast.ast-decl-path-list-provenance-id
+              middle-paths
+              index
+              cbi.compiler-builtin-id-fix-empty)))
+        (ast.AstDeclPathList slots owner-ids 0 decl-count true))]
     [alias-table-kept? : bool
       (macro-alias-cache-splice!
         state
@@ -131004,8 +131101,8 @@
         count)]
     [decl-slots : (__tl_dyn-array ast.AstDecl)
       (__tl_make-array ast.AstDecl capacity)]
-    [out-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-list-with-capacity capacity)]
+    [path-slots : (__tl_dyn-array String) (__tl_make-array String capacity)]
+    [owner-ids : (__tl_dyn-array i64) (__tl_make-array i64 (* capacity 2))]
     [data : MacroSegmentedProgramViewData
       (macro-segmented-program-view-data
         (tc-job-state-macro-program-view-address state))]
@@ -131020,10 +131117,24 @@
       (set!
         (array-ref decl-slots index)
         (ast.ast-decl-list-ref prefix-decls (- (- prefix-count 1) index)))
-      (ast.ast-decl-path-list-push-row-from!
-        (&mut out-paths)
-        (& prefix-paths)
-        (- (- prefix-count 1) index))
+      (set!
+        (array-ref path-slots index)
+        (ast.ast-decl-path-list-get
+          (& prefix-paths)
+          (- (- prefix-count 1) index)
+          ""))
+      (set!
+        (array-ref owner-ids index)
+        (ast.ast-decl-path-list-owner-id
+          (& prefix-paths)
+          (- (- prefix-count 1) index)
+          cbi.compiler-builtin-id-fix-empty))
+      (set!
+        (array-ref owner-ids (+ capacity index))
+        (ast.ast-decl-path-list-provenance-id
+          (& prefix-paths)
+          (- (- prefix-count 1) index)
+          cbi.compiler-builtin-id-fix-empty))
       (+= index 1))
     (let
       [node-address : i64 data.head]
@@ -131039,17 +131150,28 @@
             (set!
               (array-ref decl-slots index)
               (ast.ast-decl-list-ref decls node-index))
-            (ast.ast-decl-path-list-push-row-from!
-              (&mut out-paths)
-              (& paths)
-              node-index)
+            (set!
+              (array-ref path-slots index)
+              (ast.ast-decl-path-list-get (& paths) node-index ""))
+            (set!
+              (array-ref owner-ids index)
+              (ast.ast-decl-path-list-owner-id
+                (& paths)
+                node-index
+                cbi.compiler-builtin-id-fix-empty))
+            (set!
+              (array-ref owner-ids (+ capacity index))
+              (ast.ast-decl-path-list-provenance-id
+                (& paths)
+                node-index
+                cbi.compiler-builtin-id-fix-empty))
             (+= index 1)
             (+= node-index 1))
           (set! node-address node.next)
           (set! node-index 0))))
     (MacroSegmentedProgramFlatView
       (ast.AstDeclList decl-slots 0 count true)
-      out-paths)))
+      (ast.AstDeclPathList path-slots owner-ids 0 count true))))
 
 ;; Intermediate materialization is reserved for the documented conservative
 ;; source-file/alias fallback. Ordinary marker and generated-module splices
@@ -131597,24 +131719,6 @@
           (tc-macro-walk-field state macro-active-decl-provenance-id)
           cbi.compiler-builtin-id-fix-empty)))
     out))
-
-;; The last `Module` marker of an expansion resumes the module of the call, so
-;; it takes the owner of the marker that opened that module.
-(define (macro-restore-module-owner!
-  [state : TcMacroState]
-  [decls : (& ast.AstDeclList)]
-  [ps : (&mut ast.AstDeclPathList)]) : unit
-  (let
-    [i : i64 (ast.ast-decl-list-len decls)]
-    (while (> i 0)
-      (-= i 1)
-      (when
-        (!= (ast.ast-decl-list-module-id-at decls i -2) -2)
-        (ast.ast-decl-path-list-set-owner-id!
-          ps
-          i
-          (tc-macro-walk-field state macro-active-module-owner-id))
-        (return unit)))))
 
 (define (macro-set-prov! [ps : (&mut ast.AstDeclPathList)] [i : i64] [p : i64]) : unit
   (when
@@ -155381,10 +155485,6 @@
         (& expanded)
         (tc-macro-call-site-state-active-path-id
           (tc-job-state-macro-call-sites (tc-context-job-state ctx))))]
-    (macro-restore-module-owner!
-      (tc-context-macro-state ctx)
-      (& expanded)
-      (&mut paths))
     (Ok expanded paths)))
 
 ;: The alias of an import; -1 for a flat one, a macro import without `as` or a
@@ -156215,10 +156315,6 @@
                                         (tc-macro-call-site-state-active-path-id
                                           (tc-job-state-macro-call-sites
                                             (tc-context-job-state call-ctx))))]
-                                    (macro-restore-module-owner!
-                                      (tc-context-macro-state call-ctx)
-                                      (& expanded)
-                                      (&mut expanded-paths))
                                     (try
                                       (macro-admit-target!
                                         call-ctx
@@ -156835,11 +156931,17 @@
       (let
         [path : String (ast.ast-decl-path-list-get (& paths) index "")]
         [owned-path : String (string.copy (& path))]
-        (ast.ast-decl-path-list-push-row-as!
+        (ast.ast-decl-path-list-push-with-owner-and-provenance-id
           (&mut out)
           owned-path
-          (& paths)
-          index)))
+          (ast.ast-decl-path-list-owner-id
+            (& paths)
+            index
+            cbi.compiler-builtin-id-fix-empty)
+          (ast.ast-decl-path-list-provenance-id
+            (& paths)
+            index
+            cbi.compiler-builtin-id-fix-empty))))
     out))
 
 ;; Copy the only values allowed to cross the macro scratch boundary into the
@@ -158000,10 +158102,17 @@
                 (&mut out)
                 (& decls.slots)
                 (+ decls.offset index))
-              (ast.ast-decl-path-list-push-row-from!
+              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                 (&mut out-paths)
-                (& paths)
-                index))
+                (ast.ast-decl-path-list-get (& paths) index "")
+                (ast.ast-decl-path-list-owner-id
+                  (& paths)
+                  index
+                  cbi.compiler-builtin-id-fix-empty)
+                (ast.ast-decl-path-list-provenance-id
+                  (& paths)
+                  index
+                  cbi.compiler-builtin-id-fix-empty)))
             (begin
               ;; Each kept run keeps its rows' source positions.
               (when
@@ -161755,10 +161864,6 @@
                     (macro-expand-decls-share-run! walk-state (+ run 1))
                     (set! cur-module (tc-env-key-name-text next-module))
                     (set! cur-module-id next-module)
-                    (tc-macro-walk-set!
-                      macro-state
-                      macro-active-module-owner-id
-                      decl-owner-id)
                     (set! cur-module-prov-id decl-provenance-id))]
                 [_
                   (cond
@@ -162640,8 +162745,6 @@
             [out-paths : ast.AstDeclPathList
               (ast.ast-decl-path-list-with-capacity (+ count 8))]
             [moved : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 8)]
-            ;; The rows of the markers that govern `cur-module`, `scan-module`.
-            [cur-marker : i64 0]
             (set! cur-module cbi.compiler-builtin-id-fix-empty)
             (tc-cache-map-clear! (&mut entered))
             (for [index (iterator.range 0 count)]
@@ -162651,10 +162754,11 @@
                   (&mut out-decls)
                   (& decls.slots)
                   (+ decls.offset index))
-                (ast.ast-decl-path-list-push-row-from!
+                (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                   (&mut out-paths)
-                  paths
-                  index)
+                  (ast.ast-decl-path-list-get paths index "")
+                  (ast.ast-decl-path-list-owner-id paths index -1)
+                  (ast.ast-decl-path-list-provenance-id paths index -1))
                 (let
                   [next-module : i64
                     (ast.ast-decl-list-module-id-at decls index -1)]
@@ -162666,7 +162770,6 @@
                   (if (>= next-module 0)
                     (begin
                       (set! cur-module next-module)
-                      (set! cur-marker index)
                       (tc_i64_i64_map.insert-ref! (&mut entered) next-module 1))
                     (when
                       (and
@@ -162675,16 +162778,13 @@
                         (tc_i64_i64_map.contains? (& entered) target))
                       (let
                         [scan-module : i64 cur-module]
-                        [scan-marker : i64 cur-marker]
                         [framed? : bool false]
                         (for [later (iterator.range (+ index 1) (+ last 1))]
                           (let
                             [later-module : i64
                               (ast.ast-decl-list-module-id-at decls later -1)]
                             (if (>= later-module 0)
-                              (begin
-                                (set! scan-module later-module)
-                                (set! scan-marker later))
+                              (set! scan-module later-module)
                               (when
                                 (and
                                   (= scan-module target)
@@ -162696,19 +162796,33 @@
                                   (ast.ast-decl-list-push
                                     (&mut out-decls)
                                     (ast.ast-decl-module-id target))
-                                  (ast.ast-decl-path-list-push-row-from!
+                                  (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                                     (&mut out-paths)
-                                    paths
-                                    scan-marker)
+                                    (ast.ast-decl-path-list-get paths later "")
+                                    (ast.ast-decl-path-list-owner-id
+                                      paths
+                                      later
+                                      -1)
+                                    (ast.ast-decl-path-list-provenance-id
+                                      paths
+                                      later
+                                      -1))
                                   (set! framed? true))
                                 (ast.ast-decl-list-push-from
                                   (&mut out-decls)
                                   (& decls.slots)
                                   (+ decls.offset later))
-                                (ast.ast-decl-path-list-push-row-from!
+                                (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                                   (&mut out-paths)
-                                  paths
-                                  later)
+                                  (ast.ast-decl-path-list-get paths later "")
+                                  (ast.ast-decl-path-list-owner-id
+                                    paths
+                                    later
+                                    -1)
+                                  (ast.ast-decl-path-list-provenance-id
+                                    paths
+                                    later
+                                    -1))
                                 (tc_i64_i64_map.insert-ref!
                                   (&mut moved)
                                   later
@@ -162718,10 +162832,14 @@
                           (ast.ast-decl-list-push
                             (&mut out-decls)
                             (ast.ast-decl-module-id cur-module))
-                          (ast.ast-decl-path-list-push-row-from!
+                          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                             (&mut out-paths)
-                            paths
-                            cur-marker))))))))
+                            (ast.ast-decl-path-list-get paths index "")
+                            (ast.ast-decl-path-list-owner-id paths index -1)
+                            (ast.ast-decl-path-list-provenance-id
+                              paths
+                              index
+                              -1)))))))))
             (MacroCycleGeneratorOrder
               true
               (ast.ast-program out-decls)
@@ -163004,7 +163122,7 @@
       (let
         [decl-path : String (ast.ast-decl-path-list-get paths index "")]
         [decl-owner-id : i64
-          (ast.ast-decl-path-list-marker-owner-id paths decls index)]
+          (ast.ast-decl-path-list-owner-id paths index empty)]
         (when
           (and
             (!= decl-owner-id bound-owner)
@@ -163193,6 +163311,7 @@
         [out-decls : ast.AstDeclList (ast.ast-decl-list-with-capacity n)]
         [out-paths : ast.AstDeclPathList
           (ast.ast-decl-path-list-with-capacity n)]
+        [empty : i64 cbi.compiler-builtin-id-fix-empty]
         [skip? : bool false]
         (for [i (iterator.range 0 n)]
           (let
@@ -163206,10 +163325,11 @@
                 (&mut out-decls)
                 (& decls.slots)
                 (+ decls.offset i))
-              (ast.ast-decl-path-list-push-row-from!
+              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                 (&mut out-paths)
-                (& paths)
-                i))))
+                (ast.ast-decl-path-list-get (& paths) i "")
+                (ast.ast-decl-path-list-owner-id (& paths) i empty)
+                (ast.ast-decl-path-list-provenance-id (& paths) i empty)))))
         (Ok out-decls out-paths)))))
 
 (define (macro-materialize-generated-import-with-provenance
@@ -163414,9 +163534,6 @@
                         decl-path
                         decl-provenance-id
                         decl-owner-id
-                        (tc-macro-walk-field
-                          (tc-job-state-macro-state job-state)
-                          macro-active-module-owner-id)
                         alias
                         (& imported-decls)
                         (ast.ast-decl-path-list-new))]
@@ -163572,10 +163689,11 @@
                   (&mut out)
                   (& input.slots)
                   (+ input.offset i))
-                (ast.ast-decl-path-list-push-row-from!
+                (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                   (&mut out-paths)
-                  (& paths)
-                  i)))
+                  (ast.ast-decl-path-list-get (& paths) i "")
+                  (ast.ast-decl-path-list-owner-id (& paths) i -1)
+                  (ast.ast-decl-path-list-provenance-id (& paths) i -1))))
             (let
               [failure : String (tli_hydrate.tli-deferred-failure addr)]
               (when
