@@ -24679,6 +24679,46 @@
     (compiler-lower-view-fact-ok?)
     "a view's answer reaches lowering, and a missing one is not a value"))
 
+;; Lowering gets the answer typing recorded for an argument. A second, different
+;; one is no answer, and nothing is recorded outside a check that is lowered
+;; (#13411).
+(define (compiler-lower-argument-owner-fact-ok?) : bool
+  (let
+    [ctx : tc_core.TcContext
+      (tc_core.tc-context-new-with-source-names-and-job-state
+        (ast.ast-program (ast.ast-decl-list-new))
+        (csym.compiler-symbols-empty)
+        (csym.compiler-registries-empty)
+        ""
+        0
+        (ast.ast-node-pool-context-capture-active)
+        (ci.intern-source-name-session-capture-active-handle)
+        (tc_core.tc-job-state-new))]
+    [state : tc_core.TcBodyState (tc_core.tc-context-body-state ctx)]
+    (tc_core.tc-body-early-exit-facts-start-with-limit! state 8)
+    (tc_core.tc-argument-owner-note! ctx 1 true)
+    (let
+      [unlowered : i64 (tc_core.tc-argument-owner-fact ctx 1)]
+      (tc_core.tc-selected-lowering-start! state)
+      (tc_core.tc-argument-owner-note! ctx 1 true)
+      (tc_core.tc-argument-owner-note! ctx 1 true)
+      (tc_core.tc-argument-owner-note! ctx 2 false)
+      (tc_core.tc-argument-owner-note! ctx 3 false)
+      (tc_core.tc-argument-owner-note! ctx 3 true)
+      (tc_core.tc-argument-owner-note! ctx 3 true)
+      (and
+        (= unlowered 0)
+        (= (tc_core.tc-argument-owner-fact ctx 1) 2)
+        (= (tc_core.tc-argument-owner-fact ctx 2) 1)
+        (= (tc_core.tc-argument-owner-fact ctx 3) 3)
+        (= (tc_core.tc-argument-owner-fact ctx 4) 0)))))
+
+(test
+  compiler-lower-argument-owner-fact
+  (test.assert-true
+    (compiler-lower-argument-owner-fact-ok?)
+    "an argument has one answer to whether its call takes the owner"))
+
 (define (compiler-lower-checked-expr-type-fact-region-merge-ok?) : bool
   (let
     [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]

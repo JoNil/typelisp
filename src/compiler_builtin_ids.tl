@@ -673,6 +673,10 @@
             338
             "\n__typelisp_binder_lifetime_active")
           (id compiler-builtin-id-tc-scratch-result 339 "\n__tl-scratch-result")
+          (id
+            compiler-builtin-id-tc-move-aware-owner
+            340
+            "\n__typelisp_move_aware_owner_marker")
           ;; Captured into their slots but never loaded, so they stay -1.
           (id compiler-builtin-id-fix-LetBinding 311)
           (id compiler-builtin-id-fix-LetBindingList 312))

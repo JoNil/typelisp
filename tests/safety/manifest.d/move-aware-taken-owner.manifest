@@ -1,0 +1,3 @@
+# A move-aware scope skips its cleanup only where a call took the owner (#13411).
+macro_scope_taken_owner_ok|run-exit|tests/safety/macro_scope_taken_owner_ok.tl|42|-
+macro_scope_passed_parent_ended_reject|check-fail|tests/safety/macro_scope_passed_parent_ended_reject.tl|-|cleanup owner `k` ended before its scope cleans it

@@ -504,6 +504,9 @@
   ;; The selected use passes this expression to a view parameter.
   ;; An instantiated region alone cannot distinguish it from an owner.
   (lent-argument? bool)
+  ;; The call takes the move-aware owner this argument names, so the owner's
+  ;; scope no longer cleans it (`tc-argument-takes-owner!`).
+  (takes-owner? bool)
   (type TypedTypeId)
   (category TypedOccurrenceCategory)
   (syntax TypedSyntax)
@@ -2072,6 +2075,7 @@
           (&mut (array-ref store.occurrences store.occurrence-count))]
         (set! _slot.serial handle.serial)
         (set! _slot.lent-argument? false)
+        (set! _slot.takes-owner? false)
         (set! _slot.type type)
         (set! _slot.category category)
         (set! _slot.syntax syntax)
@@ -2083,13 +2087,17 @@
       (set! store.occurrence-count (+ store.occurrence-count 1))
       (TypedOccurrenceResult.Ok (TypedOccurrenceId handle)))))
 
-(define (typed-note-lent-argument!
+;; Call argument ID is lent to the call (`lent?`), or is an owner it takes.
+(define (typed-note-argument!
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
-  [id : (& id TypedOccurrenceId)]) : TypedResult
+  [id : (& id TypedOccurrenceId)]
+  [lent? : bool]) : TypedResult
   ;; The call's own `typed-occurrence-add!` validates this child.
   (typed-charge-fast! store lease 1)
-  (set! (array-ref store.occurrences id.handle.index).lent-argument? true)
+  (if lent?
+    (set! (array-ref store.occurrences id.handle.index).lent-argument? true)
+    (set! (array-ref store.occurrences id.handle.index).takes-owner? true))
   (TypedResult.Ok unit))
 
 (define (typed-attempt-begin!

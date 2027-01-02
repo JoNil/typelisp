@@ -98,19 +98,6 @@
         3
         0))))
 
-(define (passed-then-parent-ended) : i64
-  (let
-    [s (arena.make)]
-    (begin
-      (scoped
-        [k (arena.phase s)]
-        arena.rewind-safe!
-        (begin
-          (look k)
-          (look k)
-          (arena.destroy-safe! s)))
-      5)))
-
 (define (holders) : i64
   (begin
     (let
@@ -130,4 +117,4 @@
 (define (main) : i64
   (+
     (+ (copied-then-ended) (copied-then-cleaned))
-    (+ (passed-then-ended) (+ (passed-then-parent-ended) (holders)))))
+    (+ (passed-then-ended) (holders))))

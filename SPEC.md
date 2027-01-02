@@ -1553,10 +1553,10 @@ parsed by user programs, and direct runtime observation of identity metadata
 is rejected. Generated identities always use canonical module identities,
 never import aliases or source-relative paths.
 
-An integer or `String` operand of a `: Module` or `: Decls` macro is evaluated
-at its call site, and the macro body receives its value as an `Expr`. An
-integer literal stays a literal, which takes its type from its place in the
-output. A computed integer has the parameter's type, so an output place of
+In a call of a `: Module` or `: Decls` macro, an operand of a parameter with an
+integer type or `String` is evaluated at the call site, and the macro body
+receives its value as an `Expr`. An integer literal stays a literal, which takes
+its type from its place in the output. A computed integer has the parameter's type, so an output place of
 another integer type needs a `cast`. The two are different arguments even when
 their values are equal.
 
