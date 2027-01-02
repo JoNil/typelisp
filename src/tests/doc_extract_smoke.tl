@@ -244,6 +244,74 @@
         "error[E0102]: bad.tl:1:7: lexer: bare carriage return")
       (string.contains (& error) "lexer: bare carriage return (\\r)"))))
 
+;; A declaration whose doc comment starts with the whole word Internal or
+;; Private is omitted; word continuations like Internalize, Internally and a
+;; later-line `internals.` keep the item public.
+(define (doc-extract-internal-doc-smoke-ok?) : bool
+  (match (doc_extract.doc-extract-source
+    ";: Internal right-aligned octets.
+(defstruct EcdsaOctets (octets (Array u8 48)))
+
+;: Private hidden cursor.
+(defstruct Cursor (pos i64))
+
+;:
+;: Private after a blank doc line.
+(defenum HiddenEnum (A) (B))
+
+;: Internalize-like public.
+(define (internalize) : i64 1)
+
+;: Internally public.
+(define (internally) : i64 2)
+
+;: Public doc.
+;: internals. continuation stays public.
+(define (continued) : i64 3)
+
+;: First public line.
+;: Internal continuation does not hide it.
+(define (second-line) : i64 4)
+
+;: Internal hidden unsafe.
+(unsafe (define (hidden-unsafe) : i64 5))
+
+;: Visible after internal.
+(define (visible) : i64 6)")
+    [(Extraction _ items)
+      (and
+        (= (doc_item_vec.len (& items)) 5)
+        (doc-item-ok?
+          (doc_extract.doc-item-list-ref items 0)
+          "define-function"
+          "internalize"
+          "Internalize-like public."
+          "(define (internalize")
+        (doc-item-ok?
+          (doc_extract.doc-item-list-ref items 1)
+          "define-function"
+          "internally"
+          "Internally public."
+          "(define (internally")
+        (doc-item-ok?
+          (doc_extract.doc-item-list-ref items 2)
+          "define-function"
+          "continued"
+          "Public doc.\ninternals. continuation stays public."
+          "(define (continued")
+        (doc-item-ok?
+          (doc_extract.doc-item-list-ref items 3)
+          "define-function"
+          "second-line"
+          "First public line.\nInternal continuation does not hide it."
+          "(define (second-line")
+        (doc-item-ok?
+          (doc_extract.doc-item-list-ref items 4)
+          "define-function"
+          "visible"
+          "Visible after internal."
+          "(define (visible"))]))
+
 (define (doc-extract-smoke) : i64
   (match (doc_extract.doc-extract-source
     ";# Module title
@@ -303,6 +371,9 @@
       (unless
         (doc-extract-bare-cr-rejected?)
         (return (io.panic "doc-extract: bare CR was not rejected")))
+      (unless
+        (doc-extract-internal-doc-smoke-ok?)
+        (return (io.panic "doc-extract: internal doc filter mismatch")))
       (match (doc_extract.doc-extract-source
         ";# Legacy module
 ;: legacy item

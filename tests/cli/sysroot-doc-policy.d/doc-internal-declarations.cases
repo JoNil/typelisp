@@ -1,0 +1,86 @@
+# Generated documentation omits declarations whose doc comment starts with the
+# whole word Internal or Private, while public declarations remain (#12833).
+do none
+target -
+opt -
+
+case doc-omits-internal-stdlib-declarations
+cwd {{root}}
+step stdlib-ecdsa
+run doc stdlib/crypto_ecdsa.tl -o "{{dir}}/ecdsa.md"
+stderr empty
+in file {{dir}}/ecdsa.md
+contains .defstruct.PublicKey"
+contains .define-function.public-key-parse"
+not-contains .defstruct.EcdsaOctets"
+not-contains .defenum.EcdsaOctetsResult"
+not-contains Internal right-aligned octets
+step stdlib-asn1
+run doc stdlib/asn1_der.tl -o "{{dir}}/asn1.md"
+stderr empty
+in file {{dir}}/asn1.md
+contains .defstruct.Tlv"
+contains .define-function.read_21"
+not-contains .defstruct.Cursor"
+not-contains Internal sticky parser cursor
+
+case doc-omits-internal-synthetic-declarations
+cwd .
+file synthetic.tl
+;# Synthetic docs.
+;: Internal hidden item.
+(defstruct HiddenInternal
+  (x i64))
+
+;: Private hidden item.
+(defenum HiddenPrivate
+  (One)
+  (Two))
+
+;: Internal hidden unsafe item.
+(unsafe
+  (define (hidden-unsafe) : i64 5))
+
+;: Internalize stays public.
+(define (internalize) : i64 1)
+
+;: Public doc.
+;: internals. continuation stays public.
+(define (continued) : i64 2)
+
+;: Public answer.
+(define answer : i64 42)
+
+;: Public example.
+;: ```typelisp
+;: (define (example) : i64 7)
+;: ```
+(define (example) : i64 7)
+end-file
+step markdown
+run doc "{{dir}}/synthetic.tl" -o "{{dir}}/synthetic.md"
+stderr empty
+in file {{dir}}/synthetic.md
+contains ### internalize
+contains ### continued
+contains ### answer
+contains Public example.
+not-contains HiddenInternal
+not-contains HiddenPrivate
+not-contains hidden-unsafe
+not-contains Internal hidden item.
+not-contains Private hidden item.
+not-contains Internal hidden unsafe item.
+step html
+run doc --html "{{dir}}/synthetic.tl" "{{dir}}/synthetic.html"
+stderr empty
+in file {{dir}}/synthetic.html
+contains >internalize<
+contains >continued<
+not-contains HiddenInternal
+not-contains HiddenPrivate
+not-contains hidden-unsafe
+step doctest
+run doc --test "{{dir}}/synthetic.tl"
+stderr empty
+stdout contains Doc tests passed: 1 example(s)

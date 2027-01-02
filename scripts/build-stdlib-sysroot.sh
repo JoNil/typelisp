@@ -181,13 +181,9 @@ prepare_builder() {
     trap - EXIT HUP INT TERM
 }
 
+# The builder is a host tool: one build serves every target, so cross-target
+# sysroots carry the same embedded-stdlib TLCI companion as the host's.
 prepare_builder
-DEBUG_BUILDER=$BUILDER_BIN
-if [ "$TARGET" != "$NL_BOOTSTRAP_TARGET" ] && [ -n "$TLCI_CFG_ARGS" ]; then
-    TLCI_HASH=none
-    TLCI_CFG_ARGS=
-    prepare_builder
-fi
 
 DEST_DIR="$OUT_DIR/lib/$TRIPLE"
 SYSROOT_FILES="stdlib.tli libstdlib.a libstdlib-s.a stdlib-d.tli libstdlib-d.a"
@@ -233,7 +229,7 @@ mkdir -p "$STAGED"
 
 echo "[build-stdlib-sysroot] lowering and emitting libstdlib.a, libstdlib-s.a and libstdlib-d.a ($TARGET, opt-level $OPT_LEVEL, producer=$PRODUCER_IDENTITY)"
 "$BUILDER_BIN" "$STAGED" "$TARGET" "$OPT_LEVEL" "$PRODUCER_IDENTITY"
-"$DEBUG_BUILDER" "$STAGED" "$TARGET" debug "$PRODUCER_IDENTITY"
+"$BUILDER_BIN" "$STAGED" "$TARGET" debug "$PRODUCER_IDENTITY"
 for file in $SYSROOT_FILES; do
     [ -s "$STAGED/$file" ] || fail "build-stdlib-sysroot: builder emitted no $file"
 done

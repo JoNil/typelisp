@@ -723,6 +723,76 @@
               form-end)))]
       [else (DocScanStep Other next-line)])))
 
+(define (doc-word-char? [c : char])
+  (:cold) : bool
+  (or
+    (and (>= c 'a') (<= c 'z'))
+    (and (>= c 'A') (<= c 'Z'))
+    (and (>= c '0') (<= c '9'))
+    (= c '_')))
+
+(define (doc-ascii-lower [c : char])
+  (:cold) : char
+  (if (and (>= c 'A') (<= c 'Z'))
+    (cast (+ (cast c : i64) 32) : char)
+    c))
+
+(define (doc-line-starts-with-word?
+  [line : (& line str)]
+  [start : i64]
+  [end : i64]
+  [word : (& word str)])
+  (:cold) : bool
+  (let
+    [word-len : i64 (string.string-length word)]
+    [line-len : i64 (- end start)]
+    (if (< line-len word-len)
+      false
+      (let
+        [i : i64 0]
+        [matches : bool true]
+        (while (and matches (< i word-len))
+          (if (=
+            (doc-ascii-lower (string.string-ref line (+ start i)))
+            (string.string-ref word i))
+            (+= i 1)
+            (set! matches false)))
+        (if (not matches)
+          false
+          (if (= line-len word-len)
+            true
+            (not (doc-word-char? (string.string-ref line (+ start word-len))))))))))
+
+;; A doc block whose first non-empty line starts with the whole word `Internal`
+;; or `Private`, case-insensitively, marks its declaration internal: public
+;; generated documentation omits it.
+(define (doc-block-internal? [doc : (& doc str)])
+  (:cold) : bool
+  (let
+    [n : i64 (string.string-length doc)]
+    [line-start : i64 0]
+    [keep : bool true]
+    [internal? : bool false]
+    (while keep
+      (if (< line-start n)
+        (let
+          [line-end : i64 line-start]
+          (while (and (< line-end n) (!= (string.string-ref doc line-end) '\n'))
+            (+= line-end 1))
+          (let
+            [start : i64 (doc-first-nonspace doc line-start line-end)]
+            (if (< start line-end)
+              (begin
+                (set!
+                  internal?
+                  (or
+                    (doc-line-starts-with-word? doc start line-end "internal")
+                    (doc-line-starts-with-word? doc start line-end "private")))
+                (set! keep false))
+              (set! line-start (+ line-end 1)))))
+        (set! keep false)))
+    internal?))
+
 (define (doc-extract-source [src : String])
   (:cold) : DocExtraction
   (let
@@ -757,19 +827,21 @@
               (if pending-has
                 (match (doc-decl-info signature)
                   [(DocDeclInfo kind name)
-                    (when
-                      (doc-publish-decl! (&mut published) (& kind) (& name))
-                      (+= line (doc-newlines-between src line-pos line-start))
-                      (set! line-pos line-start)
-                      (__tl_array-push!
-                        items
-                        (Item
-                          kind
-                          name
-                          (unsafe
-                            (ptr-read (ptr-addr-of pending-doc)))
-                          (doc-decl-signature signature)
-                          line)))]
+                    (unless
+                      (doc-block-internal? (& pending-doc))
+                      (when
+                        (doc-publish-decl! (&mut published) (& kind) (& name))
+                        (+= line (doc-newlines-between src line-pos line-start))
+                        (set! line-pos line-start)
+                        (__tl_array-push!
+                          items
+                          (Item
+                            kind
+                            name
+                            (unsafe
+                              (ptr-read (ptr-addr-of pending-doc)))
+                            (doc-decl-signature signature)
+                            line))))]
                   [(No) unit])
                 unit)
               (set! pending-doc "")

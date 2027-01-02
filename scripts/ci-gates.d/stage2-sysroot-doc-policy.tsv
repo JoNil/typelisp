@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-sysroot-doc-policy	64	all	stage2 sysroot and doc policy	bootstrap-compiler	stage2	2048	embedded-image	scripts/verify-codegen-cases.sh tests/cli/sysroot-doc-policy.d	linux-3	windows-2	compiler,stdlib,corpus	Checks that cross-target sysroots carry the TLCI companion flag, explicit unusable sysroots fail, internal doc declarations are omitted, and transitive dependency stdlib-root manifests report E0404.

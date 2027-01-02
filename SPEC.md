@@ -269,6 +269,13 @@ comments are discarded:
 - An ordinary comment line, a `;#` line, an unsupported top-level form, or
   other source text clears the pending block without attaching it. A pending
   block at EOF is ignored.
+- An item doc block whose first non-empty line starts with the whole word
+  `Internal` or `Private`, case-insensitively, marks the declaration internal.
+  Generated Markdown, HTML, site pages, and the search index omit internal
+  declarations and their doc blocks; the declaration itself remains a normal
+  module member. The keyword must end at a word boundary (`Internalize` and
+  `Internally` do not match), and later lines of a multi-line doc block do not
+  mark an item internal.
 
 Documentation tests are fenced examples inside public documentation comments.
 `typelisp doc --test <file.tl>` recognizes Markdown code fences whose info
