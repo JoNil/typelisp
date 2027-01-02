@@ -1,0 +1,6 @@
+# Safety corpus cases: macro diagnostic spans and file attribution (#12985, #12893, #12544).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_diag_expr_if_span_reject|check-fail|tests/safety/macro_diagnostic_spans/expr_if_macro_span_reject.tl|tests/safety/macro_diagnostic_spans/expr_if_macro_span_reject.tl:10:3|error[E0206]
+macro_diag_generated_expr_macro_origin_reject|check-fail|tests/safety/macro_diagnostic_spans/generated_expr_macro_origin_reject.tl|tests/safety/macro_diagnostic_spans/gen_expr_macro.tl:7:9|error[E0201]
+macro_diag_decls_macro_as_expr_reject|check-fail|tests/safety/macro_diagnostic_spans/decls_macro_as_expr_reject.tl|tests/safety/macro_diagnostic_spans/decls_macro_as_expr_reject.tl:4:4|error[E0502]

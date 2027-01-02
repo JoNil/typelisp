@@ -1629,8 +1629,6 @@
   (:lifetimes scan)
   (importer-path-id i64)
   (importer-decl-owner-id i64)
-  ;; The owner id of the markers that resume the module being walked.
-  (marker-owner-id i64)
   (importer-scan-decls (& scan ast.AstDeclList)))
 
 (define (compiler-load-session-state-bool-cell [value : bool]) : (__tl_dyn-array
@@ -11212,36 +11210,6 @@
     (compiler-load-decl-list-prepend-module source-module-id decls)
     decls))
 
-;; The owner id of the `Module` markers a file writes for its own root: OWNER
-;; for a file with a header, or a stdlib file, which its path names.
-(define (compiler-load-file-marker-owner-id
-  [explicit? : bool]
-  [fallback : (& CompilerLoadModuleFallback)]
-  [owner : i64]) : i64
-  (if (or
-    explicit?
-    (and
-      fallback.stdlib-source?
-      (> (string.string-length (& fallback.module)) 0)))
-    owner
-    ast.ast-decl-owner-nameless-root))
-
-;; The contextual marker of a loaded file (`-contextual-moduleless-decls`,
-;; written only when SOURCE-MODULE has a name) is the first row.
-(define (compiler-load-own-first-marker
-  [owner : i64]
-  [source-module : (& str)]
-  [loaded : ResultCompilerLoadWithPaths]) : ResultCompilerLoadWithPaths
-  (match loaded
-    [(Ok decls paths modules seen)
-      (when
-        (and
-          (= owner ast.ast-decl-owner-nameless-root)
-          (> (string.string-length source-module) 0))
-        (ast.ast-decl-path-list-set-owner-id! (&mut paths) 0 owner))
-      (Ok decls paths modules seen)]
-    [(Err diag) (Err diag)]))
-
 (define (compiler-load-seen-prov
   [s : (& sym_i64_env.SymI64Env)]
   [m : i64]
@@ -16516,7 +16484,6 @@
   [importer-path : String]
   [importer-path-id : i64]
   [importer-decl-owner-id : i64]
-  [marker-owner-id : i64]
   [alias : ast.AstMaybeImportAlias]
   [imported-decls : (& ast.AstDeclList)]
   [rest : ast.AstDeclPathList]) : ast.AstDeclPathList
@@ -16531,7 +16498,7 @@
     (if (compiler-load-decl-list-has-module? imported-decls)
       (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
         importer-path
-        marker-owner-id
+        importer-decl-owner-id
         importer-path-id
         after-alias)
       after-alias)))
@@ -16670,7 +16637,6 @@
                   (CompilerLoadTraversalContext
                     importer-path-id
                     target-module-id
-                    target-module-id
                     traversal.importer-scan-decls)
                   (& body)
                   0
@@ -16717,7 +16683,7 @@
                               (& body-paths)
                               (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
                                 importer-path
-                                traversal.marker-owner-id
+                                importer-decl-owner-id
                                 importer-path-id
                                 rest-paths)))
                           (ast.ast-decl-module-list-prepend-builder-id
@@ -17025,7 +16991,6 @@
                                         importer-path
                                         importer-path-id
                                         importer-decl-owner-id
-                                        traversal.marker-owner-id
                                         alias
                                         (& (ast.ast-decl-list-new))
                                         rest-paths)
@@ -17056,7 +17021,6 @@
                                         importer-path
                                         importer-path-id
                                         importer-decl-owner-id
-                                        traversal.marker-owner-id
                                         alias
                                         (& imported-decls)
                                         rest-paths)]
@@ -17626,11 +17590,6 @@
             [explicit-module : bool (tuple-ref source 2)]
             [source-module-id : i64 (tuple-ref source 1)]
             [source-module : String (tuple-ref source 0)]
-            [marker-owner-id : i64
-              (compiler-load-file-marker-owner-id
-                explicit-module
-                (& module-fallback)
-                parse-identity.decl-owner-id)]
             [identity
               (compiler-load-decls-module-id-with-fallback
                 (string.copy source-path)
@@ -17737,36 +17696,32 @@
                                       (compiler-load-no-expected-module?
                                         expected-module))
                                     (& load-decls))))
-                              (compiler-load-own-first-marker
-                                marker-owner-id
-                                (& source-module)
-                                (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
-                                  load-state
-                                  (CompilerLoadTraversalContext
-                                    source-path-id
-                                    parse-identity.decl-owner-id
-                                    marker-owner-id
-                                    (& scan-decls))
-                                  load-decls
-                                  (string.copy source-path)
-                                  (string.copy module-id)
-                                  module-name-id
-                                  (& (string.copy source-module))
-                                  source-module-id
-                                  ;; An import gives an entry its name.
-                                  (sym_i64_env.sym-i64-bind-id
-                                    seen
-                                    (if (>= entry-name 0)
-                                      (compiler-load-entry-key-id
-                                        cbi.compiler-builtin-id-fix-empty)
-                                      module-name-id)
-                                    (if (>= entry-name 0)
-                                      (- -2 entry-name)
-                                      source-path-id))
-                                  stdlib-roots
-                                  import-root
-                                  cfgs
-                                  pools))]
+                              (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
+                                load-state
+                                (CompilerLoadTraversalContext
+                                  source-path-id
+                                  parse-identity.decl-owner-id
+                                  (& scan-decls))
+                                load-decls
+                                (string.copy source-path)
+                                (string.copy module-id)
+                                module-name-id
+                                (& (string.copy source-module))
+                                source-module-id
+                                ;; An import gives an entry its name.
+                                (sym_i64_env.sym-i64-bind-id
+                                  seen
+                                  (if (>= entry-name 0)
+                                    (compiler-load-entry-key-id
+                                      cbi.compiler-builtin-id-fix-empty)
+                                    module-name-id)
+                                  (if (>= entry-name 0)
+                                    (- -2 entry-name)
+                                    source-path-id))
+                                stdlib-roots
+                                import-root
+                                cfgs
+                                pools)]
                             [(Err diag) (Err diag)]))
                         skip
                         seen?))]
@@ -19630,9 +19585,8 @@
             paths
             index
             cbi.compiler-builtin-id-fix-empty)]
-        [root-marker? (ast.ast-decl-path-list-nameless-root-at? paths index)]
         [decl-path-id : i64
-          (if (or root-marker? (= owner-id cbi.compiler-builtin-id-fix-empty))
+          (if (= owner-id cbi.compiler-builtin-id-fix-empty)
             (compiler-load-source-path-id (& decl-path))
             owner-id)]
         [decl-provenance-id : i64
@@ -19660,9 +19614,7 @@
         (ast.ast-decl-path-list-push-with-owner-and-provenance-id
           (&mut out)
           (ci.intern-str owned-path-id)
-          (if root-marker?
-            owner-id
-            owned-path-id)
+          owned-path-id
           decl-provenance-id)))
     out))
 
@@ -19877,7 +19829,7 @@
               decls
               (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
                 (ci.intern-str entry)
-                ast.ast-decl-owner-nameless-root
+                cbi.compiler-builtin-id-fix-empty
                 entry
                 paths)
               modules
@@ -20407,7 +20359,6 @@
   [importer-scan-decls : (& ast.AstDeclList)]
   [importer-path : String]
   [importer-path-id : i64]
-  [marker-owner-id : i64]
   [importer-module : (& str)]
   [importer-module-id : i64]
   [importer-source-module : (& str)]
@@ -20424,7 +20375,6 @@
     importer-scan-decls
     importer-path
     importer-path-id
-    marker-owner-id
     importer-module
     importer-module-id
     importer-source-module
@@ -20442,7 +20392,6 @@
   [importer-scan-decls : (& ast.AstDeclList)]
   [importer-path : String]
   [importer-path-id : i64]
-  [marker-owner-id : i64]
   [importer-module : (& str)]
   [importer-module-id : i64]
   [importer-source-module : (& str)]
@@ -20476,7 +20425,6 @@
                 importer-scan-decls
                 (string.copy importer-path)
                 importer-path-id
-                target-module-id
                 (& target-module)
                 target-module-id
                 (& (string.copy target-module))
@@ -20494,7 +20442,6 @@
                     importer-scan-decls
                     (string.copy importer-path)
                     importer-path-id
-                    marker-owner-id
                     importer-module
                     importer-module-id
                     importer-source-module
@@ -20520,9 +20467,8 @@
                           importer-path-id
                           (compiler-load-decl-path-list-append-onto
                             (& body-paths)
-                            (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
+                            (ast.ast-decl-path-list-prepend-builder-with-owner-id
                               importer-path
-                              marker-owner-id
                               importer-path-id
                               rest-paths)))
                         (ast.ast-decl-module-list-prepend-builder-id
@@ -20550,7 +20496,6 @@
                 importer-scan-decls
                 (string.copy importer-path)
                 importer-path-id
-                marker-owner-id
                 importer-module
                 importer-module-id
                 (& (string.copy importer-source-module))
@@ -20842,7 +20787,6 @@
                             importer-scan-decls
                             (string.copy (& importer-path))
                             importer-path-id
-                            marker-owner-id
                             importer-module
                             importer-module-id
                             importer-source-module
@@ -20906,7 +20850,6 @@
                                         importer-path
                                         importer-path-id
                                         importer-path-id
-                                        marker-owner-id
                                         alias
                                         (& (ast.ast-decl-list-new))
                                         rest-paths)
@@ -20937,7 +20880,6 @@
                                         importer-path
                                         importer-path-id
                                         importer-path-id
-                                        marker-owner-id
                                         alias
                                         (& imported-decls)
                                         rest-paths)]
@@ -20972,7 +20914,6 @@
                             importer-scan-decls
                             (string.copy importer-path)
                             importer-path-id
-                            marker-owner-id
                             importer-module
                             importer-module-id
                             (& (string.copy importer-source-module))
@@ -21004,7 +20945,6 @@
                     importer-scan-decls
                     (string.copy importer-path)
                     importer-path-id
-                    marker-owner-id
                     importer-module
                     importer-module-id
                     (& (string.copy importer-source-module))
@@ -21048,7 +20988,6 @@
                   importer-scan-decls
                   (string.copy importer-path)
                   importer-path-id
-                  marker-owner-id
                   importer-module
                   importer-module-id
                   (& (string.copy importer-source-module))
@@ -21066,7 +21005,6 @@
               importer-scan-decls
               (string.copy importer-path)
               importer-path-id
-              marker-owner-id
               importer-module
               importer-module-id
               (& (string.copy importer-source-module))
@@ -21214,11 +21152,6 @@
             [explicit-module : bool (tuple-ref source 2)]
             [source-module-id : i64 (tuple-ref source 1)]
             [source-module : String (tuple-ref source 0)]
-            [marker-owner-id : i64
-              (compiler-load-file-marker-owner-id
-                explicit-module
-                (& module-fallback)
-                source-path-id)]
             [identity
               (compiler-load-decls-module-id-with-fallback
                 (string.copy source-path)
@@ -21319,35 +21252,31 @@
                                       (compiler-load-no-expected-module?
                                         expected-module))
                                     (& load-decls))))
-                              (compiler-load-own-first-marker
-                                marker-owner-id
-                                (& source-module)
-                                (compiler-load-package-decls-with-module-and-roots
-                                  (& load-decls)
-                                  (&
-                                    (compiler-load-importer-scan-decls
-                                      (& load-decls)))
-                                  (string.copy source-path)
-                                  source-path-id
-                                  marker-owner-id
-                                  (& (string.copy module-id))
-                                  module-name-id
-                                  (& (string.copy source-module))
-                                  source-module-id
-                                  (sym_i64_env.sym-i64-bind-id
-                                    seen
-                                    (if (>= entry-name 0)
-                                      (compiler-load-entry-key-id
-                                        cbi.compiler-builtin-id-fix-empty)
-                                      module-name-id)
-                                    (if (>= entry-name 0)
-                                      (- -2 entry-name)
-                                      source-path-id))
-                                  stdlib-roots
-                                  (string.copy manifest-dir)
-                                  source-root
-                                  deps
-                                  cfgs))]
+                              (compiler-load-package-decls-with-module-and-roots
+                                (& load-decls)
+                                (&
+                                  (compiler-load-importer-scan-decls
+                                    (& load-decls)))
+                                (string.copy source-path)
+                                source-path-id
+                                (& (string.copy module-id))
+                                module-name-id
+                                (& (string.copy source-module))
+                                source-module-id
+                                (sym_i64_env.sym-i64-bind-id
+                                  seen
+                                  (if (>= entry-name 0)
+                                    (compiler-load-entry-key-id
+                                      cbi.compiler-builtin-id-fix-empty)
+                                    module-name-id)
+                                  (if (>= entry-name 0)
+                                    (- -2 entry-name)
+                                    source-path-id))
+                                stdlib-roots
+                                (string.copy manifest-dir)
+                                source-root
+                                deps
+                                cfgs)]
                             [(Err diag) (Err diag)]))
                         skip
                         seen?))]

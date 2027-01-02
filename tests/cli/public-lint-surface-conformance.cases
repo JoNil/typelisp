@@ -1,0 +1,110 @@
+# Single-package cross-command conformance across lint, check, build, and LSP
+# with warn/deny/forbid policy and recorded baseline debt (#11444, #11398).
+do none
+target -
+opt -
+
+case lint-surface-conformance
+file pkg/typelisp.pkg
+(package (name "conform") (version "1") (kind "lib") (entry "src/main.tl")
+  (lint
+    (rule covered-match-arm warn)
+    (rule unused-variable deny)
+    (rule single-begin forbid)
+    (baseline generate "debt.jsonl")))
+end-file
+file pkg/src/main.tl
+(defenum Mode (Fast) (Slow))
+
+(define (old-var) : i64
+  (let [old : i64 2] 3))
+
+(define (mode-code [m : Mode]) : i64
+  (match m
+    [(Fast) 1]
+    [(Slow) 2]
+    [_ 3]))
+
+(define (value) : i64
+  (+ (old-var) (mode-code (Fast))))
+end-file
+file pkg-check.pkg
+(package (name "conform") (version "1") (kind "lib") (entry "src/main.tl")
+  (lint
+    (rule covered-match-arm warn)
+    (rule unused-variable deny)
+    (rule single-begin forbid)
+    (baseline check "debt.jsonl")))
+end-file
+file edited-main.tl
+(defenum Mode (Fast) (Slow))
+
+(define (old-var) : i64
+  (let [old : i64 2] 3))
+
+;; lint-allow: single-begin -- forbid ignores this
+(define (new-begin) : i64
+  (begin 4))
+
+(define (new-var) : i64
+  (let [fresh : i64 5] 6))
+
+(define (mode-code [m : Mode]) : i64
+  (match m
+    [(Fast) 1]
+    [(Slow) 2]
+    [_ 3]))
+
+(define (mode-code-two [m : Mode]) : i64
+  (match m
+    [(Fast) 1]
+    [(Slow) 2]
+    [_ 3]))
+
+(define (value) : i64
+  (+ (old-var) (+ (new-begin) (+ (new-var) (+ (mode-code (Fast)) (mode-code-two (Slow)))))))
+end-file
+file run-all.sh
+set -eu
+compiler=$1
+dir=$2
+root_uri=$3
+pkg="$dir/pkg"
+norm_cli() {
+  jq -c 'select(.kind == "diagnostic" and .phase == "lint") | {code, severity, message, primary, baseline}' | sort
+}
+cd "$pkg"
+("$compiler" lint --message-format json || true) | norm_cli > "$dir/lint.n"
+("$compiler" check --message-format json || true) | norm_cli > "$dir/check.n"
+rm -rf "$pkg/target"
+("$compiler" build --message-format json || true) | norm_cli > "$dir/build.n"
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+text=$(jq -Rs . < "$dir/edited-main.tl")
+{
+  frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root_uri\"}}"
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root_uri/src/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":$text}}}"
+  frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+  frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+} > "$dir/lsp.in"
+cd "$pkg"
+"$compiler" lsp < "$dir/lsp.in" > "$dir/lsp.out" 2> "$dir/lsp.err"
+test ! -s "$dir/lsp.err"
+tr -d '\r' < "$dir/lsp.out" | sed 's/Content-Length: [0-9]*//g' | jq -c 'select(.method == "textDocument/publishDiagnostics") | .params.diagnostics[] | select(.source == "typelisp-lint") | {code, severity, line: (.range.start.line + 1), column: (.range.start.character + 1)}' | sort > "$dir/lsp-lint.n"
+end-file
+cwd pkg
+step generate-debt
+exec "{{compiler}}" lint
+exit 0
+sh test -s "{{dir}}/pkg/debt.jsonl"
+step collect-all-surfaces
+sh cp "{{dir}}/pkg-check.pkg" "{{dir}}/pkg/typelisp.pkg" && cp "{{dir}}/edited-main.tl" "{{dir}}/pkg/src/main.tl"
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}/pkg" | sed 's|\\|/|g; s|^/||')"
+sh sh "{{dir}}/run-all.sh" "{{compiler}}" "{{dir}}" "{{root-uri}}"
+sh jq -e -s 'map(.baseline) | sort == ["new","new","new","recorded","recorded"]' "{{dir}}/lint.n" >/dev/null
+sh jq -c 'select(.baseline == "new")' "{{dir}}/lint.n" > "{{dir}}/lint-new.n"
+same "{{dir}}/lint-new.n" "{{dir}}/check.n"
+same "{{dir}}/lint-new.n" "{{dir}}/build.n"
+sh jq -c '{code, severity: (if .severity == "error" then 1 else 2 end), line: .primary.start.line, column: .primary.start.column}' "{{dir}}/lint-new.n" | sort > "{{dir}}/cli-lsp.n"
+same "{{dir}}/cli-lsp.n" "{{dir}}/lsp-lint.n"

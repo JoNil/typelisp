@@ -661,6 +661,7 @@
 ;; the two one-block RFC 9846 expansions independently pinned below.
 (cfg test (import stdlib.io))
 (cfg test (import stdlib.net.tls_wire as wire))
+(cfg test (import stdlib.string))
 (cfg test (import stdlib.test))
 
 (cfg

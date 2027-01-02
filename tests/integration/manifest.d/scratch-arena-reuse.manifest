@@ -11,4 +11,12 @@ scratch_arena_stale_reset_all|linux|0,2|tests/integration/scratch_arena_stale.tl
 scratch_arena_stale_current|linux|0,2|tests/integration/scratch_arena_stale.tl|139|-|6|stdlib/arena.tl|-
 scratch_arena_stale_array_zero|linux|0,2|tests/integration/scratch_arena_stale.tl|139|-|7|stdlib/arena.tl|-
 scratch_arena_stale_current_inline|linux|0,2|tests/integration/scratch_arena_stale.tl|139|-|8|stdlib/arena.tl|-
+scratch_arena_stale_set_windows|windows|0,2|tests/integration/scratch_arena_stale.tl|3221225477|-|1|stdlib/arena.tl|-
+scratch_arena_stale_destroy_twice_windows|windows|0,2|tests/integration/scratch_arena_stale.tl|3221225477|-|2|stdlib/arena.tl|-
+scratch_arena_stale_alloc_windows|windows|0,2|tests/integration/scratch_arena_stale.tl|3221225477|-|3|stdlib/arena.tl|-
+scratch_arena_stale_mark_windows|windows|0,2|tests/integration/scratch_arena_stale.tl|3221225477|-|4|stdlib/arena.tl|-
+scratch_arena_stale_reset_all_windows|windows|0,2|tests/integration/scratch_arena_stale.tl|3221225477|-|5|stdlib/arena.tl|-
+scratch_arena_stale_current_windows|windows|0,2|tests/integration/scratch_arena_stale.tl|3221225477|-|6|stdlib/arena.tl|-
+scratch_arena_stale_array_zero_windows|windows|0,2|tests/integration/scratch_arena_stale.tl|3221225477|-|7|stdlib/arena.tl|-
+scratch_arena_stale_current_inline_windows|windows|0,2|tests/integration/scratch_arena_stale.tl|3221225477|-|8|stdlib/arena.tl|-
 scratch_arena_stale_none|all|0,2|tests/integration/scratch_arena_stale.tl|42|-|0|stdlib/arena.tl|-

@@ -1,0 +1,11 @@
+# Safety corpus cases: sequential descendant reborrows through borrowed-field accessors (#10408).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+accessor_descendant_reborrow_ok|check-ok|tests/safety/accessor_descendant_reborrow_ok.tl|-|-
+accessor_descendant_reborrow_overlap_reject|check-fail|tests/safety/accessor_descendant_reborrow_overlap_reject.tl|tests/safety/accessor_descendant_reborrow_overlap_reject.tl:26:7|error[E0207]: typecheck: cannot mutably borrow borrowed place `state`
+accessor_descendant_reborrow_shared_field_reject|check-fail|tests/safety/accessor_descendant_reborrow_shared_field_reject.tl|tests/safety/accessor_descendant_reborrow_shared_field_reject.tl:26:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `state`
+accessor_descendant_reborrow_parent_use_reject|check-fail|tests/safety/accessor_descendant_reborrow_parent_use_reject.tl|tests/safety/accessor_descendant_reborrow_parent_use_reject.tl:22:12|error[E0207]: typecheck: cannot read mutably borrowed place `state`
+accessor_descendant_reborrow_holder_use_reject|check-fail|tests/safety/accessor_descendant_reborrow_holder_use_reject.tl|tests/safety/accessor_descendant_reborrow_holder_use_reject.tl:26:10|error[E0207]: typecheck: cannot read mutably borrowed place `holder.state.counter`
+accessor_descendant_reborrow_shared_inner_reject|check-fail|tests/safety/accessor_descendant_reborrow_shared_inner_reject.tl|tests/safety/accessor_descendant_reborrow_shared_inner_reject.tl:25:13|error[E0207]: typecheck: mutable borrow through a shared reference
+accessor_descendant_reborrow_escape_reject|check-fail|tests/safety/accessor_descendant_reborrow_escape_reject.tl|tests/safety/accessor_descendant_reborrow_escape_reject.tl:17:3|error[E0205]: typecheck: reference value would escape lexical scope
+accessor_descendant_reborrow_backedge_reject|check-fail|tests/safety/accessor_descendant_reborrow_backedge_reject.tl|tests/safety/accessor_descendant_reborrow_backedge_reject.tl:27:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `state`

@@ -39,7 +39,43 @@
 (cfg
   windows
   (unsafe
-    (extern (set-std-handle [which : u32] [handle : i64]) : i32 (:symbol "SetStdHandle"))))
+    (extern (win-load-library [name : (Ptr u8)]) : i64 (:symbol "LoadLibraryA"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-get-proc-address [module : i64] [name : (Ptr u8)]) : (CFunc
+      unsafe-nullable
+      (-> i32 i64 i32)) (:symbol "GetProcAddress"))))
+
+;: SetStdHandle is outside the internal PE linker's import set, so resolve it
+;: from kernel32 at run time.
+(cfg
+  windows
+  (define (set-std-handle [which : u32] [handle : i64]) : i32
+    (let
+      [module-name : (__tl_dyn-array u8) (io.c-string "kernel32.dll")]
+      [entry-name : (__tl_dyn-array u8) (io.c-string "SetStdHandle")]
+      [module : i64
+        (let
+          [name : (Ptr u8) (io.array-const-ptr module-name)]
+          (unsafe
+            (win-load-library name)))]
+      (when
+        (= module 0)
+        (io.panic "format_stdio_threads: LoadLibraryA failed\n"))
+      (let
+        [entry : (CFunc unsafe-nullable (-> i32 i64 i32))
+          (unsafe
+            (win-get-proc-address module (io.array-const-ptr entry-name)))]
+        (when
+          (ptr-null? entry)
+          (io.panic "format_stdio_threads: SetStdHandle unavailable\n"))
+        (let
+          [set-std-handle : (CFunc unsafe-non-null (-> i32 i64 i32))
+            (c-fn-check entry)]
+          (unsafe
+            (set-std-handle (cast which : i32) handle)))))))
 
 (cfg
   windows

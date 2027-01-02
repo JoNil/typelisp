@@ -1,0 +1,272 @@
+# Typecheck surface fixes: imported nominal layout owner (#10586), borrowing
+# template-call results (#10931), and open lifetimes of payload-less variants
+# (#11542).
+do none
+target -
+opt -
+
+case imported-struct-layout-owner
+file a.tl
+(defenum ErrorKind (Bad) (Worse))
+(defstruct Error (kind ErrorKind) (offset i64))
+end-file
+file main.tl
+(import a)
+(defenum ErrorKind (InvalidLimit) (Malformed a.Error))
+(define (main) : i64
+  (match (Malformed (a.Error (a.Bad) 3))
+    [(Malformed e) (+ e.offset 39)]
+    [_ 0]))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl"
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 42
+stderr empty
+
+case cross-module-same-name-layout
+file aa.tl
+(import bb)
+(defstruct Node (x i64) (child bb.Node))
+end-file
+file bb.tl
+(defstruct Node (y i64))
+end-file
+file main.tl
+(import aa)
+(import bb)
+(define (main) : i64
+  (let [n : aa.Node (aa.Node 1 (bb.Node 2))] (+ n.x n.child.y)))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl"
+exit 3
+stderr empty
+
+case cross-module-layout-cycle
+file a.tl
+(import b)
+(defstruct Node (b b.Node))
+end-file
+file b.tl
+(import a)
+(defstruct Node (a a.Node))
+end-file
+file main.tl
+(import a)
+(define (main) : i64 0)
+end-file
+step prebuilt
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains error[E0200]: typecheck: inline aggregate layout cycle
+
+case borrow-template-call-result
+file issue.tl
+(defstruct GH (n i64))
+(define (g-take [comptime T : type] [x : T]) : T x)
+(define (hl [h : (& GH)]) : i64 h.n)
+(define (main) : i64
+  (hl (& (g-take (type GH) (GH 7)))))
+end-file
+file mut.tl
+(defstruct GH (n i64))
+(define (g-take [comptime T : type] [x : T]) : T x)
+(define (set-n [h : (&mut h GH)] [n : i64]) : unit (set! h.n n))
+(define (main) : i64
+  (set-n (&mut (g-take (type GH) (GH 7))) 9)
+  9)
+end-file
+file lifetime.tl
+(defstruct GH (n i64))
+(define (g-take [comptime T : type] [x : T]) : T x)
+(define (hl [h : (& h GH)]) : i64 h.n)
+(define (main) : i64
+  (let [tmp : GH (g-take (type GH) (GH 7))] (hl (& tmp))))
+end-file
+step issue-prebuilt
+run run "{{dir}}/issue.tl"
+exit 7
+stderr empty
+step issue-source
+run run "{{dir}}/issue.tl" --no-prebuilt-stdlib
+exit 7
+stderr empty
+step mut
+run run "{{dir}}/mut.tl"
+exit 9
+stderr empty
+step lifetime
+run run "{{dir}}/lifetime.tl"
+exit 7
+stderr empty
+
+case nullary-variant-open-lifetime
+file array-first.tl
+(defenum Opt (:lifetimes a) (Some (& a i64)) (None))
+(define (main) : i64
+  (let [x : i64 42] [arr (array (Opt.None) (Opt.Some (& x)))]
+    (match (array-ref arr 1) [(Some r) (deref r)] [(None) 0])))
+end-file
+file array-last.tl
+(defenum Opt (:lifetimes a) (Some (& a i64)) (None))
+(define (main) : i64
+  (let [x : i64 42] [arr (array (Opt.Some (& x)) (Opt.None))]
+    (match (array-ref arr 0) [(Some r) (deref r)] [(None) 0])))
+end-file
+file if-first.tl
+(defenum Opt (:lifetimes a) (Some (& a i64)) (None))
+(define (main) : i64
+  (let [x : i64 42]
+    (match (if true (Opt.None) (Opt.Some (& x)))
+      [(Some r) (deref r)] [(None) 42])))
+end-file
+file if-last.tl
+(defenum Opt (:lifetimes a) (Some (& a i64)) (None))
+(define (main) : i64
+  (let [x : i64 42]
+    (match (if false (Opt.None) (Opt.Some (& x)))
+      [(Some r) (deref r)] [(None) 0])))
+end-file
+file none-array.tl
+(defenum Opt (:lifetimes a) (Some (& a i64)) (None))
+(define (main) : i64
+  (let [arr (array (Opt.None) (Opt.None))]
+    (match (array-ref arr 1) [(Some r) (deref r)] [(None) 42])))
+end-file
+file none-if.tl
+(defenum Opt (:lifetimes a) (Some (& a i64)) (None))
+(define (main) : i64
+  (match (if true (Opt.None) (Opt.None))
+    [(Some r) (deref r)] [(None) 42]))
+end-file
+file let-none.tl
+(defenum Opt (:lifetimes a) (Some (& a i64)) (None))
+(define (main) : i64
+  (let [v (Opt.None)]
+    (match v [(Some r) (deref r)] [(None) 42])))
+end-file
+file bare-none.tl
+(defenum Opt (:lifetimes a) (Some (& a i64)) (None))
+(define (main) : i64
+  (match (Opt.None) [(Some r) (deref r)] [(None) 42]))
+end-file
+file array-bare.tl
+(defenum Opt (:lifetimes a) (Some (& a i64)) (None))
+(define (main) : i64
+  (let [x : i64 42] [arr (array Opt.None (Opt.Some (& x)))]
+    (match (array-ref arr 1) [(Some r) (deref r)] [(None) 0])))
+end-file
+file if-bare.tl
+(defenum Opt (:lifetimes a) (Some (& a i64)) (None))
+(define (main) : i64
+  (let [x : i64 42]
+    (match (if true Opt.None (Opt.Some (& x)))
+      [(Some r) (deref r)] [(None) 42])))
+end-file
+file invariant-expected.tl
+(defenum Inv (:lifetimes a) (Empty) (Full (&mut a (& a i64))))
+(define (main) : i64
+  (let [y : i64 7] [cell : (Inv y) (Inv.Empty)]
+    (match cell [(Empty) 42] [(Full r) (deref (deref r))])))
+end-file
+file escape-array.tl
+(defenum Opt (:lifetimes a) (Some (& a i64)) (None))
+(define (mk) : (Array (Opt a) 2)
+  (let [local : i64 42] (array (Opt.None) (Opt.Some (& local)))))
+end-file
+file escape-let.tl
+(defenum Opt (:lifetimes a) (Some (& a i64)) (None))
+(define (main) : i64
+  (let [local : i64 42]
+    (let [v (Opt.None)]
+      (set! v (Opt.Some (& local)))
+      (match v [(Some r) (deref r)] [(None) 0]))))
+end-file
+file shadow-escape-bare.tl
+(defenum Opt (:lifetimes a) (Some (& a i64)) (None))
+(define (mk [x : (& x i64)]) : (Opt x)
+  (let [a : i64 42]
+    (if true Opt.None (Opt.Some (& a)))))
+end-file
+file invariant-join-called.tl
+(defenum Inv (:lifetimes a) (Empty) (Full (&mut a (& a i64))))
+(define (f [r : (&mut r (& r i64))]) : i64
+  (match (if true (Inv.Empty) (Inv.Full r))
+    [(Empty) 0]
+    [(Full p) (deref (deref p))]))
+end-file
+file invariant-join-bare.tl
+(defenum Inv (:lifetimes a) (Empty) (Full (&mut a (& a i64))))
+(define (f [r : (&mut r (& r i64))]) : i64
+  (match (if true Inv.Empty (Inv.Full r))
+    [(Empty) 0]
+    [(Full p) (deref (deref p))]))
+end-file
+step array-first
+run run "{{dir}}/array-first.tl"
+exit 42
+stderr empty
+step array-last
+run run "{{dir}}/array-last.tl"
+exit 42
+stderr empty
+step if-first
+run run "{{dir}}/if-first.tl"
+exit 42
+stderr empty
+step if-last
+run run "{{dir}}/if-last.tl"
+exit 42
+stderr empty
+step none-array
+run run "{{dir}}/none-array.tl"
+exit 42
+stderr empty
+step none-if
+run run "{{dir}}/none-if.tl"
+exit 42
+stderr empty
+step let-none
+run run "{{dir}}/let-none.tl"
+exit 42
+stderr empty
+step bare-none
+run run "{{dir}}/bare-none.tl"
+exit 42
+stderr empty
+step array-bare
+run run "{{dir}}/array-bare.tl"
+exit 42
+stderr empty
+step if-bare
+run run "{{dir}}/if-bare.tl"
+exit 42
+stderr empty
+step invariant-expected
+run run "{{dir}}/invariant-expected.tl"
+exit 42
+stderr empty
+step escape-array
+run check "{{dir}}/escape-array.tl"
+exit 1
+stderr contains returned reference lifetime must be tied to a parameter
+step escape-let
+run check "{{dir}}/escape-let.tl"
+exit 1
+stderr contains assignment type mismatch: expected (Opt _), found (Opt local)
+step shadow-escape-bare
+run check "{{dir}}/shadow-escape-bare.tl"
+exit 1
+stderr contains reference value would escape lexical scope
+step invariant-join-called
+run check "{{dir}}/invariant-join-called.tl"
+exit 1
+stderr contains if branches must match
+step invariant-join-bare
+run check "{{dir}}/invariant-join-bare.tl"
+exit 1
+stderr contains if branches must match

@@ -1744,24 +1744,47 @@
     [(OkProcessCaptureLimits limits) limits]
     [(ErrProcessCaptureLimits _) (io.panic "image capture limits")]))
 
-;: Run `command` from `image` and return its stdout, or a failure marker.
-(define (image-run-stdout
+;: Run `command` from `image` with `mode` and return its stdout, or a failure
+;: marker.
+(define (image-run-mode-stdout
   [image : (& process.ProcessSealedImage)]
-  [command : process.ProcessCommand]) : String
-  (match (process.start-bounded-image command image (& (image-capture-limits)))
+  [command : process.ProcessCommand]
+  [mode : (& process.ProcessImageStartMode)]) : String
+  (match (process.start-image command image mode)
     [(ErrProcessChild _) "<spawn-failed>"]
     [(OkProcessChild started)
       (with
         ([child started process.cleanup-process-child])
-        (match (process.wait-for-capture (&mut child) 10000)
-          [(ProcessCaptureReady output)
-            (if (= output.status 0)
-              (byte_buf.to-string output.stdout.bytes)
-              "<nonzero-status>")]
-          [(ProcessCaptureOutputLimit _) "<output-limit>"]
-          [(ProcessCaptureTimeout live)
-            (with ([_late live process.cleanup-process-child]) "<timeout>")]
-          [(ProcessCaptureWaitErr _) "<wait-failed>"]))]))
+        (match mode
+          [(ProcessImageBounded _)
+            (match (process.wait-for-capture (&mut child) 10000)
+              [(ProcessCaptureReady output)
+                (if (= output.status 0)
+                  (byte_buf.to-string output.stdout.bytes)
+                  "<nonzero-status>")]
+              [(ProcessCaptureOutputLimit _) "<output-limit>"]
+              [(ProcessCaptureTimeout live)
+                (with ([_late live process.cleanup-process-child]) "<timeout>")]
+              [(ProcessCaptureWaitErr _) "<wait-failed>"])]
+          [_
+            (match (process.wait-for (&mut child) 10000)
+              [(ProcessWaitReady output)
+                (if (= output.status 0)
+                  output.stdout
+                  "<nonzero-status>")]
+              [(ProcessWaitTimeout live)
+                (with ([_late live process.cleanup-process-child]) "<timeout>")]
+              [(ProcessWaitErr _) "<wait-failed>"])]))]))
+
+;: Run `command` from `image` in bounded mode and return its stdout, or a
+;: failure marker.
+(define (image-run-stdout
+  [image : (& process.ProcessSealedImage)]
+  [command : process.ProcessCommand]) : String
+  (let
+    [mode : process.ProcessImageStartMode
+      (process.ProcessImageBounded (image-capture-limits))]
+    (image-run-mode-stdout image command (& mode))))
 
 ;: Seal `path`; a sealed image must also launch `/usr/bin/true` cleanly.
 (define (image-outcome [path : (& str)]) : String
@@ -1861,17 +1884,86 @@
       (process_linux_test_hooks.child-fail-on!
         process_runtime.process-linux-child-syscall-exec
         2)
-      (test.assert-string-eq
-        (& (image-run-stdout (& image) (true-command)))
-        "<spawn-failed>"
-        "image execveat failure")
+      (let
+        [plain : process.ProcessImageStartMode (process.ProcessImagePlain)]
+        [contained : process.ProcessImageStartMode
+          (process.ProcessImageContained)]
+        (test.assert-string-eq
+          (& (image-run-mode-stdout (& image) (true-command) (& plain)))
+          "<spawn-failed>"
+          "plain image execveat failure")
+        (process_linux_test_hooks.reset!)
+        (process_linux_test_hooks.child-fail-on!
+          process_runtime.process-linux-child-syscall-exec
+          2)
+        (test.assert-string-eq
+          (& (image-run-mode-stdout (& image) (true-command) (& contained)))
+          "<spawn-failed>"
+          "contained image execveat failure")
+        (process_linux_test_hooks.reset!)
+        (process_linux_test_hooks.child-fail-on!
+          process_runtime.process-linux-child-syscall-exec
+          2)
+        (test.assert-string-eq
+          (& (image-run-stdout (& image) (true-command)))
+          "<spawn-failed>"
+          "image execveat failure"))
       (process_linux_test_hooks.reset!)
       ;; CLOEXEC closes the image descriptor at exec: the child sees exactly
-      ;; the descriptors of a path launch.
+      ;; the descriptors of a path launch in plain, contained, and bounded modes.
       (match (process.seal-image "/usr/bin/ls" 268435456)
         [(ErrProcessSealedImage _) (io.panic "image for descriptor proof")]
         [(OkProcessSealedImage ls)
           (let
+            [plain : process.ProcessImageStartMode (process.ProcessImagePlain)]
+            [contained : process.ProcessImageStartMode
+              (process.ProcessImageContained)]
+            [sealed-plain : String
+              (image-run-mode-stdout
+                (& ls)
+                (process.command
+                  "/usr/bin/ls"
+                  (process.args-single "/proc/self/fd"))
+                (& plain))]
+            [by-path-plain : String
+              (match (process.start
+                (process.command
+                  "/usr/bin/ls"
+                  (process.args-single "/proc/self/fd")))
+                [(ErrProcessChild _) "<path-launch-failed>"]
+                [(OkProcessChild started)
+                  (with
+                    ([child started process.cleanup-process-child])
+                    (match (process.wait-for (&mut child) 10000)
+                      [(ProcessWaitReady output) output.stdout]
+                      [(ProcessWaitTimeout live)
+                        (with
+                          ([_late live process.cleanup-process-child])
+                          "<timeout>")]
+                      [(ProcessWaitErr _) "<wait-failed>"]))])]
+            [sealed-contained : String
+              (image-run-mode-stdout
+                (& ls)
+                (process.command
+                  "/usr/bin/ls"
+                  (process.args-single "/proc/self/fd"))
+                (& contained))]
+            [by-path-contained : String
+              (match (process.start-contained
+                (process.command
+                  "/usr/bin/ls"
+                  (process.args-single "/proc/self/fd")))
+                [(ErrProcessChild _) "<path-launch-failed>"]
+                [(OkProcessChild started)
+                  (with
+                    ([child started process.cleanup-process-child])
+                    (match (process.wait-for (&mut child) 10000)
+                      [(ProcessWaitReady output) output.stdout]
+                      [(ProcessWaitTimeout live)
+                        (with
+                          ([_late live process.cleanup-process-child])
+                          "<timeout>")]
+                      [(ProcessWaitErr _) "<wait-failed>"]))])]
             [sealed : String
               (image-run-stdout
                 (& ls)
@@ -1899,6 +1991,14 @@
                           "<timeout>")]
                       [(ProcessCaptureWaitErr _) "<wait-failed>"]))])]
             (process.cleanup-process-sealed-image ls)
+            (test.assert-string-eq
+              (& sealed-plain)
+              (& by-path-plain)
+              "plain image descriptor leak")
+            (test.assert-string-eq
+              (& sealed-contained)
+              (& by-path-contained)
+              "contained image descriptor leak")
             (test.assert-string-eq
               (& sealed)
               (& by-path)

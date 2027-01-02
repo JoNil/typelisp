@@ -1,0 +1,88 @@
+# A dependency's own stdlib-root is rejected with E0404 through the package
+# graph: the direct and target-settings cases already exist, and a local
+# transitive dependency is covered here (#12656).
+do none
+target -
+opt -
+
+case dependency-stdlib-root-transitive
+cwd .
+file private/keep.txt
+keep
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(define (answer) : i64 42)
+end-file
+file mid/typelisp.pkg
+(package (name "mid") (version "1") (kind lib) (dependencies (dep "../dep")))
+end-file
+file mid/src/lib.tl
+(import dep.src.lib as dep)
+
+(define (mid-answer) : i64 (dep.answer))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (mid "../mid")))
+end-file
+file app/src/main.tl
+(import mid.src.lib as mid)
+
+(define (main) : i64 (mid.mid-answer))
+end-file
+step check
+run check --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0404]:
+stderr contains dependency `dep` at
+stderr contains /dep/typelisp.pkg sets `stdlib-root`; only the root package chooses the stdlib.
+step build
+run build --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0404]:
+stderr contains dependency `dep` at
+stderr contains /dep/typelisp.pkg sets `stdlib-root`; only the root package chooses the stdlib.
+
+case dependency-stdlib-root-transitive-target-settings
+cwd .
+file private/keep.txt
+keep
+end-file
+file dep2/typelisp.pkg
+(package (name "dep2") (version "1") (kind lib)
+  (target-settings linux-x86_64 (stdlib-root "../private"))
+  (target-settings windows-x86_64 (stdlib-root "../private")))
+end-file
+file dep2/src/lib.tl
+(define (answer) : i64 42)
+end-file
+file mid2/typelisp.pkg
+(package (name "mid2") (version "1") (kind lib) (dependencies (dep2 "../dep2")))
+end-file
+file mid2/src/lib.tl
+(import dep2.src.lib as dep2)
+
+(define (mid-answer) : i64 (dep2.answer))
+end-file
+file app2/typelisp.pkg
+(package (name "app2") (version "1") (kind bin) (dependencies (mid2 "../mid2")))
+end-file
+file app2/src/main.tl
+(import mid2.src.lib as mid2)
+
+(define (main) : i64 (mid2.mid-answer))
+end-file
+step check
+run check --manifest-path "{{dir}}/app2/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0404]:
+stderr contains dependency `dep2` at
+stderr contains /dep2/typelisp.pkg sets `stdlib-root`; only the root package chooses the stdlib.
+step build
+run build --manifest-path "{{dir}}/app2/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0404]:
+stderr contains dependency `dep2` at
+stderr contains /dep2/typelisp.pkg sets `stdlib-root`; only the root package chooses the stdlib.

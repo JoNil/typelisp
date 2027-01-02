@@ -1,0 +1,280 @@
+# Regressions for format/debug inside with-arena (#12734, #12735), 6+-piece
+# str-cat inside foreach-active (#12733), and debug.derive on entry nominals
+# colliding with stdlib.debug macro names (#12953).
+do none
+target -
+opt 0 2
+each prebuilt source
+
+case format-arena-region-and-debug
+file format_arena.tl
+(import stdlib.debug)
+(import stdlib.format)
+(import stdlib.io)
+(import stdlib.string)
+
+(defstruct BoxItem
+  (label String)
+  (count i64))
+
+(import (stdlib.debug.derive BoxItem) as box-item-debug)
+
+(define (long-piece) : String
+  "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789")
+
+(define (check-branded) : bool
+  (with-arena
+    a
+    (let
+      [v (string.copy "hi")]
+      [s1 (format.format "{} {}" v 7)]
+      [s2 (format.format "{} {}" 7 v)]
+      [s3 (format.format "{:?} {}" v 7)]
+      [s4 (format.format "{} {:?}" 7 v)]
+      [item (BoxItem (string.copy "box") 9)]
+      [d1 (format.format "{:?}" item)]
+      [d2 (format.format "{:#?}" item)]
+      [big
+        (format.format
+          "{:?}"
+          (BoxItem
+            (format.format
+              "{}{}{}{}"
+              (long-piece)
+              (long-piece)
+              (long-piece)
+              (long-piece))
+            12))]
+      [big2
+        (format.format
+          "{:?}"
+          (BoxItem
+            (format.format
+              "{}{}{}{}"
+              "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"
+              "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"
+              "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"
+              "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ")
+            99))]
+      (and
+        (string.eq s1 "hi 7")
+        (string.eq s2 "7 hi")
+        (string.eq s3 "\"hi\" 7")
+        (string.eq s4 "7 \"hi\"")
+        (string.eq (& d1) "BoxItem { label: \"box\", count: 9 }")
+        (> (string.string-length (& d2)) (string.string-length (& d1)))
+        (> (string.string-length (& big)) 300)
+        (> (string.string-length (& big2)) 300)
+        (= (string.string-ref (& big) 18) 'a')
+        (= (string.string-ref (& big2) 18) 'Z')))))
+
+(define (check-scratch) : bool
+  (with-scratch
+    (let
+      [v (string.copy "scratch")]
+      [s1 (format.format "{} {}" v 3)]
+      [s2 (format.format "{} {}" 3 v)]
+      [s3 (format.format "{:?}" v)]
+      [item (BoxItem (string.copy "ok") 4)]
+      [d1 (format.format "{:?}" item)]
+      [d2 (format.format "{:#?}" item)]
+      [args-obj (format.args "val={} dbg={:?}" 3 v)]
+      [a1 (format.format "{}" args-obj)]
+      [a2 (format.format "{:?}" args-obj)]
+      [a3 (format.format (format.args "{:?}:{:?}" item v))]
+      [big
+        (format.format
+          "{:?}"
+          (format.format
+            "{}{}{}{}"
+            (long-piece)
+            (long-piece)
+            (long-piece)
+            (long-piece)))]
+      [big-args
+        (format.format
+          (format.args
+            "{}{}{}{}"
+            (long-piece)
+            (long-piece)
+            (long-piece)
+            (long-piece)))]
+      (and
+        (string.eq s1 "scratch 3")
+        (string.eq s2 "3 scratch")
+        (string.eq s3 "\"scratch\"")
+        (string.eq (& d1) "BoxItem { label: \"ok\", count: 4 }")
+        (> (string.string-length (& d2)) (string.string-length (& d1)))
+        (string.eq a1 "val=3 dbg=\"scratch\"")
+        (string.eq a2 "val=3 dbg=\"scratch\"")
+        (string.eq a3 "BoxItem { label: \"ok\", count: 4 }:\"scratch\"")
+        (> (string.string-length (& big)) 280)
+        (> (string.string-length (& big-args)) 270)))))
+
+(define (check-unbranded-arena) : bool
+  (with-arena
+    _
+    (let
+      [v (string.copy "bare")]
+      [s1 (format.format "{} {}" v 5)]
+      [s2 (format.format "{:?}" v)]
+      [item (BoxItem (string.copy "u") 6)]
+      [d1 (format.format "{:?}" item)]
+      [d2 (format.format "{:#?}" item)]
+      (and
+        (string.eq s1 "bare 5")
+        (string.eq s2 "\"bare\"")
+        (string.eq (& d1) "BoxItem { label: \"u\", count: 6 }")
+        (> (string.string-length (& d2)) (string.string-length (& d1)))))))
+
+(define (main) : i64
+  (if (and (check-branded) (check-scratch) (check-unbranded-arena))
+    (begin
+      (io.println "ok-format-arena")
+      0)
+    1))
+end-file
+sh if [ "{{each}}" = source ]; then CCV_route=--no-prebuilt-stdlib; else CCV_route=; fi
+exec "{{compiler}}" build --opt-level {{opt}} {{route}} --stdlib-root "{{root}}/stdlib" "{{dir}}/format_arena.tl" -o "{{dir}}/format_arena{{exe}}"
+exit 0
+exec "{{dir}}/format_arena{{exe}}"
+exit 0
+stdout contains ok-format-arena
+
+case str-cat-pack-foreach-active
+file str_cat_spmd.tl
+(import stdlib.io)
+(import stdlib.str_cat)
+(import stdlib.string)
+
+(define (join-with-view [prefix : (& prefix str)]) : i64
+  (let
+    [total : i64 0]
+    [outer-tag : String (string.copy "tag")]
+    (foreach ([i : i64 0 4])
+      (foreach-active [lane : i64]
+        (let
+          [local-tag : String (string.copy "loc")]
+          [__tl_str_cat_parts : String (string.copy "keep")]
+          [six (str_cat.str-cat "a" "b" "c" "d" "e" "f")]
+          [mixed
+            (str_cat.str-cat
+              prefix
+              ":"
+              (& outer-tag)
+              ":"
+              local-tag
+              ":"
+              __tl_str_cat_parts
+              ":"
+              (string.int->string (lane-value i)))]
+          [nested
+            (str_cat.str-cat
+              "["
+              (str_cat.str-cat "1" "2" "3" "4" "5" "6")
+              "-"
+              prefix
+              "-"
+              (& outer-tag)
+              "]")]
+          (if (and
+            (string.eq six "abcdef")
+            (string.eq nested "[123456-pre-tag]")
+            (> (string.string-length (& mixed)) 14))
+            (set! total (+ total 1))
+            unit))))
+    total))
+
+(define (main) : i64
+  (let
+    [pre : String (string.copy "pre")]
+    [count : i64 (join-with-view (& pre))]
+    (if (= count 4)
+      (begin
+        (io.println "ok-str-cat-spmd")
+        0)
+      1)))
+end-file
+sh if [ "{{each}}" = source ]; then CCV_route=--no-prebuilt-stdlib; else CCV_route=; fi
+exec "{{compiler}}" build --opt-level {{opt}} {{route}} --stdlib-root "{{root}}/stdlib" "{{dir}}/str_cat_spmd.tl" -o "{{dir}}/str_cat_spmd{{exe}}"
+exit 0
+exec "{{dir}}/str_cat_spmd{{exe}}"
+exit 0
+stdout contains ok-str-cat-spmd
+
+case debug-derive-reserved-entry-names
+file debug_names.tl
+(import stdlib.debug)
+(import stdlib.format)
+(import stdlib.io)
+(import stdlib.string)
+
+(defstruct install
+  (x i64))
+
+(defstruct derive
+  (y i64))
+
+(defstruct write-body
+  (z i64))
+
+(defenum discover
+  (Found i64)
+  (Empty))
+
+(defenum render
+  (Text String)
+  (None))
+
+(defenum install-writers
+  (Ready bool))
+
+(import (stdlib.debug.derive install) as install-debug)
+(import (stdlib.debug.derive derive) as derive-debug)
+(import (stdlib.debug.derive write-body) as write-body-debug)
+(import (stdlib.debug.derive discover) as discover-debug)
+(import (stdlib.debug.derive render) as render-debug)
+(import (stdlib.debug.derive install-writers) as install-writers-debug)
+
+(define (main) : i64
+  (let
+    [s1 (format.format "{:?}" (install 1))]
+    [s2 (format.format "{:?}" (derive 2))]
+    [s3 (format.format "{:?}" (write-body 3))]
+    [s4 (format.format "{:?}" (discover.Found 4))]
+    [s5 (format.format "{:?}" (render.Text (string.copy "ok")))]
+    [s6 (format.format "{:?}" (install-writers.Ready true))]
+    (if (and
+      (string.eq s1 "install { x: 1 }")
+      (string.eq s2 "derive { y: 2 }")
+      (string.eq s3 "write-body { z: 3 }")
+      (string.eq s4 "Found(4)")
+      (string.eq s5 "Text(\"ok\")")
+      (string.eq s6 "Ready(true)"))
+      (begin
+        (io.println "ok-debug-names")
+        0)
+      1)))
+end-file
+sh if [ "{{each}}" = source ]; then CCV_route=--no-prebuilt-stdlib; else CCV_route=; fi
+exec "{{compiler}}" build --opt-level {{opt}} {{route}} --stdlib-root "{{root}}/stdlib" "{{dir}}/debug_names.tl" -o "{{dir}}/debug_names{{exe}}"
+exit 0
+exec "{{dir}}/debug_names{{exe}}"
+exit 0
+stdout contains ok-debug-names
+
+case unknown-nominal-still-e0201
+opt 0
+file unknown_nominal.tl
+(define (probe [x : NoSuchNominal]) : i64
+  0)
+
+(define (main) : i64
+  0)
+end-file
+sh if [ "{{each}}" = source ]; then CCV_route=--no-prebuilt-stdlib; else CCV_route=; fi
+exec "{{compiler}}" check {{route}} --stdlib-root "{{root}}/stdlib" "{{dir}}/unknown_nominal.tl"
+exit nonzero
+stderr contains error[E0201]
+stderr contains NoSuchNominal
+stderr not-contains <structural-nominal>

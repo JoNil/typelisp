@@ -361,10 +361,6 @@
   (let
     [target : target_cfg.CompilerTargetCfg
       (selfhost-check-copy-target (& options.values.target))]
-    [check-cfgs : sym_i64_env.SymI64Env
-      (target_cfg.compiler-target-cfgs-with-names
-        target
-        (svec.clone-vec (& options.values.cfgs)))]
     [source : String
       (match (events.compiler-phase
         "read"
@@ -384,7 +380,33 @@
                         (& input-path))))
                   (text_buf.empty)))))])]
     [collector : lint_driver_core.SelfhostLintMustUseCollector
-      (selfhost-check-must-use-collector lint (& input-path) (& source))]
+      (match lint
+        [(Enabled policy run)
+          (if (selfhost-check-lint-configured? lint)
+            (let
+              [syntax : lint_driver_core.SelfhostLintSyntax
+                (lint_driver_core.selfhost-lint-source-syntax
+                  (& input-path)
+                  (& source)
+                  (& options.stdlib-bindings)
+                  (target_cfg.compiler-target-cfgs-with-names
+                    (selfhost-check-copy-target (& options.values.target))
+                    (svec.clone-vec (& options.values.cfgs)))
+                  policy)]
+              (lint_driver_core.selfhost-lint-sources-collector
+                (__tl_make-array
+                  (lint_driver_core.SelfhostLintCollectedSource
+                    (string.copy (& input-path))
+                    (string.copy (& source))
+                    syntax))
+                run))
+            (selfhost-check-must-use-collector lint (& input-path) (& source)))]
+        [(Disabled)
+          (lint_driver_core.selfhost-lint-must-use-collector (& input-path))])]
+    [check-cfgs : sym_i64_env.SymI64Env
+      (target_cfg.compiler-target-cfgs-with-names
+        target
+        (svec.clone-vec (& options.values.cfgs)))]
     [facts-arena : arena.Arena (arena.make)]
     [checked : compiler_check_core.ResultCompilerCheck
       (compiler_check_core.compiler-check-source-observed
