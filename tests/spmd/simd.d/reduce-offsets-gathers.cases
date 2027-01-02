@@ -91,9 +91,11 @@ in fn _tl_plain_below
 match foreach_group_body
 in fn _tl_plain_gathered
 match foreach_group_body
+narrow ranges:^[.]L[^ ]*_foreach_group_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_fold[.][0-9]+:$
 not-match pmovmskb|\(%rsp\)
 in fn _tl_plain_most
 match foreach_group_body
+narrow ranges:^[.]L[^ ]*_foreach_group_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_fold[.][0-9]+:$
 not-match pmovmskb|\(%rsp\)
 
 # A loop for one extreme that stays scalar is not unrolled.
