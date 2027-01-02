@@ -78,6 +78,16 @@
         (closes k)))
     2))
 
+(define (returned-through-variable [n : i64]) : i64
+  (begin
+    (scoped
+      [k n]
+      closer
+      (begin
+        (look k)
+        (return 1)))
+    2))
+
 (define (dead-calls [n : i64]) : i64
   (begin
     (scoped
@@ -166,6 +176,16 @@
     (expect 18 2)
     (scoped [k 1] closer (look k))
     (expect 23 1)
+    (returned-through-variable 1)
+    (expect 25 1)
+    (for [i (iterator.range 0 3)]
+      (scoped
+        [k i]
+        closer
+        (begin
+          (look k)
+          (when (= i 1) (break)))))
+    (expect 26 2)
     (scoped
       [k 1]
       closer
