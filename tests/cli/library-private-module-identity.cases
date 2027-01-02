@@ -103,7 +103,7 @@ frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"roo
 frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/app/src/$name.tl\",\"version\":1,\"text\":\"$text\"}}}"
 frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
 end-file
-sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
 sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" "{{each}}" "{{dir}}/app/src/{{each}}.tl" > "{{dir}}/lsp.in"
 step lsp
 run lsp < "{{dir}}/lsp.in"

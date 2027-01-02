@@ -161,7 +161,7 @@ file gen.tl
     (define (get) : i64
       ,(comptime.expr-shared-let-scope "one" `(+ (ann 1 : i64) 1) `(deref one)))))
 (defmacro (byhand [v : Expr]) : Module
-  `(begin (module src.hand) (define (get) : i64 ,v)))
+  `(begin (module dep.src.hand) (define (get) : i64 ,v)))
 (defmacro (extra [v : Expr]) : Module
   `(begin (module stdlib.eq.generated.i64) (define (get) : i64 ,v)))
 end-file
@@ -226,7 +226,7 @@ sh sh "{{dir}}/table.sh" "{{compiler}}" "{{dir}}"
 step message
 run check --manifest-path "{{dir}}/other-value/app/typelisp.pkg"
 exit 1
-stderr contains error[E0503]: typecheck: Module macro output for generated identity src.gen:src.gen/value(i64:2) has incompatible payload
+stderr contains error[E0503]: typecheck: Module macro output for generated identity dep.src.gen:dep.src.gen/value(i64:2) has incompatible payload
 stderr contains app/src/main.tl:
 stderr contains note: the content of module `made` differs from the one in the interface of
 stderr contains dep/src/lib.tl
