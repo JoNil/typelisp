@@ -467,7 +467,7 @@
             (__tl_bytes-view scratch 0 32)
             lim)])]
     (unsafe
-      (secret.wipe-words! (ptr-cast (ptr-addr-of scratch) : (MutPtr u64)) 4))
+      (secret.wipe-bytes! (ptr-cast (ptr-addr-of scratch) : (MutPtr u8)) 32))
     result))
 
 ;: Keep the original session ID on rekey; otherwise copy this exchange's H.

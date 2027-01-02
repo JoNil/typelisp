@@ -1,5 +1,5 @@
 ;# Canonical wire decoding for native-link structs, the inverse of
-;# `native_link_manifest_encoder`. `stdlib.serialize` generates a module per
+;# `stdlib.serialize.encoder`. `stdlib.serialize` generates a module per
 ;# struct, returns at each failed hook, so every field repeats the cleanup of
 ;# those before it, and compares an enum tag with each variant inline: for a
 ;# toolchain profile that is a few percent of the compiler's own build. Here

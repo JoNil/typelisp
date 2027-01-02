@@ -388,12 +388,20 @@
 (unsafe
   (extern (format-arena-destroy [arena : i64]) : unit (:symbol "tl_arena_destroy")))
 
-;: Private growable destination used only when retained Arguments are
-;: materialized as a String. The public Arguments package itself contains only
-;: a capture-free renderer and a tuple of shared anchors.
+;: Private growable destination used only when retained Arguments or direct
+;: hooks are materialized as a String. Growth uses a private arena like
+;: `PrintSink`, so writing inside `with-arena` does not store active-arena
+;: allocations into the sink cell.
 (defstruct ArgumentsStringSink
-  (slots (__tl_dyn-array u8))
-  (len i64))
+  (arena i64)
+  (data i64)
+  (len i64)
+  (capacity i64)
+  (inline (Array u8 256)))
+
+;: Make an empty sink backed by inline stack storage until it grows.
+(define (arguments-string-sink) : ArgumentsStringSink
+  (ArgumentsStringSink 0 0 0 256 (make-array u8 256)))
 
 ;: Copy bytes into the growable String sink at raw `address`.
 ;: The address must name a live, exclusively leased ArgumentsStringSink cell.
@@ -407,47 +415,88 @@
           [slot : (MutPtr ArgumentsStringSink)
             (unsafe
               (int->ptr (cast address : u64) : (MutPtr ArgumentsStringSink)))]
-          [sink : ArgumentsStringSink
-            (unsafe
-              (ptr-read (ptr-cast slot : (Ptr ArgumentsStringSink))))]
-          [required : i64
-            (if (> sink.len (- 9223372036854775807 count))
-              (format-runtime-abort-string
-                "format: Arguments output length overflow")
-              (+ sink.len count))]
-          (if (> required (array-length sink.slots))
+          (unsafe
             (let
-              [old-capacity : i64 (array-length sink.slots)]
-              [new-capacity : i64
-                (if (< old-capacity 1)
-                  64
-                  old-capacity)]
-              (while (< new-capacity required)
-                (if (> new-capacity (/ 9223372036854775807 2))
-                  (set! new-capacity required)
-                  (set! new-capacity (* new-capacity 2))))
-              (let
-                [larger : (__tl_dyn-array u8) (__tl_make-array u8 new-capacity)]
-                (if (> sink.len 0)
-                  (unsafe
-                    (string.str-copy-bytes-into
-                      (ptr-cast (__tl_array-data sink.slots) : (Ptr u8))
-                      (__tl_array-data larger)
-                      0
-                      sink.len))
-                  unit)
-                (set! sink.slots larger)))
-            unit)
-          (unsafe
-            (string.str-copy-bytes-into
-              (string-data (& data))
-              (__tl_array-data sink.slots)
-              sink.len
-              count))
-          (set! sink.len required)
-          (unsafe
-            (ptr-write! slot sink))
+              [used : i64 (deref slot).len]
+              [required : i64
+                (if (> used (- 9223372036854775807 count))
+                  (format-runtime-abort-string
+                    "format: Arguments output length overflow")
+                  (+ used count))]
+              (when
+                (= (deref slot).data 0)
+                (set!
+                  (deref slot).data
+                  (+
+                    address
+                    (comptime (offset-of (type ArgumentsStringSink) inline)))))
+              (when
+                (> required (deref slot).capacity)
+                (let
+                  [caller : i64 (format-arena-current)]
+                  [capacity : i64
+                    (if (> required (/ 9223372036854775807 2))
+                      required
+                      (* required 2))]
+                  (when
+                    (= (deref slot).arena 0)
+                    (set! (deref slot).arena (format-arena-make)))
+                  (format-arena-set (deref slot).arena)
+                  (let
+                    [larger : (MutPtr u8)
+                      (string.string-runtime-alloc capacity)]
+                    (format-arena-set caller)
+                    (when
+                      (> used 0)
+                      (string.str-copy-bytes-into
+                        (int->ptr (cast (deref slot).data : u64) : (Ptr u8))
+                        larger
+                        0
+                        used))
+                    (set! (deref slot).data (cast (ptr->int larger) : i64))
+                    (set! (deref slot).capacity capacity))))
+              (string.str-copy-bytes-into
+                (string-data (& data))
+                (int->ptr (cast (deref slot).data : u64) : (MutPtr u8))
+                used
+                count)
+              (set! (deref slot).len required)))
           0)))))
+
+;: Retire the sink cell at `address`, copy its accumulated bytes into one
+;: active-arena String, and destroy any private growth arena.
+(unsafe
+  (define (arguments-string-finish!
+    [address : i64]
+    [token : i64]
+    [status : i64]
+    [abort-message : String]) : String
+    (unsafe
+      (format_writer_core.format-writer-unregister token)
+      (let
+        [slot : (Ptr ArgumentsStringSink)
+          (int->ptr (cast address : u64) : (Ptr ArgumentsStringSink))]
+        [arena : i64 (deref slot).arena]
+        [data : i64 (deref slot).data]
+        [len : i64 (deref slot).len]
+        (if (!= status 0)
+          (begin
+            (when (!= arena 0) (format-arena-destroy arena))
+            (format-runtime-abort-string abort-message))
+          (let
+            [out : String
+              (if (= len 0)
+                ""
+                (let
+                  [dst : (MutPtr u8) (string.string-runtime-alloc len)]
+                  (string.str-copy-bytes-into
+                    (int->ptr (cast data : u64) : (Ptr u8))
+                    dst
+                    0
+                    len)
+                  (string-from-bytes (ptr-cast dst : (Ptr u8)) len)))]
+            (when (!= arena 0) (format-arena-destroy arena))
+            out))))))
 
 ;: Validate and lease the internal Arguments String sink before raw access.
 ;: This ordinary safe function may be retained as a formatter callback.
@@ -3901,9 +3950,7 @@
   [source-type : comptime.Expr]
   [operands : comptime.Expr ...]) : String
   `(let
-    [__tl_format_direct_sink
-      (stdlib.format.ArgumentsStringSink (__tl_make-array u8 64) 0)]
-    [__tl_format_direct_sink_cell (array __tl_format_direct_sink)]
+    [__tl_format_direct_sink_cell (array (stdlib.format.arguments-string-sink))]
     [__tl_format_direct_sink_address : i64
       (unsafe
         (cast
@@ -3922,23 +3969,12 @@
         stdlib.format.arguments-string-write-capability)]
     [__tl_format_direct_ignored : String
       (,render ,source-type (&mut __tl_format_direct_formatter) ,@operands)]
-    [__tl_format_direct_status : i64 __tl_format_direct_formatter.status]
-    [__tl_format_direct_unregistered : unit
-      (unsafe
-        (stdlib.format_writer_core.format-writer-unregister
-          __tl_format_direct_sink_token))]
-    [__tl_format_direct_finished (array-ref __tl_format_direct_sink_cell 0)]
-    (if (!= __tl_format_direct_status 0)
-      (stdlib.format.format-runtime-abort-string
-        "format: internal direct-hook String sink failed")
-      (if (= __tl_format_direct_finished.len 0)
-        ""
-        (unsafe
-          (string-from-bytes
-            (ptr-cast
-              (__tl_array-data __tl_format_direct_finished.slots)
-              : (Ptr u8))
-            __tl_format_direct_finished.len))))))
+    (unsafe
+      (stdlib.format.arguments-string-finish!
+        __tl_format_direct_sink_address
+        __tl_format_direct_sink_token
+        __tl_format_direct_formatter.status
+        "format: internal direct-hook String sink failed"))))
 
 ;: Use the common String sink for a direct Display owner hook.
 (defmacro (format-direct-hook-materialize
@@ -7599,7 +7635,11 @@
                     sink.status
                     sink.home)
                   (& (tuple-ref ,package 1)))]
-              (stdlib.format.formatter-resume! sink updated))]
+              (set! sink.write-raw updated.write-raw)
+              (set! sink.context updated.context)
+              (set! sink.status updated.status)
+              (set! sink.home updated.home)
+              updated.status)]
           (if (= borrowed 1)
             (comptime.expr-let-scope name arguments call)
             (comptime.expr-shared-let-scope name arguments call))))]
@@ -7638,9 +7678,8 @@
     [value : comptime.Expr (comptime.expr-var name)]
     [body : comptime.Expr
       `(let
-        [__tl_format_arguments_sink
-          (stdlib.format.ArgumentsStringSink (__tl_make-array u8 64) 0)]
-        [__tl_format_arguments_sink_cell (array __tl_format_arguments_sink)]
+        [__tl_format_arguments_sink_cell
+          (array (stdlib.format.arguments-string-sink))]
         [__tl_format_arguments_sink_address : i64
           (unsafe
             (cast
@@ -7664,23 +7703,12 @@
           (stdlib.format.format-arguments-render-at!
             ,value
             __tl_format_arguments_sink_ref)]
-        [__tl_format_arguments_unregistered : unit
-          (unsafe
-            (stdlib.format_writer_core.format-writer-unregister
-              __tl_format_arguments_sink_token))]
-        [__tl_format_arguments_finished
-          (array-ref __tl_format_arguments_sink_cell 0)]
-        (if (!= __tl_format_arguments_status 0)
-          (stdlib.format.format-runtime-abort-string
-            "format: internal Arguments String sink failed")
-          (if (= __tl_format_arguments_finished.len 0)
-            ""
-            (unsafe
-              (string-from-bytes
-                (ptr-cast
-                  (__tl_array-data __tl_format_arguments_finished.slots)
-                  : (Ptr u8))
-                __tl_format_arguments_finished.len)))))]
+        (unsafe
+          (stdlib.format.arguments-string-finish!
+            __tl_format_arguments_sink_address
+            __tl_format_arguments_sink_token
+            __tl_format_arguments_status
+            "format: internal Arguments String sink failed")))]
     (comptime.expr-shared-let-scope name arguments body)))
 
 ;: Stream retained Arguments or a literal template through a Formatter.

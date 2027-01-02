@@ -53,6 +53,7 @@ cli_transcripts_files() {
                 tests/cli/public-test-selected-import.cases \
                 tests/cli/public-test-entry-identity.cases \
                 tests/cli/public-test-path-deps.cases \
+                tests/cli/public-test-chunked-runner.cases \
                 tests/cli/public-test-inline-discovery.cases \
                 tests/cli/public-macro-generated-test.cases \
                 tests/cli/public-inline-isolation.cases \
@@ -159,6 +160,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-cross-command.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
                 tests/cli/public-prebuilt-debug.cases \
+                tests/cli/public-prebuilt-generated-hydration.cases \
                 tests/cli/public-comptime-purity-effects.cases \
                 tests/cli/public-prebuilt-function-demand.cases \
                 tests/cli/public-prebuilt-spent-macros.cases \
