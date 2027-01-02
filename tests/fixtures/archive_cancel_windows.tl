@@ -273,7 +273,7 @@
     (unsafe
       (let
         [line (wide-command command)]
-        [failure (win.ProcessWindowsFailure "" 0 false "" 0)]
+        [failure (win.ProcessWindowsFailure "" 0 false false "" 0)]
         [stdin (win.windows-duplicate-standard-handle -10 (&mut failure))]
         [stdout (win.windows-duplicate-standard-handle -11 (&mut failure))]
         [stderr (win.windows-duplicate-standard-handle -12 (&mut failure))]
