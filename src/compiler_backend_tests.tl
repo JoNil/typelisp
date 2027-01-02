@@ -13862,9 +13862,6 @@ entry:
             (asm-has? asm needle))))]
     [(Err _) false]))
 
-(define (compiler-backend-global-compare-types) : regalloc.CompilerRegVarTypes
-  (regalloc.compiler-reg-var-types-empty))
-
 (define (compiler-backend-global-compare-program) : ir.CompilerIrProgram
   (Program
     (compiler-backend-test-two-i64-globals "g_next" 1 "g_cap" 1024)
@@ -17024,9 +17021,7 @@ entry:
     (compiler-backend-inline-aggregate-global-safety-ok?)
     (compiler-backend-inline-aggregate-global-object-shape-ok?)
     (and
-      (and
-        (compiler-backend-global-type-table-ok?)
-        (compiler-backend-target-model-ok? (compiler-backend-smoke-source)))
+      (compiler-backend-target-model-ok? (compiler-backend-smoke-source))
       (compiler-backend-array-access-asm-ok?)
       (compiler-backend-make-array-ok?)
       (compiler-backend-source-ok? (compiler-backend-smoke-source))
@@ -17247,13 +17242,6 @@ entry:
 
 (define (compiler-backend-program-collections-new) : be_state.CompilerBackendProgramCollections
   (be_state.compiler-backend-program-collections-new))
-
-(define (compiler-backend-global-type-table-ok?) : bool
-  (match (regalloc.compiler-reg-value-type
-    (compiler-backend-global-compare-types)
-    (& (GlobalAddr (ci.intern "g_cap"))))
-    [(Some (U64)) true]
-    [_ false]))
 
 (define (compiler-backend-program-index-build-with-profile-state
   [type-segment-bases : i64]

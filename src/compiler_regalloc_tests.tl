@@ -7234,7 +7234,7 @@
       (ir.compiler-ir-test-symbol "invariant_descriptor")
       (irt.params "v=%0:(& size-of i64)")
       (Unit)
-      9
+      10
       (ir.compiler-ir-blocks
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
@@ -7308,6 +7308,24 @@
           (compiler-reg-test-instr-seq-prepend
             (irt.instr "%8 = call vec_push() : unit")
             (compiler-reg-invariant-return-seq)))]
+      (not facts.cells-clean))))
+
+;; A store through a REFERENCE writes an aggregate's field, also when the reference
+;; was read as a data pointer: what its target holds is not element payload.
+(cfg
+  test
+  (define (compiler-reg-invariant-reference-store-refused-ok?
+    [reference : ast.AstType]) : bool
+    (let
+      [facts : reg.CompilerRegInvariantFacts
+        (compiler-reg-invariant-facts-for
+          (compiler-reg-test-instr-seq-prepend
+            (Mov 8 (Var 6) reference)
+            (compiler-reg-test-instr-seq-prepend
+              (irt.instr "%9 = gep %8, 0 : i64")
+              (compiler-reg-test-instr-seq-prepend
+                (irt.instr "store_ptr %9, 0 : i64")
+                (compiler-reg-invariant-return-seq)))))]
       (not facts.cells-clean))))
 
 (cfg
@@ -9714,22 +9732,191 @@
       [merged : reg.CompilerRegVarTypes
         (reg.compiler-reg-var-types-merge extra base)]
       (and
-        (array-ref (reg.compiler-reg-var-types-present base) 2)
-        (not (array-ref (reg.compiler-reg-var-types-present base) 3))
-        (match (reg.compiler-reg-var-types-lookup base 2)
-          [(Some (I64)) true]
-          [_ false])
-        (match (reg.compiler-reg-var-types-lookup base 3)
-          [(No) true]
-          [_ false])
+        (=
+          (reg.compiler-reg-var-types-lookup base 2)
+          (reg.compiler-reg-var-word (ir.ir-type-pack (I64))))
+        (= (reg.compiler-reg-var-types-lookup base 3) 0)
         ;; Merge overrides a present extra entry without mutating the published
         ;; base view retained by retry paths.
-        (match (reg.compiler-reg-var-types-lookup base 5)
-          [(Some (U64)) true]
-          [_ false])
-        (match (reg.compiler-reg-var-types-lookup merged 5)
-          [(Some (Bool)) true]
-          [_ false])))))
+        (=
+          (reg.compiler-reg-var-types-lookup base 5)
+          (reg.compiler-reg-var-word (ir.ir-type-pack (U64))))
+        (=
+          (reg.compiler-reg-var-types-lookup merged 5)
+          (reg.compiler-reg-var-word (ir.ir-type-pack (Bool))))))))
+
+;; `ty` with `operands` operands, stored in a table and read back: every word of it
+;; is the same, and the predicates on the table's word say what its type is.
+(cfg
+  test
+  (define (compiler-reg-var-word-case
+    [ty : ast.AstType]
+    [operands : i64]
+    [boxed? : bool]
+    [scalar? : bool]
+    [handle? : bool]
+    [group? : bool]) : unit
+    (let
+      [types : reg.CompilerRegVarTypes
+        (reg.compiler-reg-var-types-insert
+          (reg.compiler-reg-var-types-empty)
+          1
+          ty)]
+      [word : u64 (reg.compiler-reg-var-types-lookup types 1)]
+      [back : ast.AstType (ir.ir-type-unpack (reg.compiler-reg-word-type word))]
+      [float? : bool
+        (match (& ty)
+          [(or (F64) (F32)) true]
+          [_ false])]
+      [same? : bool true]
+      (for [i (iterator.range 0 (+ operands 1))]
+        (unless
+          (=
+            (unsafe
+              (ptr-read (ptr-offset (ptr-cast (ptr-addr-of ty) : (Ptr i64)) i)))
+            (unsafe
+              (ptr-read
+                (ptr-offset (ptr-cast (ptr-addr-of back) : (Ptr i64)) i))))
+          (set! same? false)))
+      (test.assert-true
+        (and
+          same?
+          (= (!= (bit-and word 64) 0) boxed?)
+          (= (reg.compiler-reg-word-float? word) float?)
+          (= (reg.compiler-reg-float-type? (& ty)) float?)
+          (= (reg.compiler-reg-word-scalar? word) scalar?)
+          (= (reg.compiler-reg-word-eligible? word) (or scalar? handle?))
+          (=
+            (reg.compiler-reg-register-eligible-type? (& ty))
+            (or scalar? handle?))
+          (= (reg.compiler-reg-word-maybe-group? word) group?))
+        (string.append
+          "type tag "
+          (string.int->string (- (cast (bit-and word 63) : i64) 1)))))))
+
+(cfg
+  test
+  (test
+    regalloc-var-word-round-trip
+    ;; The largest operand a word holds, and the smallest it does not.
+    (let
+      [largest : i64 72057594037927935]
+      [too-large : i64 72057594037927936]
+      (compiler-reg-var-word-case (I64) 0 false true false false)
+      (compiler-reg-var-word-case (I32) 0 false true false false)
+      (compiler-reg-var-word-case (I16) 0 false true false false)
+      (compiler-reg-var-word-case (I8) 0 false true false false)
+      (compiler-reg-var-word-case (U64) 0 false true false false)
+      (compiler-reg-var-word-case (U32) 0 false true false false)
+      (compiler-reg-var-word-case (U16) 0 false true false false)
+      (compiler-reg-var-word-case (U8) 0 false true false false)
+      (compiler-reg-var-word-case (F64) 0 false true false false)
+      (compiler-reg-var-word-case (F32) 0 false true false false)
+      (compiler-reg-var-word-case (Bool) 0 false true false false)
+      (compiler-reg-var-word-case (Char) 0 false true false false)
+      (compiler-reg-var-word-case (String) 0 false false false true)
+      (compiler-reg-var-word-case (Str) 0 false false true false)
+      (compiler-reg-var-word-case (Bytes) 0 false false false false)
+      (compiler-reg-var-word-case (Unit) 0 false false false false)
+      (compiler-reg-var-word-case (Never) 0 false false false false)
+      (compiler-reg-var-word-case (Expr) 0 false false false false)
+      (compiler-reg-var-word-case (ExprList) 0 false false false false)
+      (compiler-reg-var-word-case (Func 7 9) 2 true true false false)
+      (compiler-reg-var-word-case (Tuple 7) 1 false false false false)
+      (compiler-reg-var-word-case (Array 7 9) 2 true false true false)
+      (compiler-reg-var-word-case (DynArray 7) 1 false false true false)
+      (compiler-reg-var-word-case (Box 7) 1 false false true false)
+      (compiler-reg-var-word-case (Region 7 9) 2 true false false true)
+      (compiler-reg-var-word-case (Ref 7 9) 2 true true false true)
+      (compiler-reg-var-word-case (MutRef 7 9) 2 true true false true)
+      (compiler-reg-var-word-case (Enum 7) 1 false false true true)
+      (compiler-reg-var-word-case (EnumArgs 7 9) 2 true false true true)
+      (compiler-reg-var-word-case (Struct 7) 1 false false true true)
+      (compiler-reg-var-word-case (StructArgs 7 9) 2 true false true true)
+      (compiler-reg-var-word-case (Var 7) 1 false false true false)
+      (compiler-reg-var-word-case (VarArgs 7 9) 2 true false true false)
+      (compiler-reg-var-word-case (Ptr 7) 1 false true false false)
+      (compiler-reg-var-word-case (MutPtr 7) 1 false true false false)
+      (compiler-reg-var-word-case (Slice 7) 1 false false false false)
+      (compiler-reg-var-word-case (CFunc 7 (NonNull)) 2 true false false false)
+      (compiler-reg-var-word-case (Invalidate 7 9) 2 true false false false)
+      (compiler-reg-var-word-case (ElemPtr 8) 1 true true false false)
+      (compiler-reg-var-word-case (Struct 0) 1 false false true true)
+      (compiler-reg-var-word-case (Struct largest) 1 false false true true)
+      (compiler-reg-var-word-case (Struct too-large) 1 true false true true)
+      (compiler-reg-var-word-case (Struct -1) 1 true false true true)
+      (compiler-reg-var-word-case (Ptr largest) 1 false true false false)
+      (compiler-reg-var-word-case (Ptr too-large) 1 true true false false)
+      (compiler-reg-var-word-case (Ref too-large -1) 2 true true false true)
+      (test.assert-true
+        (not
+          (or
+            (reg.compiler-reg-word-eligible? 0)
+            (reg.compiler-reg-word-float? 0)
+            (reg.compiler-reg-word-maybe-group? 0)))
+        "a variable without a definition has no type"))))
+
+(cfg
+  test
+  (define (compiler-reg-var-type-eq-case [a : ast.AstType] [b : ast.AstType]) : bool
+    (reg.compiler-reg-var-type-eq?
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (reg.compiler-reg-var-word (ir.ir-type-pack a))
+      (reg.compiler-reg-var-word (ir.ir-type-pack b)))))
+
+(cfg
+  test
+  (test
+    regalloc-var-type-eq
+    (let
+      [reference : ast.AstType (ast.ast-ty-ref 7 (& (I64)))]
+      (test.assert-true
+        (!=
+          (reg.compiler-reg-var-word (ir.ir-type-pack reference))
+          (reg.compiler-reg-var-word (ir.ir-type-pack reference)))
+        "each pack of a `Ref` boxes it again")
+      (test.assert-true
+        (compiler-reg-var-type-eq-case reference reference)
+        "one type boxed twice is one type")
+      (test.assert-true
+        (compiler-reg-var-type-eq-case (Struct 7) (Struct 7))
+        "one struct is one type")
+      (test.assert-true
+        (not (compiler-reg-var-type-eq-case (Struct 7) (Struct 8)))
+        "two structs are two types"))))
+
+;; A cast's result has the type it casts to, a masked operand without a definition
+;; the type of the mask: `%8` is unknown, and an `i32` and keeps its sign extension.
+(cfg
+  test
+  (test
+    regalloc-cast-and-undefined-var-types
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @cast_var_types(a=%0:f64) -> u64 vars 3 {
+           entry:
+             %1 = cast %0 : f64 to u64
+             %2 = bitcast %0 : f64 to i64
+             return %1
+           }")]
+      [types : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
+      (test.assert-true
+        (and
+          (=
+            (reg.compiler-reg-var-types-lookup types 1)
+            (reg.compiler-reg-var-word (ir.ir-type-pack (U64))))
+          (=
+            (reg.compiler-reg-var-types-lookup types 2)
+            (reg.compiler-reg-var-word (ir.ir-type-pack (I64)))))
+        "a cast and a bitcast define their target type")
+      (test.assert-true
+        (=
+          (reg.compiler-reg-ext-instr
+            (reg.compiler-reg-var-types-empty)
+            (& (BinOp 9 (BitAnd) (Var 8) (I64 -1) (ir.ir-type-pack (I32)))))
+          4)
+        "an undefined operand takes the instruction's type"))))
 
 (cfg
   test
@@ -9789,12 +9976,10 @@
           [func (compiler-reg-select-var-types-function)]
           (compiler-reg-function-var-types func))]
       (and
-        (match (reg.compiler-reg-var-types-lookup types 3)
-          [(Some (I64)) true]
-          [_ false])
-        (match (reg.compiler-reg-var-types-lookup types 4)
-          [(No) true]
-          [_ false])))))
+        (=
+          (reg.compiler-reg-var-types-lookup types 3)
+          (reg.compiler-reg-var-word (ir.ir-type-pack (I64))))
+        (= (reg.compiler-reg-var-types-lookup types 4) 0)))))
 
 (cfg
   test
@@ -12818,13 +13003,12 @@
 
 (define (compiler-reg-coalesce-test-i64-types [vars : i64]) : reg.CompilerRegVarTypes
   (let
-    [present : (__tl_dyn-array bool) (__tl_make-array bool vars)]
-    [types : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType vars)]
+    [types : (__tl_dyn-array u64) (__tl_make-array u64 vars)]
     (for [index (iterator.range 0 vars)]
-      (set! (array-ref present index) true)
-      (set! (array-ref types index) (compiler-reg-i64-ty)))
+      (set!
+        (array-ref types index)
+        (reg.compiler-reg-var-word (ir.ir-type-pack (compiler-reg-i64-ty)))))
     (reg.compiler-reg-var-types-new
-      present
       types
       (profile_state.compiler-profile-state-metrics
         (profile_state.compiler-profile-state-new)))))
@@ -16873,7 +17057,7 @@
             (reg.compiler-reg-assignment-table-empty? assignments)
             (= (live.compiler-live-set-count ineligible) 0)
             (reg.compiler-reg-interval-seq-empty? intervals)
-            (> (array-length (reg.compiler-reg-var-types-present types)) 0))
+            (> (array-length (reg.compiler-reg-var-types-items types)) 0))
           "uncolored stack-only plan skips intervals and memory exclusions while keeping var types")])))
 
 (define (compiler-reg-stack-only-storage-branch-ok?) : bool
@@ -17679,6 +17863,14 @@
     (cfg test (compiler-reg-invariant-element-store-cells-clean-ok?) true)
     (cfg test (compiler-reg-invariant-field-store-refused-ok?) true)
     (cfg test (compiler-reg-invariant-call-refused-ok?) true)
+    (cfg
+      test
+      (compiler-reg-invariant-reference-store-refused-ok? (Ref 7 9))
+      true)
+    (cfg
+      test
+      (compiler-reg-invariant-reference-store-refused-ok? (MutRef 7 9))
+      true)
     (cfg test (compiler-reg-remat-recompute-classifier-ok?) true)
     (cfg test (compiler-reg-remat-literal-assignment-ok?) true)
     (cfg test (compiler-reg-remat-frozen-global-ok?) true)
@@ -22806,10 +22998,10 @@
       ;; def-pt[%2] falls inside ep-segs[%1], so %1 and %2 MUST keep separate slots.
       [lr-elig : (__tl_dyn-array bool) (__tl_make-array bool 4)]
       [lr-phi : (__tl_dyn-array bool) (__tl_make-array bool 4)]
-      [lr-tys : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType 4)]
+      [lr-tys : reg.CompilerRegVarTypes
+        (compiler-reg-coalesce-test-i64-types 4)]
       (for [i (iterator.range 0 4)]
-        (set! (array-ref lr-elig i) true)
-        (set! (array-ref lr-tys i) (I64)))
+        (set! (array-ref lr-elig i) true))
       (let
         [sd-redef-blocks : ir.CompilerIrBlockList
           (irt.blocks
@@ -22837,7 +23029,7 @@
             (& sd-redef-blocks)
             4
             (& lr-elig)
-            (& lr-tys)
+            lr-tys
             (& sd-segs)
             (& lr-phi))]
         [sd-intervals : reg.CompilerRegIntervalSeq
@@ -22870,12 +23062,12 @@
             4
             (live.compiler-live-set-empty))]
         ;; Negative: type mismatch (i64 vs i32) and ineligible var refused.
-        [tm-tys : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType 4)]
+        [tm-tys : reg.CompilerRegVarTypes
+          (compiler-reg-coalesce-test-i64-types 4)]
         [tm-elig : (__tl_dyn-array bool) (__tl_make-array bool 4)]
         (for [i (iterator.range 0 4)]
-          (set! (array-ref tm-tys i) (I64))
           (set! (array-ref tm-elig i) true))
-        (set! (array-ref tm-tys 1) (I32))
+        (set! tm-tys (reg.compiler-reg-var-types-insert tm-tys 1 (I32)))
         (set! (array-ref tm-elig 2) false)
         (let
           [tm-blocks : ir.CompilerIrBlockList
@@ -22900,7 +23092,7 @@
               (& tm-blocks)
               4
               (& tm-elig)
-              (& tm-tys)
+              tm-tys
               (& pos-segs)
               (& lr-phi))]
           [pos-ok? : bool
