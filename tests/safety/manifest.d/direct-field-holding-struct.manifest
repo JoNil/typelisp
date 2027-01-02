@@ -1,0 +1,19 @@
+# Safety corpus cases: direct field reads on reference-holding struct temporaries.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+direct_field_holding_struct_ok|run-exit|tests/safety/direct_field_holding_struct_ok.tl|65|-
+direct_field_holding_owned_ok|run-exit|tests/safety/direct_field_holding_owned_ok.tl|36|-
+direct_field_holding_local_escape_reject|check-fail|tests/safety/direct_field_holding_local_escape_reject.tl|tests/safety/direct_field_holding_local_escape_reject.tl:9:3|error[E0205]: typecheck: reference value would escape lexical scope
+direct_field_holding_local_escape_reject_windows|check-fail-windows|tests/safety/direct_field_holding_local_escape_reject.tl|-|error[E0205]: typecheck: reference value would escape lexical scope
+direct_field_holding_arena_escape_reject|check-fail|tests/safety/direct_field_holding_arena_escape_reject.tl|tests/safety/direct_field_holding_arena_escape_reject.tl:11:17|error[E0205]: typecheck: region-tagged value cannot escape with-arena 'a'
+direct_field_holding_arena_escape_reject_windows|check-fail-windows|tests/safety/direct_field_holding_arena_escape_reject.tl|-|error[E0205]: typecheck: region-tagged value cannot escape with-arena 'a'
+direct_field_holding_arena_unnamed_reject|check-fail|tests/safety/direct_field_holding_arena_ref_escape_reject.tl|tests/safety/direct_field_holding_arena_ref_escape_reject.tl:11:3|error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+direct_field_holding_arena_unnamed_reject_windows|check-fail-windows|tests/safety/direct_field_holding_arena_ref_escape_reject.tl|-|error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+direct_field_holding_use_after_move_reject|check-fail|tests/safety/direct_field_holding_use_after_move_reject.tl|tests/safety/direct_field_holding_use_after_move_reject.tl:12:8|error[E0208]: typecheck: use of moved value `b`
+direct_field_holding_use_after_move_reject_windows|check-fail-windows|tests/safety/direct_field_holding_use_after_move_reject.tl|-|error[E0208]: typecheck: use of moved value `b`
+direct_field_holding_mut_alias_reject|check-fail|tests/safety/direct_field_holding_mut_alias_reject.tl|tests/safety/direct_field_holding_mut_alias_reject.tl:12:22|error[E0207]: typecheck: cannot assign to borrowed place `arr[0]`
+direct_field_holding_mut_alias_reject_windows|check-fail-windows|tests/safety/direct_field_holding_mut_alias_reject.tl|-|error[E0207]: typecheck: cannot assign to borrowed place `arr[0]`
+direct_field_holding_cleanup_sibling_reject|check-fail|tests/safety/direct_field_holding_cleanup_sibling_reject.tl|tests/safety/direct_field_holding_cleanup_sibling_reject.tl:20:3|error[E0211]: typecheck: cleanup obligation of this temporary value is not discharged where this part moves out
+direct_field_holding_cleanup_sibling_reject_windows|check-fail-windows|tests/safety/direct_field_holding_cleanup_sibling_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is not discharged where this part moves out
+direct_field_holding_whole_cleanup_reject|check-fail|tests/safety/direct_field_holding_whole_cleanup_reject.tl|tests/safety/direct_field_holding_whole_cleanup_reject.tl:16:20|error[E0211]: typecheck: cleanup obligation of this temporary value is only partly discharged where this part moves out
+direct_field_holding_whole_cleanup_reject_windows|check-fail-windows|tests/safety/direct_field_holding_whole_cleanup_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is only partly discharged where this part moves out
