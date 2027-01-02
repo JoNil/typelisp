@@ -6126,6 +6126,7 @@
   (CopyMov)
   (Cpuid)
   (F64Mov u64)
+  (GatherLoad)
   (GepOffset i64)
   (I64Mov i64)
   (IndirectCCall)
@@ -6139,6 +6140,7 @@
   (Return)
   (ScalarSelect)
   (Select)
+  (Splat)
   (StorePtr)
   (TagWord)
   (TailMask)
@@ -6170,6 +6172,10 @@
     [(CopyMov) (lower-test-instr-copy-mov-count instr)]
     [(Cpuid) (lower-test-instr-cpuid-count instr)]
     [(F64Mov want) (lower-test-instr-f64-mov-count instr want)]
+    [(GatherLoad)
+      (match instr
+        [(GatherLoad _) 1]
+        [_ 0])]
     [(GepOffset want) (lower-test-instr-gep-offset-count instr want)]
     [(I64Mov want) (lower-test-instr-i64-mov-count instr want)]
     [(IndirectCCall) (lower-test-instr-indirect-c-call-count instr)]
@@ -6183,6 +6189,10 @@
     [(Return) (lower-test-instr-return-count instr)]
     [(ScalarSelect) (lower-test-instr-scalar-select-count instr)]
     [(Select) (lower-test-instr-select-count instr)]
+    [(Splat)
+      (match instr
+        [(Splat _ _ _ _) 1]
+        [_ 0])]
     [(StorePtr) (lower-test-instr-store-ptr-count instr)]
     [(TagWord)
       (match instr
@@ -11534,10 +11544,8 @@
       3
       15)))
 
-;; Three bodies: the vector gang (splat, store), the predicated tail (mask,
-;; splat, predicated store) and the gang tail, which stages its lanes and stores
-;; them with one mask (mask, scratch load, predicated store). It has that store
-;; twice: at its end and before the first lane of a next gang.
+;; The gang and its masked tail each load the element of the lane once, splat it and
+;; store it. Only the scalar loop stores lane by lane.
 (define (compiler-lower-spmd-broadcast-source-shape-ok?
   [src : String]
   [mode : lower.CompilerLowerMode]
@@ -11546,17 +11554,19 @@
   (match (lower-test-functions (lower.lower-compiler-source-with-mode src mode))
     [(Some functions)
       (and
-        (= (lower-test-count functions "fill" (VectorLoad)) 2)
+        (= (lower-test-count functions "fill" (VectorLoad)) 0)
+        (= (lower-test-count functions "fill" (Splat)) 2)
         (= (lower-test-count functions "fill" (VectorStore)) 1)
-        (= (lower-test-count functions "fill" (PredicatedStore)) 3)
-        (= (lower-test-count functions "fill" (TailMask)) 3)
+        (= (lower-test-count functions "fill" (PredicatedStore)) 1)
+        (= (lower-test-count functions "fill" (TailMask)) 1)
+        (= (lower-test-count functions "fill" (StorePtr)) 1)
         (=
           (lower-test-function-vector-shape-count
             functions
             "fill"
             lanes
             elem-ty)
-          8)
+          4)
         (> (lower-test-count functions "fill" (Bounds)) 0))]
     [_ false]))
 
@@ -12613,23 +12623,27 @@
     ([i : i64 0 n])
     (set! (array-ref out i) (array-ref zeros (program-index)))))")
 
+;; Each lane reads the element of its own number, so the gang and its masked tail load
+;; those elements as one vector. Only the scalar loop stores lane by lane.
 (define (compiler-lower-spmd-lane-array-shape-ok?
   [mode : lower.CompilerLowerMode]
-  [predicated? : bool]) : bool
+  [lanes : i64]) : bool
   (match (lower-test-functions
     (lower.lower-compiler-source-with-mode
       (compiler-lower-spmd-lane-array-source)
       mode))
     [(Some functions)
       (and
-        (> (lower-test-count functions "fill" (VectorLoad)) 0)
-        (> (lower-test-count functions "fill" (VectorStore)) 0)
-        (> (lower-test-count functions "fill" (Bounds)) 0)
-        (if predicated?
-          (and
-            (> (lower-test-count functions "fill" (PredicatedLoad)) 0)
-            (> (lower-test-count functions "fill" (PredicatedStore)) 0))
-          true))]
+        (= (lower-test-count functions "fill" (VectorLoad)) 2)
+        (= (lower-test-count functions "fill" (GatherLoad)) 0)
+        (= (lower-test-count functions "fill" (VectorStore)) 1)
+        (= (lower-test-count functions "fill" (PredicatedStore)) 1)
+        (= (lower-test-count functions "fill" (TailMask)) 1)
+        (= (lower-test-count functions "fill" (StorePtr)) 1)
+        (=
+          (lower-test-function-vector-shape-count functions "fill" lanes (F32))
+          4)
+        (> (lower-test-count functions "fill" (Bounds)) 0))]
     [_ false]))
 
 (define (compiler-lower-simd-foreach-fallback-diagnostic-ok?) : bool
@@ -12643,15 +12657,42 @@
       (lower.CompilerLowerMode.Avx512)
       (lower.lower-simd-foreach-fallback-diagnostic))))
 
+;; The element that a shuffle reads may be one that the loop has stored.
+(define (compiler-lower-spmd-shuffle-stored-source) : String
+  "(define (fill [a : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (spmd-shuffle (array-ref out (+ i 1)) (array-ref a i)))))")
+
+;; A gang gathers the element of each lane, and stores its indexes and its result. Only
+;; the scalar loop stores lane by lane.
+(define (compiler-lower-spmd-shuffle-shape-ok?
+  [mode : lower.CompilerLowerMode]
+  [lanes : i64]) : bool
+  (match (lower-test-functions
+    (lower.lower-compiler-source-with-mode
+      (compiler-lower-spmd-shuffle-source)
+      mode))
+    [(Some functions)
+      (and
+        (= (lower-test-count functions "fill" (GatherLoad)) lanes)
+        (= (lower-test-count functions "fill" (VectorStore)) 2)
+        (= (lower-test-count functions "fill" (StorePtr)) 1)
+        (> (lower-test-count functions "fill" (Bounds)) 0))]
+    [_ false]))
+
 (define (compiler-lower-spmd-shuffle-lowering-ok?) : bool
   (and
     (compiler-lower-ok? (compiler-lower-spmd-shuffle-source))
+    (compiler-lower-spmd-shuffle-shape-ok? (lower.CompilerLowerMode.Avx2) 4)
+    (compiler-lower-spmd-shuffle-shape-ok? (lower.CompilerLowerMode.Avx512) 8)
+    (compiler-lower-ok? (compiler-lower-spmd-shuffle-stored-source))
     (compiler-lower-mode-error-ok?
-      (compiler-lower-spmd-shuffle-source)
+      (compiler-lower-spmd-shuffle-stored-source)
       (lower.CompilerLowerMode.Avx2)
       (lower.lower-spmd-shuffle-diagnostic))
     (compiler-lower-mode-error-ok?
-      (compiler-lower-spmd-shuffle-source)
+      (compiler-lower-spmd-shuffle-stored-source)
       (lower.CompilerLowerMode.Avx512)
       (lower.lower-spmd-shuffle-diagnostic))))
 
@@ -13529,12 +13570,10 @@
       (compiler-lower-avx2-foreach-uniform-shape-ok?))
     (compiler-lower-avx512-foreach-uniform-shape-ok?)
     (compiler-lower-foreach2-row-tests-ok?)
-    (compiler-lower-spmd-lane-array-shape-ok?
-      (lower.CompilerLowerMode.Avx2)
-      true)
+    (compiler-lower-spmd-lane-array-shape-ok? (lower.CompilerLowerMode.Avx2) 8)
     (compiler-lower-spmd-lane-array-shape-ok?
       (lower.CompilerLowerMode.Avx512)
-      true)
+      16)
     (compiler-lower-spmd-broadcast-sse2-shape-ok?
       (compiler-lower-spmd-broadcast-source))
     (compiler-lower-spmd-broadcast-sse2-shape-ok?
@@ -13600,28 +13639,34 @@
         (> (lower-test-count functions "f" (Bounds)) 0))]
     [_ false]))
 
-;; A value that depends on its lane of the gang runs one lane at a time.
-(define (compiler-lower-spmd-reduce-by-lane-ok?
-  [src : String]
-  [mode : lower.CompilerLowerMode]) : bool
-  (match (lower-test-functions (lower.lower-compiler-source-with-mode src mode))
-    [(Some functions)
-      (and
-        (= (lower-test-count functions "f" (VectorLoad)) 0)
-        (= (lower-test-count functions "f" (VectorReduce)) 0)
-        (= (lower-test-count functions "f" (VectorBinop)) 0))]
-    [_ false]))
-
-(define (compiler-lower-spmd-reduce-gather-shape-ok?
+;; The numbers of the lanes are one vector that five gangs add to. Four accumulators and
+;; three pairs take the other operations.
+(define (compiler-lower-spmd-reduce-lane-number-ok?
   [mode : lower.CompilerLowerMode]
   [lanes : i64]) : bool
   (match (lower-test-functions
     (lower.lower-compiler-source-with-mode
-      "(define (f [xs : (__tl_dyn-array f32)] [ix : (__tl_dyn-array i64)] [n : i64]) : f32
-  (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs (array-ref ix i))))"
+      "(define (f [n : i64]) : i64 (spmd-reduce sum ([i : i64 0 n]) 0 (+ (program-count) (program-index))))"
       mode))
     [(Some functions)
       (and
+        (= (lower-test-count functions "f" (VectorLoad)) 0)
+        (= (lower-test-count functions "f" (VectorReduce)) 1)
+        (= (lower-test-count functions "f" (VectorBinop)) 13)
+        (= (lower-test-count functions "f" (Splat)) 5)
+        (=
+          (lower-test-function-vector-shape-count functions "f" lanes (I64))
+          19))]
+    [_ false]))
+
+(define (compiler-lower-spmd-reduce-gather-shape-ok?
+  [src : String]
+  [mode : lower.CompilerLowerMode]
+  [lanes : i64]) : bool
+  (match (lower-test-functions (lower.lower-compiler-source-with-mode src mode))
+    [(Some functions)
+      (and
+        (= (lower-test-count functions "f" (GatherLoad)) lanes)
         (= (lower-test-count functions "f" (VectorReduce)) 1)
         ;; One gather load for each lane, and the reduction.
         (=
@@ -13722,13 +13767,16 @@
       5
       18
       8)
-    (compiler-lower-spmd-reduce-by-lane-ok?
-      "(define (f [n : i64]) : i64 (spmd-reduce sum ([i : i64 0 n]) 0 (+ (program-count) (program-index))))"
-      (deref (& mode)))
-    (compiler-lower-spmd-reduce-by-lane-ok?
+    (compiler-lower-spmd-reduce-lane-number-ok? (deref (& mode)) wide)
+    (compiler-lower-spmd-reduce-gather-shape-ok?
       "(define (f [xs : (__tl_dyn-array f32)] [offsets : (__tl_dyn-array i64)] [n : i64]) : f32 (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs (+ i (array-ref offsets (program-index))))))"
-      (deref (& mode)))
-    (compiler-lower-spmd-reduce-gather-shape-ok? (deref (& mode)) narrow)
+      (deref (& mode))
+      narrow)
+    (compiler-lower-spmd-reduce-gather-shape-ok?
+      "(define (f [xs : (__tl_dyn-array f32)] [ix : (__tl_dyn-array i64)] [n : i64]) : f32
+  (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs (array-ref ix i))))"
+      (deref (& mode))
+      narrow)
     (compiler-lower-spmd-bool-reduce-shape-ok?
       "(define (f [xs : (__tl_dyn-array bool)] [n : i64]) : bool (spmd-reduce all ([i : i64 0 n]) true (array-ref xs i)))"
       (deref (& mode))

@@ -9932,6 +9932,8 @@ entry:
       (asm-has? body loop-label)
       (asm-lacks? body "vector_shuffle_" "vpermd" "vpermq"))))
 
+;; A gang permutes its elements once, after one test of all its lanes. If that finds a
+;; lane that is out of range, the scalar loop takes the gang and aborts at the lane.
 (define (compiler-backend-varying-shuffle-vector-check?
   [src : String]
   [lower-mode : lower.CompilerLowerMode]
@@ -9939,6 +9941,7 @@ entry:
   [opcode : String]
   [compare-op : String]
   [reduce-op : String]
+  [leave-op : String]
   [extra : String]) : bool
   (let
     [body : String
@@ -9948,10 +9951,10 @@ entry:
       (asm-has? body compare-op)
       (asm-has? body reduce-op)
       (asm-has? body extra)
+      (asm-has? body "foreach_avx2_body")
+      (asm-has? body (str_cat.str-cat leave-op ".Lf2_foreach_tail_header.0\n"))
       (asm-has? body "    call tl_oob_abort\n    ud2\n")
-      ;; Both the guard and the abort's jump into the cold part.
-      (asm-has? body "    jne .Lf2_foreach_avx2_body.1.cold\n")
-      (asm-lacks? body "_skip_")
+      (asm-lacks? body "_skip_" "vpinsr" "vinsertps" "vgather")
       (> (string.string-length body) 0))))
 
 (define (compiler-backend-vector-shuffle-ok?) : bool
@@ -9986,26 +9989,29 @@ entry:
       (lower.CompilerLowerMode.Avx2)
       (Avx2)
       "    vpermd "
-      "    vpsubq "
+      "    vpcmpeqq "
       "    vpmovmskb "
-      "    testl $-2139062144, ")
+      "    jne "
+      "    cmpl $-1, ")
     (compiler-backend-varying-shuffle-vector-check?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [selectors : (__tl_dyn-array i64)] [out : (__tl_dyn-array i32)] [n : i64]) : unit (foreach ([i : i64 0 n]) (set! (array-ref out i) (spmd-shuffle (array-ref xs i) (array-ref selectors i)))))"
       (lower.CompilerLowerMode.Avx2)
       (Avx2)
       "    vpermd "
-      "    vpsubq "
+      "    vpcmpeqq "
       "    vpmovmskb "
-      "    testl $-2139062144, ")
+      "    jne "
+      "    cmpl $-1, ")
     (compiler-backend-varying-shuffle-vector-check?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array f64)] [selectors : (__tl_dyn-array i64)] [out : (__tl_dyn-array f64)] [n : i64]) : unit (foreach ([i : i64 0 n]) (set! (array-ref out i) (spmd-shuffle (array-ref xs i) (array-ref selectors i)))))"
       (lower.CompilerLowerMode.Avx512)
       (Avx512)
       "    vpermq "
-      "    vpcmpuq $6, "
+      "    vpcmpq $0, "
       "    kortestb "
+      "    jae "
       "%zmm")
     (compiler-backend-varying-shuffle-vector-check?
       "(define (main) : i64 0)
@@ -10013,8 +10019,9 @@ entry:
       (lower.CompilerLowerMode.Avx512)
       (Avx512)
       "    vpermd "
-      "    vpcmpuq $6, "
+      "    vpcmpq $0, "
       "    kortestb "
+      "    jae "
       "%zmm")))
 
 (define (compiler-backend-avx2-vector-reduce-ok?) : bool
