@@ -6083,6 +6083,8 @@
           (__tl_make-array i64 symbol-count)]
         [decl-nameless : (__tl_dyn-array bool)
           (__tl_make-array bool symbol-count)]
+        [path-explicit-module : (__tl_dyn-array i64)
+          (__tl_make-array i64 path-capacity)]
         [state : CompilerSemanticWalkState
           (CompilerSemanticWalkState
             ctx
@@ -6142,13 +6144,7 @@
             ;; files. The checker enters lexical modules from these markers.
             [_enter-module : unit
               (match (& decl)
-                [(Module next-module)
-                  (set! module-id next-module)
-                  (set!
-                    state.nameless-root?
-                    (=
-                      (ast.ast-decl-path-list-owner-id (& paths) index -1)
-                      ast.ast-decl-owner-nameless-root))]
+                [(Module next-module) (set! module-id next-module)]
                 [_ unit])]
             [decl-ctx : tc.TcContext
               (if (= module-id cbi.compiler-builtin-id-fix-empty)
@@ -6232,6 +6228,49 @@
                     (Some
                       (canonical-origin (& cached-omissions) (& state) origin))]
                   [(None) None])]
+              [_nameless-root : unit
+                (match (& decl)
+                  [(Module next-module)
+                    (let
+                      [explicit? : bool
+                        (match maybe-origin
+                          [(Some _) true]
+                          [(None) false])]
+                      [tracked? : bool
+                        (and
+                          (>= state.path-index 0)
+                          (<
+                            state.path-index
+                            (array-length path-explicit-module))
+                          (> next-module 1)
+                          (!= next-module cbi.compiler-builtin-id-fix-empty))]
+                      (when
+                        (and
+                          explicit?
+                          tracked?
+                          (=
+                            (array-ref path-explicit-module state.path-index)
+                            0))
+                        (set!
+                          (array-ref path-explicit-module state.path-index)
+                          next-module))
+                      (set!
+                        state.nameless-root?
+                        (cond
+                          [explicit? false]
+                          [cached-embedded? false]
+                          [(cload.compiler-load-stdlib-module-id? next-module)
+                            false]
+                          [(and
+                              tracked?
+                              (=
+                                (array-ref
+                                  path-explicit-module
+                                  state.path-index)
+                                next-module))
+                            false]
+                          [else true])))]
+                  [_ unit])]
               [editable-source : bool
                 (and (not generated) (not (string.eq state.source "")))]
               [form-start : i64
