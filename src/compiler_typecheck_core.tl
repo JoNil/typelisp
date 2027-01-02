@@ -5881,6 +5881,7 @@
               (TcSelectedResult.Err
                 (tc-selected-expansion-framed
                   source.expansion
+                  (ownership.ownership-path-from-invocation-id? source.path.id)
                   (tc-located-error (tc-selected-source-span source) message))
                 (TcSelectedSink.Capture cap))]
             [(TcMaybeString.No)
@@ -6566,13 +6567,23 @@
   `(let
     [__src ,source]
     [__at : i64 ,at]
-    (ownership.OwnershipSource
-      (ownership.OwnershipPath
-        (__tl-project-field (__tl-project-field __src path) id)
-        (__tl-project-field (__tl-project-field __src path) bytes))
-      (tc-selected-start-line (__tl-project-field __src line) __at)
-      (tc-selected-start-column (__tl-project-field __src column) __at)
-      (__tl-project-field __src expansion))))
+    [__start-line : i64 (shr __at 32)]
+    (if (> __start-line 0)
+      (ownership.OwnershipSource
+        (ownership.OwnershipPath
+          (ownership.ownership-path-raw-id
+            (__tl-project-field (__tl-project-field __src path) id))
+          (__tl-project-field (__tl-project-field __src path) bytes))
+        __start-line
+        (bit-and __at 4294967295)
+        (__tl-project-field __src expansion))
+      (ownership.OwnershipSource
+        (ownership.OwnershipPath
+          (__tl-project-field (__tl-project-field __src path) id)
+          (__tl-project-field (__tl-project-field __src path) bytes))
+        (__tl-project-field __src line)
+        (__tl-project-field __src column)
+        (__tl-project-field __src expansion)))))
 
 (define (tc-infer-spanned-transparent
   [ctx : TcContext]
@@ -8170,20 +8181,32 @@
                       [path-id : i64
                         (macro-expansion-invocation-path-id provenance-id)]
                       [span : ast.AstSourceSpan at]
+                      [target-id
+                        : i64
+                        ;; An unlocated error of a borrow is about its place.
+                        (match (tc-context-expr-get ctx expanded)
+                          [(Borrow _ _ place) place]
+                          [_ expanded])]
                       [located : String
-                        (if (tc-encoded-error? message)
-                          message
-                          (tc-located-error
-                            (match (tc-expr-id-maybe-span-with-pools
+                        (cond
+                          [(tc-framed-error? message) message]
+                          [(tc-encoded-error? message)
+                            (tc-macro-frame-encoded-error
                               (tc-context-pools-ref (& ctx))
-                              ;; An unlocated error of a borrow is about its
-                              ;; place.
-                              (match (tc-context-expr-get ctx expanded)
-                                [(Borrow _ _ place) place]
-                                [_ expanded]))
-                              [(Some found) found]
-                              [(No) span])
-                            message))]
+                              target-id
+                              span
+                              path-id
+                              macro-name-id
+                              (tc-unbound-finalize-located-error message))]
+                          [else
+                            (tc-macro-frame-inner-error
+                              (tc-context-pools-ref (& ctx))
+                              target-id
+                              span
+                              path-id
+                              macro-name-id
+                              message
+                              true)])]
                       (Err
                         (tc-framed-error
                           (tc-macro-framed-error-prefix)
@@ -8191,7 +8214,7 @@
                           span
                           (macro-expansion-origin-path-id provenance-id)
                           macro-name-id
-                          (tc-unbound-finalize-located-error located))))
+                          located)))
                     next)]
                 [_ (TcSelectedResult.Err message next)])]
             [(TcSelectedResult.Ok ty occurrence next)
@@ -8244,6 +8267,13 @@
     (ast.ast-source-span-start-col span)
     column))
 
+(define (tc-selected-span-path
+  [path : (& path ownership.OwnershipPath)]
+  [span : ast.AstSourceSpan]) : ownership.OwnershipPath
+  (if (> (ast.ast-source-span-start-line span) 0)
+    (ownership.ownership-path-without-invocation path)
+    (ownership.ownership-path-copy path)))
+
 ;; Provenance inside an expansion: the invocation span locates nodes without
 ;; their own span, and the expansion frame is prepended to the frame list, so
 ;; the list reads innermost first.
@@ -8253,7 +8283,10 @@
   [provenance-id : i64]
   [macro-name-id : i64]) : ownership.OwnershipSource
   (ownership.OwnershipSource
-    (ownership.ownership-path-copy (& source.path))
+    (cond
+      [(>= macro-name-id 0)
+        (ownership.ownership-path-with-invocation (& source.path))]
+      [else (tc-selected-span-path (& source.path) span)])
     (tc-selected-span-line source.line span)
     (tc-selected-span-column source.column span)
     (ownership.ownership-expansion-frame
@@ -8281,7 +8314,10 @@
 ;; Wrap a located message in each frame of `expansion`, innermost first, the
 ;; same nesting `tc-macro-expansion-result-with-frame` builds while an error
 ;; leaves each expansion.
-(define (tc-selected-expansion-framed [expansion : i64] [message : String]) : String
+(define (tc-selected-expansion-framed
+  [expansion : i64]
+  [from-invocation? : bool]
+  [message : String]) : String
   (let
     [text : String (ownership.ownership-expansion-text expansion)]
     [result : String message]
@@ -8299,19 +8335,41 @@
               (string.>int (string.substring text cursor (- end cursor))))
             (set! cursor (+ end 1))
             (set! field (+ field 1))))
-        (set!
-          result
-          (tc-framed-error
-            (tc-macro-framed-error-prefix)
-            (array-ref fields 0)
+        (let
+          [span : ast.AstSourceSpan
             (ast.ast-source-span
               (array-ref fields 1)
               (array-ref fields 2)
               (array-ref fields 3)
-              (array-ref fields 4))
-            (array-ref fields 5)
-            (array-ref fields 6)
-            result))))
+              (array-ref fields 4))]
+          ;; When an error from a spanless expansion inherits the frame's
+          ;; invocation line:col, claim the invocation file before wrapping the
+          ;; frame so decode does not pair that line:col with the macro's origin
+          ;; file (#12985).
+          (when
+            (and
+              from-invocation?
+              (not (tc-framed-error? result))
+              (>= (array-ref fields 0) 0)
+              (>= (array-ref fields 6) 0))
+            (set!
+              result
+              (tc-framed-error
+                (tc-macro-framed-error-prefix)
+                -1
+                span
+                (array-ref fields 0)
+                -1
+                result)))
+          (set!
+            result
+            (tc-framed-error
+              (tc-macro-framed-error-prefix)
+              (array-ref fields 0)
+              span
+              (array-ref fields 5)
+              (array-ref fields 6)
+              result)))))
     result))
 
 ;; --- Casts and raw pointer primitives (#8449) -------------------------------
@@ -12266,7 +12324,7 @@
               inner
               (&
                 (ownership.OwnershipSource
-                  (ownership.ownership-path-copy (& source.path))
+                  (tc-selected-span-path (& source.path) at)
                   (tc-selected-span-line source.line at)
                   (tc-selected-span-column source.column at)
                   source.expansion)))]))
@@ -13893,8 +13951,9 @@
                                       origin-id))
                                     [(Some span)
                                       (ownership.OwnershipSource
-                                        (ownership.ownership-path-copy
-                                          (& source.path))
+                                        (tc-selected-span-path
+                                          (& source.path)
+                                          span)
                                         (tc-selected-span-line source.line span)
                                         (tc-selected-span-column
                                           source.column
@@ -19155,6 +19214,7 @@
               (TcSelectedLambdaSettled.Err
                 (tc-selected-expansion-framed
                   source.expansion
+                  (ownership.ownership-path-from-invocation-id? source.path.id)
                   (tc-located-error
                     (tc-selected-source-span source)
                     (tc-kind-message
@@ -19486,6 +19546,7 @@
       (ResultTcUnit.Err
         (tc-selected-expansion-framed
           source.expansion
+          (ownership.ownership-path-from-invocation-id? source.path.id)
           (tc-located-error
             (tc-selected-source-span source)
             (cond
@@ -20502,7 +20563,7 @@
         TcMaybeAstSourceSpan.No)
         [(TcMaybeAstSourceSpan.Some at)
           (ownership.OwnershipSource
-            (ownership.ownership-path-copy (& outer.path))
+            (tc-selected-span-path (& outer.path) at)
             (ast.ast-source-span-start-line at)
             (ast.ast-source-span-start-col at)
             outer.expansion)]
@@ -22208,7 +22269,7 @@
     arg-id)
     [(TcMaybeAstSourceSpan.Some at)
       (ownership.OwnershipSource
-        (ownership.ownership-path-copy (& outer.path))
+        (tc-selected-span-path (& outer.path) at)
         (ast.ast-source-span-start-line at)
         (ast.ast-source-span-start-col at)
         outer.expansion)]
@@ -23289,6 +23350,7 @@
   (:cold) : String
   (tc-selected-expansion-framed
     source.expansion
+    (ownership.ownership-path-from-invocation-id? source.path.id)
     (tc-rich-error-with-help
       (tc-selected-source-span source)
       (tc-kind-message
@@ -29191,6 +29253,7 @@
       message
       (tc-selected-expansion-framed
         source.expansion
+        (ownership.ownership-path-from-invocation-id? source.path.id)
         (tc-rich-error-with-help
           (tc-selected-source-span source)
           message
@@ -34327,6 +34390,66 @@
     "|"
     message))
 
+;; Frame the inner error of a macro expansion so a fallback to the caller's
+;; invocation span (or a span inherited from a caller-origin operand) keeps the
+;; file that owns that span instead of letting the enclosing expansion claim it
+;; with the macro's origin file (#12985).
+(define (tc-macro-frame-encoded-error
+  [pools : (& pools ast.AstNodePoolContext)]
+  [target-id : i64]
+  [fallback-span : ast.AstSourceSpan]
+  [invocation-path-id : i64]
+  [macro-name-id : i64]
+  [encoded : String])
+  (:cold) : String
+  (match (tc-expr-id-maybe-span-and-origin-with-pools pools target-id)
+    [(Some primary origin)
+      (if (>= origin 0)
+        (tc-framed-error
+          (tc-macro-framed-error-prefix)
+          -1
+          primary
+          origin
+          -1
+          encoded)
+        encoded)]
+    [(No)
+      (if (>= macro-name-id 0)
+        (tc-framed-error
+          (tc-macro-framed-error-prefix)
+          -1
+          fallback-span
+          invocation-path-id
+          -1
+          encoded)
+        encoded)]))
+
+(define (tc-macro-frame-inner-error
+  [pools : (& pools ast.AstNodePoolContext)]
+  [target-id : i64]
+  [fallback-span : ast.AstSourceSpan]
+  [invocation-path-id : i64]
+  [macro-name-id : i64]
+  [message : String]
+  [finalize-unbound? : bool])
+  (:cold) : String
+  (let
+    [span : ast.AstSourceSpan
+      (match (tc-expr-id-maybe-span-with-pools pools target-id)
+        [(Some primary) primary]
+        [(No) fallback-span])]
+    [encoded : String
+      (if finalize-unbound?
+        (tc-unbound-finalize-located-error (tc-located-error span message))
+        (tc-located-error span message))]
+    (tc-macro-frame-encoded-error
+      pools
+      target-id
+      fallback-span
+      invocation-path-id
+      macro-name-id
+      encoded)))
+
 (define (tc-macro-framed-error-from-root-id
   [pools : (& pools ast.AstNodePoolContext)]
   [expr-id : i64]
@@ -34356,11 +34479,14 @@
                     message)
                     [(Some framed) framed]
                     [(No)
-                      (tc-located-error
-                        (match (tc-expr-id-maybe-span-with-pools pools expanded)
-                          [(Some primary) primary]
-                          [(No) span])
-                        (string.copy message))])))]
+                      (tc-macro-frame-inner-error
+                        pools
+                        expanded
+                        span
+                        (macro-expansion-invocation-path-id provenance-id)
+                        macro-name-id
+                        (string.copy message)
+                        false)])))]
             [_ (No)])]
         [(No) (No)]))))
 
@@ -36296,10 +36422,14 @@
         [(None) diag])
       diag)))
 
+(defenum TcMaybeSpanAndOrigin
+  (No)
+  (Some ast.AstSourceSpan i64))
+
 ;; MESSAGE located at SPAN. For caller syntax a macro spliced into its template,
-;; the span is in the caller's file, which its caller-origin MARKER names.
-(define (tc-locate-error-at-span
-  [marker : (& marker ast.AstExpr)]
+;; the span is in the caller's file, which ORIGIN-PATH-ID names when >= 0.
+(define (tc-locate-error-at-span-origin
+  [origin-path-id : i64]
   [span : ast.AstSourceSpan]
   [message : String])
   (:cold) : String
@@ -36308,18 +36438,15 @@
       (if (tc-borrow-place-error-message? message)
         (tc-rich-borrow-place-error span message)
         (tc-located-error span message))]
-    (match marker
-      [(MacroExpansion _ provenance-id macro-name-id)
-        (if (< macro-name-id 0)
-          (tc-framed-error
-            (tc-macro-framed-error-prefix)
-            -1
-            span
-            (macro-expansion-origin-path-id provenance-id)
-            macro-name-id
-            located)
-          located)]
-      [_ located])))
+    (if (>= origin-path-id 0)
+      (tc-framed-error
+        (tc-macro-framed-error-prefix)
+        -1
+        span
+        origin-path-id
+        -1
+        located)
+      located)))
 
 (define (tc-locate-error-at-expr-id
   [pools : (& pools ast.AstNodePoolContext)]
@@ -36328,19 +36455,8 @@
   (:cold) : String
   (if (tc-encoded-error? message)
     message
-    (match (tc-expr-id-maybe-span-with-pools pools expr-id)
-      [(Some span)
-        (let
-          [inner : i64 (tc-expr-span-wrapper-inner pools expr-id)]
-          (tc-locate-error-at-span
-            (&
-              (ast.ast-node-pool-context-expr-get
-                pools
-                (if (>= inner 0)
-                  inner
-                  expr-id)))
-            span
-            message))]
+    (match (tc-expr-id-maybe-span-and-origin-with-pools pools expr-id)
+      [(Some span origin) (tc-locate-error-at-span-origin origin span message)]
       [(No) message])))
 
 (define (tc-ctx-locate-error
@@ -36358,15 +36474,8 @@
   (:cold) : String
   (if (tc-encoded-error? message)
     message
-    (match (tc-expr-maybe-span-ref pools expr)
-      [(Some span)
-        (match expr
-          [(Spanned inner _)
-            (tc-locate-error-at-span
-              (& (ast.ast-node-pool-context-expr-get pools inner))
-              span
-              message)]
-          [_ (tc-locate-error-at-span expr span message)])]
+    (match (tc-expr-maybe-span-and-origin-ref pools expr)
+      [(Some span origin) (tc-locate-error-at-span-origin origin span message)]
       [(No) message])))
 
 ;; Diagnostic span resolution is a read-only walk: it cannot expand a macro or
@@ -36375,17 +36484,39 @@
 ;; (`tc-context-pools-ref`) or reuse the pools their own walk was given; a span
 ;; must come from the pool that owns the failing node, never from whichever pool
 ;; happens to be installed.
-(define (tc-expr-id-maybe-span-with-pools
+(define (tc-expr-id-maybe-span-and-origin-with-pools
   [pools : (& pools ast.AstNodePoolContext)]
-  [expr-id : i64]) : TcMaybeAstSourceSpan
+  [expr-id : i64])
+  (:cold) : TcMaybeSpanAndOrigin
   (if (< expr-id 0)
     (No)
     (match (ast.ast-node-pool-context-expr-view-span pools expr-id)
-      [(Some span) (Some span)]
+      [(Some span)
+        (let
+          [inner : i64 (tc-expr-span-wrapper-inner pools expr-id)]
+          [target : i64
+            (if (>= inner 0)
+              inner
+              expr-id)]
+          (Some
+            span
+            (match (ast.ast-node-pool-context-expr-get pools target)
+              [(MacroExpansion _ prov macro-name-id)
+                (if (< macro-name-id 0)
+                  (macro-expansion-origin-path-id prov)
+                  -1)]
+              [_ -1])))]
       [(No)
-        (tc-expr-maybe-span-ref
+        (tc-expr-maybe-span-and-origin-ref
           pools
           (& (ast.ast-node-pool-context-expr-get pools expr-id)))])))
+
+(define (tc-expr-id-maybe-span-with-pools
+  [pools : (& pools ast.AstNodePoolContext)]
+  [expr-id : i64]) : TcMaybeAstSourceSpan
+  (match (tc-expr-id-maybe-span-and-origin-with-pools pools expr-id)
+    [(Some span _) (Some span)]
+    [(No) (No)]))
 
 (define (tc-expr-id-maybe-span-installed [expr-id : i64]) : TcMaybeAstSourceSpan
   (if (< expr-id 0)
@@ -36419,25 +36550,51 @@
     (tc-expr-id-maybe-span-installed expr-id)
     (No)))
 
+(define (tc-expr-maybe-span-and-origin-ref
+  [pools : (& pools ast.AstNodePoolContext)]
+  [expr : (& ast.AstExpr)])
+  (:cold) : TcMaybeSpanAndOrigin
+  (match expr
+    ;; A wrapper read by value keeps its own span until #6927.
+    [(Spanned inner span)
+      (Some
+        span
+        (match (ast.ast-node-pool-context-expr-get pools inner)
+          [(MacroExpansion _ prov macro-name-id)
+            (if (< macro-name-id 0)
+              (macro-expansion-origin-path-id prov)
+              -1)]
+          [_ -1]))]
+    [(MacroExpansion inner prov _)
+      (match (tc-expr-id-maybe-span-and-origin-with-pools pools inner)
+        [(Some span origin)
+          (Some
+            span
+            (if (>= origin 0)
+              origin
+              (macro-expansion-origin-path-id prov)))]
+        [(No) (No)])]
+    [(or (Unary _ inner) (TupleRef inner _) (FixedMakeArray _ inner)
+         (MakeArray _ inner) (MakeArrayUninit _ inner) (Set _ inner)
+         (Ann inner _) (Cast inner _) (Borrow _ _ inner) (Box inner)
+         (BoxGet inner) (BoxTake inner) (Comptime inner) (Quote inner)
+         (Quasiquote inner) (Unquote inner) (UnquoteSplicing inner) (Try inner)
+         (Return inner) (PtrNullCheck inner) (PtrAddrOf inner) (PtrRead inner)
+         (PtrCast inner _) (PtrToInt inner) (IntToPtr inner _)
+         (StringData inner) (ArrayData inner) (Xgetbv inner))
+      (tc-expr-id-maybe-span-and-origin-with-pools pools inner)]
+    [(Lambda lambda-box)
+      (match lambda-box
+        [(Lambda _ _ body)
+          (tc-expr-id-maybe-span-and-origin-with-pools pools body)])]
+    [_ (No)]))
+
 (define (tc-expr-maybe-span-ref
   [pools : (& pools ast.AstNodePoolContext)]
   [expr : (& ast.AstExpr)]) : TcMaybeAstSourceSpan
-  (match expr
-    ;; A wrapper read by value keeps its own span until #6927.
-    [(Spanned _ span) (Some span)]
-    [(or (MacroExpansion inner _ _) (Unary _ inner) (TupleRef inner _)
-         (FixedMakeArray _ inner) (MakeArray _ inner) (MakeArrayUninit _ inner)
-         (Set _ inner) (Ann inner _) (Cast inner _) (Borrow _ _ inner)
-         (Box inner) (BoxGet inner) (BoxTake inner) (Comptime inner)
-         (Quote inner) (Quasiquote inner) (Unquote inner)
-         (UnquoteSplicing inner) (Try inner) (Return inner) (PtrNullCheck inner)
-         (PtrAddrOf inner) (PtrRead inner) (PtrCast inner _) (PtrToInt inner)
-         (IntToPtr inner _) (StringData inner) (ArrayData inner) (Xgetbv inner))
-      (tc-expr-id-maybe-span-with-pools pools inner)]
-    [(Lambda lambda-box)
-      (match lambda-box
-        [(Lambda _ _ body) (tc-expr-id-maybe-span-with-pools pools body)])]
-    [_ (No)]))
+  (match (tc-expr-maybe-span-and-origin-ref pools expr)
+    [(Some span _) (Some span)]
+    [(No) (No)]))
 
 (define (tc-expr-list-last-maybe-span
   [pools : (& pools ast.AstNodePoolContext)]
@@ -66706,7 +66863,7 @@
                           (typed.TypedSyntax.Source spanned-inner)
                           (&
                             (ownership.OwnershipSource
-                              (ownership.ownership-path-copy (& source.path))
+                              (tc-selected-span-path (& source.path) span)
                               (tc-selected-span-line source.line span)
                               (tc-selected-span-column source.column span)
                               source.expansion))
@@ -126660,6 +126817,7 @@
                                 (tc-diag-at-start
                                   (tc-selected-expansion-framed
                                     query.expansion
+                                    false
                                     rich))
                                 query.source-path))))))
                     (set! head query.next)))))
@@ -130040,7 +130198,7 @@
   [decl : (& ast.AstDecl)]
   [path : (& str)]) : unit
   (match decl
-    [(DefMacro _ name _ ret body-id)
+    [(DefMacro _ name _ _ body-id)
       (macro-definition-path-note-id!
         ctx
         module-id
@@ -130057,11 +130215,7 @@
               [(MacroExpansion _ prov _)
                 (let
                   [o (macro-expansion-origin-path-id prov)]
-                  (if (and
-                    (>= o 0)
-                    (or
-                      (tc-macro-result-decls? (& ret))
-                      (tc-macro-result-module? (& ret))))
+                  (if (>= o 0)
                     o
                     (ci.intern-borrowed path)))]
               [_ (ci.intern-borrowed path)]))))]
@@ -152062,22 +152216,30 @@
     [private-bridge? (macro-private-place-bridge-name? macro-name)]
     [result : ResultMacroExpr
       (cond
-        [(tc-macro-result-module? ret)
-          (Err
-            (box
-              (ctfe_support.ctfe-diagnostic-at-expr-id
-                (MacroUse)
-                (tc-context-pools-ref (& ctx))
-                call-id
-                "typecheck: Module macro can only be used in import position")))]
-        [(tc-macro-result-decls? ret)
-          (Err
-            (box
-              (ctfe_support.ctfe-diagnostic-at-expr-id
-                (MacroUse)
-                (tc-context-pools-ref (& ctx))
-                call-id
-                "typecheck: Decls macro can only be used at module scope")))]
+        [(or (tc-macro-result-module? ret) (tc-macro-result-decls? ret))
+          (let
+            [msg : String
+              (if (tc-macro-result-module? ret)
+                "typecheck: Module macro can only be used in import position"
+                "typecheck: Decls macro can only be used at module scope")]
+            [span : ast.AstMaybeSourceSpan
+              (match (macro-expansion-site-span-id ctx call-id)
+                [(Some at) (Some at)]
+                [(No)
+                  (ast.ast-node-pool-context-expr-direct-span
+                    (tc-context-pools-ref (& ctx))
+                    call-id)])]
+            (tc-macro-walk-set! state macro-expression-observed outer-observed)
+            (return
+              (Err
+                (box
+                  (cdiag.compiler-diagnostic-with-path
+                    (&
+                      (ctfe_support.ctfe-diagnostic-at-span
+                        (MacroUse)
+                        (& span)
+                        msg))
+                    (& (macro-invocation-path ctx)))))))]
         [else
           (let
             [_counted
@@ -171885,6 +172047,7 @@
     (ResultTcUnit.Err
       (tc-selected-expansion-framed
         diagnostic.borrow.expansion
+        (ownership.ownership-path-from-invocation-id? diagnostic.borrow.path.id)
         (tc-rich-error-one-secondary
           (tc-selected-source-span (& diagnostic.borrow))
           (&
@@ -171905,6 +172068,7 @@
   (ResultTcUnit.Err
     (tc-selected-expansion-framed
       diagnostic.source.expansion
+      (ownership.ownership-path-from-invocation-id? diagnostic.source.path.id)
       (tc-located-error
         (tc-selected-source-span (& diagnostic.source))
         (tc-kind-message
@@ -171922,6 +172086,7 @@
   (ResultTcUnit.Err
     (tc-selected-expansion-framed
       diagnostic.source.expansion
+      (ownership.ownership-path-from-invocation-id? diagnostic.source.path.id)
       (tc-located-error
         (tc-selected-source-span (& diagnostic.source))
         (cond
@@ -171963,6 +172128,7 @@
     (ResultTcUnit.Err
       (tc-selected-expansion-framed
         diagnostic.source.expansion
+        (ownership.ownership-path-from-invocation-id? diagnostic.source.path.id)
         (tc-rich-error-with-help
           (tc-selected-source-span (& diagnostic.source))
           (str_cat.str-cat
@@ -172027,6 +172193,7 @@
   (ResultTcUnit.Err
     (tc-selected-expansion-framed
       diagnostic.source.expansion
+      (ownership.ownership-path-from-invocation-id? diagnostic.source.path.id)
       (tc-located-error
         (tc-selected-source-span (& diagnostic.source))
         (tc-move-global-source-message diagnostic.name)))))
@@ -172068,6 +172235,8 @@
               (TcMaybeString.Some
                 (tc-selected-expansion-framed
                   diagnostic.source.expansion
+                  (ownership.ownership-path-from-invocation-id?
+                    diagnostic.source.path.id)
                   (tc-rich-error-one-secondary
                     (tc-selected-source-span (& diagnostic.source))
                     message
@@ -172103,6 +172272,7 @@
   (ResultTcUnit.Err
     (tc-selected-expansion-framed
       diagnostic.source.expansion
+      (ownership.ownership-path-from-invocation-id? diagnostic.source.path.id)
       (tc-rich-error-with-help
         (tc-selected-source-span (& diagnostic.source))
         (cond
@@ -172140,6 +172310,7 @@
   (ResultTcUnit.Err
     (tc-selected-expansion-framed
       failure.source.expansion
+      (ownership.ownership-path-from-invocation-id? failure.source.path.id)
       (tc-located-error
         (ast.ast-source-span
           failure.source.line
@@ -172276,6 +172447,7 @@
           (ResultTcUnit.Err
             (tc-selected-expansion-framed
               core.source.expansion
+              (ownership.ownership-path-from-invocation-id? core.source.path.id)
               (if diagnostic.loop-carried?
                 (tc-rich-error-one-secondary
                   primary
@@ -172315,6 +172487,8 @@
               (ResultTcUnit.Err
                 (tc-selected-expansion-framed
                   core.source.expansion
+                  (ownership.ownership-path-from-invocation-id?
+                    core.source.path.id)
                   (tc-rich-error-one-secondary
                     (tc-selected-source-span (& core.source))
                     (&
@@ -172337,6 +172511,8 @@
             (ResultTcUnit.Err
               (tc-selected-expansion-framed
                 core.source.expansion
+                (ownership.ownership-path-from-invocation-id?
+                  core.source.path.id)
                 (tc-rich-error-one-secondary
                   (tc-selected-source-span (& core.source))
                   (&
@@ -172362,6 +172538,8 @@
             (ResultTcUnit.Err
               (tc-selected-expansion-framed
                 core.source.expansion
+                (ownership.ownership-path-from-invocation-id?
+                  core.source.path.id)
                 (tc-rich-error-one-secondary
                   (tc-selected-source-span (& core.source))
                   (& (tc-invalidate-call-passed-message))
@@ -172375,6 +172553,8 @@
             (ResultTcUnit.Err
               (tc-selected-expansion-framed
                 core.source.expansion
+                (ownership.ownership-path-from-invocation-id?
+                  core.source.path.id)
                 (tc-rich-error-with-help
                   (tc-selected-source-span (& core.source))
                   (str_cat.str-cat
@@ -172393,6 +172573,7 @@
           (ResultTcUnit.Err
             (tc-selected-expansion-framed
               core.source.expansion
+              (ownership.ownership-path-from-invocation-id? core.source.path.id)
               (if (or (= diagnostic.access 5) (= diagnostic.access 7))
                 (tc-rich-error-one-secondary
                   (tc-selected-source-span (& core.source))
@@ -172533,6 +172714,7 @@
   (ResultTcUnit.Err
     (tc-selected-expansion-framed
       diagnostic.source.expansion
+      (ownership.ownership-path-from-invocation-id? diagnostic.source.path.id)
       (tc-rich-error-with-help
         (tc-selected-source-span (& diagnostic.source))
         (tc-safe-invalidation-cleanup-owner-text
@@ -172577,6 +172759,7 @@
       (ResultTcUnit.Err
         (tc-selected-expansion-framed
           move.move.expansion
+          (ownership.ownership-path-from-invocation-id? move.move.path.id)
           (tc-rich-error-two-secondaries
             (tc-selected-source-span (& move.move))
             (&
@@ -172604,6 +172787,8 @@
       (ResultTcUnit.Err
         (tc-selected-expansion-framed
           diagnostic.source.expansion
+          (ownership.ownership-path-from-invocation-id?
+            diagnostic.source.path.id)
           (tc-rich-error-with-help
             (tc-selected-source-span (& diagnostic.source))
             (tc-selected-with-owner-moved-message name diagnostic.status false)

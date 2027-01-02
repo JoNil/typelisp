@@ -21,7 +21,7 @@ exit_for_source_ok|run-exit|tests/safety/exit_for_source_ok.tl|42|-
 exit_for_source_body_typed_reject|check-fail|tests/safety/exit_for_source_body_typed_reject.tl|tests/safety/exit_for_source_body_typed_reject.tl:6:13|assignment type mismatch: expected i64, found String
 for_owned_source_reuse_reject|check-fail|tests/safety/for_owned_source_reuse_reject.tl|-|use of moved value `items`
 for_native_mut_item_capture_reject|check-fail|tests/safety/for_native_mut_item_capture_reject.tl|-|lambda cannot capture mutable reference
-for_reference_item_annotation_mismatch_reject|check-fail|tests/safety/for_reference_item_annotation_mismatch_reject.tl|stdlib/core_macros.tl|pattern binding type mismatch: expected (& a i32), found (& a i64)
+for_reference_item_annotation_mismatch_reject|check-fail|tests/safety/for_reference_item_annotation_mismatch_reject.tl|tests/safety/for_reference_item_annotation_mismatch_reject.tl:7:5|pattern binding type mismatch: expected (& a i32), found (& a i64)
 loop_move_return_paths_ok|check-ok|tests/safety/loop_move_return_paths_ok.tl|-|-
 loop_move_break_paths_ok|check-ok|tests/safety/loop_move_break_paths_ok.tl|-|-
 loop_move_break_post_use_reject|check-fail|tests/safety/loop_move_break_post_use_reject.tl|-|use of moved value `text`

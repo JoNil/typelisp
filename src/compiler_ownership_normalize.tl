@@ -11849,7 +11849,9 @@
             (= (array-ref state.effect-places index) root)
             (= effect.line source.line)
             (= effect.column source.column)
-            (= effect.path.id source.path.id)
+            (=
+              (own.ownership-path-raw-id effect.path.id)
+              (own.ownership-path-raw-id source.path.id))
             (own.ownership-expansion-equal? effect.expansion source.expansion))
           (return index)))
       (set! index (+ index 1)))

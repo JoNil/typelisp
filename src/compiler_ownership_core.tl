@@ -121,6 +121,23 @@
 (define ownership-path-cleanup-placeholder-id : i64
   3)
 
+;; High bit on `OwnershipPath.id` meaning `(line, column)` came from the
+;; enclosing macro invocation fallback rather than an inner node's own span.
+(define ownership-path-invocation-flag : i64
+  1073741824)
+
+(define (ownership-path-raw-id [id : i64]) : i64
+  (bit-and id (- ownership-path-invocation-flag 1)))
+
+(define (ownership-path-from-invocation-id? [id : i64]) : bool
+  (!= (bit-and id ownership-path-invocation-flag) 0))
+
+(define (ownership-path-with-invocation [path : (& path OwnershipPath)]) : OwnershipPath
+  (OwnershipPath (bit-or path.id ownership-path-invocation-flag) path.bytes))
+
+(define (ownership-path-without-invocation [path : (& path OwnershipPath)]) : OwnershipPath
+  (OwnershipPath (ownership-path-raw-id path.id) path.bytes))
+
 ;; An owned copy of a path read through a reference.
 (define (ownership-path-copy [path : (& path OwnershipPath)]) : OwnershipPath
   (OwnershipPath path.id path.bytes))
@@ -148,10 +165,12 @@
 (define (ownership-path-text
   [path : (& path OwnershipPath)]
   [body-path : (& body-path str)]) : String
-  (cond
-    [(= path.id 0) ""]
-    [(= path.id ownership-path-body-id) (string.copy body-path)]
-    [else (ownership-placeholder-text path.id)]))
+  (let
+    [raw-id : i64 (ownership-path-raw-id path.id)]
+    (cond
+      [(= raw-id 0) ""]
+      [(= raw-id ownership-path-body-id) (string.copy body-path)]
+      [else (ownership-placeholder-text raw-id)])))
 
 (defstruct OwnershipSource
   (path OwnershipPath)
