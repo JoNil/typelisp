@@ -11,3 +11,5 @@ macro_elided_let_swapped_params_reject|check-fail|tests/safety/macro_elided_let_
 macro_elided_let_nested_lambda_swap_reject|check-fail|tests/safety/macro_elided_let_nested_lambda_swap_reject.tl|-|lambda return type mismatch
 macro_elided_let_ambiguous_return_reject|check-fail|tests/safety/macro_elided_let_ambiguous_return_reject.tl|-|error[E0210]: typecheck: elided reference return is ambiguous; write an explicit lifetime
 macro_elided_let_ambiguous_lambda_return_reject|check-fail|tests/safety/macro_elided_let_ambiguous_lambda_return_reject.tl|-|error[E0210]: typecheck: elided reference return is ambiguous; write an explicit lifetime
+macro_elided_let_ambiguous_lambda_when_return_reject|check-fail|tests/safety/macro_elided_let_ambiguous_lambda_when_return_reject.tl|tests/safety/macro_elided_let_ambiguous_lambda_when_return_reject.tl:10:7|error[E0210]: typecheck: elided reference return is ambiguous; write an explicit lifetime
+macro_elided_let_ambiguous_define_when_return_reject|check-fail|tests/safety/macro_elided_let_ambiguous_define_when_return_reject.tl|-|error[E0210]: typecheck: elided reference return is ambiguous; write an explicit lifetime
