@@ -137,13 +137,18 @@ case "$FORMAT_WORKERS" in
         ;;
 esac
 
-# Check every git-tracked *.tl file in the repository so TypeLisp code in any
-# directory (including tools/, benchmarks/) meets the same formatting standard.
-# Exclusions below are explicit:
+# Check every tracked or untracked nonignored *.tl file in the repository so
+# TypeLisp code in any directory (including tools/, benchmarks/) meets the same
+# formatting standard. Exclusions below are explicit:
 #   - tests/format_golden/ — these are formatter golden-test fixtures that
 #     intentionally encode specific formatting; formatting them would destroy
 #     the test assertions.
-git ls-files '*.tl' | grep -v '^tests/format_golden/' | sort > "$ALL_FILES"
+git ls-files --cached --others --exclude-standard -- '*.tl' \
+    | while IFS= read -r tl_file; do
+        if [ -f "$tl_file" ]; then printf '%s\n' "$tl_file"; fi
+    done \
+    | grep -v '^tests/format_golden/' \
+    | sort > "$ALL_FILES"
 
 # Formatter behavior is self-hosted and source-owned: when format_rules.tl
 # changes, the published stage0 formatter can disagree with the checked-in
