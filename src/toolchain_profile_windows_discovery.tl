@@ -17,6 +17,7 @@
 (import linker_coff_directive_reader as dr)
 (import stdlib.byte_buf)
 (import stdlib.clone)
+(import stdlib.env)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
@@ -1181,8 +1182,52 @@
     (ErrKitsRoot
       "Windows Kits registry lookup requires a Windows host; pass --sdk-root <dir>")))
 
-;: Run the trusted, caller-named vswhere with the fixed argv and an empty
-;: environment, then parse and select one installation.
+(defstruct VswhereEnv
+  (extra-env-names svec.Vec)
+  (env-names svec.Vec)
+  (env-values svec.Vec))
+
+(defenum ResultVswhereEnv
+  (OkVswhereEnv VswhereEnv)
+  (ErrVswhereEnv String))
+
+(define (read-env-value [name : (& str)]) : String
+  (match (env.get name)
+    [(EnvNoString) ""]
+    [(EnvSomeString value) value]))
+
+;: Build the exact environment passed to `vswhere.exe`.
+;: vswhere's Setup Configuration COM server requires `ProgramData` to locate
+;: `%ProgramData%\Microsoft\VisualStudio\Packages\_Instances` (and `SystemRoot`
+;: for Windows COM). All `VS*`/`LIB`/`INCLUDE`/`PATH` variables stay excluded.
+(define (build-vswhere-env
+  [program-data : (& str)]
+  [system-root : (& str)]
+  [require-program-data : bool]) : ResultVswhereEnv
+  (when
+    (and require-program-data (= (string.string-length program-data) 0))
+    (return
+      (ErrVswhereEnv
+        "vswhere requires non-empty ProgramData environment variable")))
+  (let
+    [extra : svec.Vec (svec.new)]
+    [names : svec.Vec (svec.new)]
+    [values : svec.Vec (svec.new)]
+    (when
+      (> (string.string-length program-data) 0)
+      (svec.push-ref! (&mut extra) "ProgramData")
+      (svec.push-ref! (&mut names) "ProgramData")
+      (svec.push-ref! (&mut values) (string.copy program-data)))
+    (when
+      (> (string.string-length system-root) 0)
+      (svec.push-ref! (&mut extra) "SystemRoot")
+      (svec.push-ref! (&mut names) "SystemRoot")
+      (svec.push-ref! (&mut values) (string.copy system-root)))
+    (OkVswhereEnv (VswhereEnv extra names values))))
+
+;: Run the trusted, caller-named vswhere with the fixed argv and only
+;: `ProgramData` (and `SystemRoot` when set), then parse and select one
+;: installation.
 (define (run-vswhere
   [authority : probe.ProbeAuthority]
   [path : (& str)]
@@ -1191,44 +1236,61 @@
   [prerelease : bool]
   [wanted : (& str)]) : ResultVsDiscovery
   (let
-    [limits : probe.ProbeLimits (probe.default-limits)]
-    (set! limits.probe-count 1)
-    (set! limits.stdout-bytes 8388608)
-    (match (probe.open-session authority path scratch limits (svec.new))
-      [(ErrProbeSession failure)
-        (ErrVsDiscovery (probe.failure-message (& failure)))]
-      [(OkProbeSession opened)
-        (with
-          ([session opened probe.cleanup-probe-session])
-          (match (probe.run
-            (&mut session)
-            (&
-              (probe.request
-                (vswhere.vswhere-argv family prerelease)
-                (svec.new)
-                (svec.new)
-                "")))
-            [(ProbeErr failure)
+    [program-data : String (read-env-value "ProgramData")]
+    [system-root : String (read-env-value "SystemRoot")]
+    [require-program-data : bool (cfg windows true false)]
+    (match (build-vswhere-env
+      (& program-data)
+      (& system-root)
+      require-program-data)
+      [(ErrVswhereEnv message) (ErrVsDiscovery message)]
+      [(OkVswhereEnv venv)
+        (let
+          [limits : probe.ProbeLimits (probe.default-limits)]
+          (set! limits.probe-count 1)
+          (set! limits.stdout-bytes 8388608)
+          (match (probe.open-session
+            authority
+            path
+            scratch
+            limits
+            venv.extra-env-names)
+            [(ErrProbeSession failure)
               (ErrVsDiscovery (probe.failure-message (& failure)))]
-            [(ProbeOk transcript)
-              (match (probe.finish (& session))
-                [(ErrProbeProvenance failure)
-                  (ErrVsDiscovery (probe.failure-message (& failure)))]
-                [(OkProbeProvenance provenance)
-                  (match (vswhere.parse-instances
-                    (& (byte_buf.to-string transcript.stdout))
-                    family
-                    prerelease)
-                    [(ErrVsInstances text) (ErrVsDiscovery text)]
-                    [(OkVsInstances instances)
-                      (match (vswhere.select-instance (& instances) wanted)
-                        [(ErrVsInstance text) (ErrVsDiscovery text)]
-                        [(OkVsInstance chosen)
-                          (OkVsDiscovery
-                            chosen
-                            provenance.probes
-                            provenance.output-bytes
-                            provenance.elapsed-ms)])])])]))])))
+            [(OkProbeSession opened)
+              (with
+                ([session opened probe.cleanup-probe-session])
+                (match (probe.run
+                  (&mut session)
+                  (&
+                    (probe.request
+                      (vswhere.vswhere-argv family prerelease)
+                      venv.env-names
+                      venv.env-values
+                      "")))
+                  [(ProbeErr failure)
+                    (ErrVsDiscovery (probe.failure-message (& failure)))]
+                  [(ProbeOk transcript)
+                    (match (probe.finish (& session))
+                      [(ErrProbeProvenance failure)
+                        (ErrVsDiscovery (probe.failure-message (& failure)))]
+                      [(OkProbeProvenance provenance)
+                        (match (vswhere.parse-instances
+                          (& (byte_buf.to-string transcript.stdout))
+                          family
+                          prerelease)
+                          [(ErrVsInstances text) (ErrVsDiscovery text)]
+                          [(OkVsInstances instances)
+                            (match (vswhere.select-instance
+                              (& instances)
+                              wanted)
+                              [(ErrVsInstance text) (ErrVsDiscovery text)]
+                              [(OkVsInstance chosen)
+                                (OkVsDiscovery
+                                  chosen
+                                  provenance.probes
+                                  provenance.output-bytes
+                                  provenance.elapsed-ms)])])])]))]))])))
 
 ;: Typed `.drectve` evidence of one compile-only probe object: exactly one
 ;: checked AMD64 object with exactly one `.drectve`, holding only

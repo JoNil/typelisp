@@ -599,3 +599,56 @@
           (> imported.bytes-hashed (cast 0 : u64))
           "hashed byte count is positive")])
     (remove-fixture (& root))))
+
+(define (vswhere-env-summary
+  [program-data : String]
+  [system-root : String]
+  [require-program-data : bool]) : String
+  (match (discovery.build-vswhere-env
+    (& program-data)
+    (& system-root)
+    require-program-data)
+    [(ErrVswhereEnv message) (str_cat.str-cat "err:" message)]
+    [(OkVswhereEnv venv)
+      (begin
+        (test.assert-true
+          (probe.extra-env-names-valid? (& venv.extra-env-names))
+          "vswhere extra-env-names pass probe admission")
+        (let
+          [out : String "ok:"]
+          (for [i (iterator.range 0 (svec.len (& venv.env-names)))]
+            (let
+              [name : String (svec.get (& venv.env-names) i "")]
+              [val : String (svec.get (& venv.env-values) i "")]
+              [extra : String (svec.get (& venv.extra-env-names) i "")]
+              (test.assert-true
+                (string.eq (& name) (& extra))
+                "extra-env-names matches env-names")
+              (test.assert-true
+                (and
+                  (not (string.eq (& name) "PATH"))
+                  (and
+                    (not (string.eq (& name) "LIB"))
+                    (not (string.eq (& name) "INCLUDE"))))
+                "vswhere never forwards PATH, LIB, or INCLUDE")
+              (set! out (str_cat.str-cat out name "=" val ";"))))
+          out))]))
+
+(test
+  windows-vswhere-env-forwards-only-program-data-and-system-root
+  (expect
+    (vswhere-env-summary "C:\\ProgramData" "C:\\Windows" true)
+    "ok:ProgramData=C:\\ProgramData;SystemRoot=C:\\Windows;")
+  (expect
+    (vswhere-env-summary "C:\\ProgramData" "" true)
+    "ok:ProgramData=C:\\ProgramData;")
+  (expect
+    (vswhere-env-summary "" "C:\\Windows" true)
+    "err:vswhere requires non-empty ProgramData environment variable")
+  (expect
+    (vswhere-env-summary "" "" true)
+    "err:vswhere requires non-empty ProgramData environment variable")
+  (expect (vswhere-env-summary "" "" false) "ok:")
+  (expect
+    (vswhere-env-summary "" "C:\\Windows" false)
+    "ok:SystemRoot=C:\\Windows;"))
