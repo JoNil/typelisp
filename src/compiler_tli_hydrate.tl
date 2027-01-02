@@ -137,9 +137,152 @@
   (set! (deref failed) true)
   (Err (tli.TliDecodeFailure kind offset message)))
 
+(define (tli-hydrate-digest-zero? [digest : (& (Array u8 32))]) : bool
+  (for [i (iterator.range 0 32)]
+    (when (!= (array-ref (deref digest) i) (cast 0 : u8)) (return false)))
+  true)
+
+;; Verify that every recorded zero-digest same-bundle edge (src, dst) lies
+;; within one SCC of the recorded zero-digest edge subgraph. Edges are stored
+;; as interleaved pairs [src0, dst0, src1, dst1, ...].
+(define (tli-hydrate-zero-edges-all-intra-scc? [edges : (& tli_i64_vec.Vec)]) : bool
+  (let
+    [edge-count : i64 (/ edges.len 2)]
+    (when (= edge-count 0) (return true))
+    (let
+      [id-map : tli_i64_map.Map
+        (tli_i64_map.with-capacity (+ (* edge-count 2) 4))]
+      [node-count : i64 0]
+      [eu : (__tl_dyn-array i64) (__tl_make-array i64 edge-count)]
+      [ev : (__tl_dyn-array i64) (__tl_make-array i64 edge-count)]
+      (for [ei (iterator.range 0 edge-count)]
+        (let
+          [raw-u : i64 (array-ref edges.slots (* ei 2))]
+          [raw-v : i64 (array-ref edges.slots (+ (* ei 2) 1))]
+          [u : i64 (tli_i64_map.get-value-or (& id-map) raw-u -1)]
+          (when
+            (< u 0)
+            (set! u node-count)
+            (tli_i64_map.insert-ref! (&mut id-map) raw-u u)
+            (+= node-count 1))
+          (let
+            [v : i64 (tli_i64_map.get-value-or (& id-map) raw-v -1)]
+            (when
+              (< v 0)
+              (set! v node-count)
+              (tli_i64_map.insert-ref! (&mut id-map) raw-v v)
+              (+= node-count 1))
+            (set! (array-ref eu ei) u)
+            (set! (array-ref ev ei) v))))
+      (let
+        [out-deg : (__tl_dyn-array i64) (__tl_make-array i64 node-count)]
+        [head : (__tl_dyn-array i64) (__tl_make-array i64 (+ node-count 1))]
+        [cursor : (__tl_dyn-array i64) (__tl_make-array i64 node-count)]
+        [adj : (__tl_dyn-array i64) (__tl_make-array i64 edge-count)]
+        [disc : (__tl_dyn-array i64) (__tl_make-array i64 node-count)]
+        [low : (__tl_dyn-array i64) (__tl_make-array i64 node-count)]
+        [scc-id : (__tl_dyn-array i64) (__tl_make-array i64 node-count)]
+        [on-stack : (__tl_dyn-array bool) (__tl_make-array bool node-count)]
+        [tarjan-stack : (__tl_dyn-array i64) (__tl_make-array i64 node-count)]
+        [t-len : i64 0]
+        [call-node : (__tl_dyn-array i64) (__tl_make-array i64 node-count)]
+        [call-edge : (__tl_dyn-array i64) (__tl_make-array i64 node-count)]
+        [next-disc : i64 0]
+        [next-scc : i64 0]
+        (for [ei (iterator.range 0 edge-count)]
+          (+= (array-ref out-deg (array-ref eu ei)) 1))
+        (set! (array-ref head 0) 0)
+        (for [u (iterator.range 0 node-count)]
+          (set! (array-ref cursor u) (array-ref head u))
+          (set!
+            (array-ref head (+ u 1))
+            (+ (array-ref head u) (array-ref out-deg u)))
+          (set! (array-ref disc u) -1)
+          (set! (array-ref scc-id u) -1)
+          (set! (array-ref on-stack u) false))
+        (for [ei (iterator.range 0 edge-count)]
+          (let
+            [u : i64 (array-ref eu ei)]
+            [pos : i64 (array-ref cursor u)]
+            (set! (array-ref adj pos) (array-ref ev ei))
+            (set! (array-ref cursor u) (+ pos 1))))
+        (for [start (iterator.range 0 node-count)]
+          (when
+            (< (array-ref disc start) 0)
+            (let
+              [depth : i64 1]
+              (set! (array-ref disc start) next-disc)
+              (set! (array-ref low start) next-disc)
+              (+= next-disc 1)
+              (set! (array-ref on-stack start) true)
+              (set! (array-ref tarjan-stack t-len) start)
+              (+= t-len 1)
+              (set! (array-ref call-node 0) start)
+              (set! (array-ref call-edge 0) (array-ref head start))
+              (while (> depth 0)
+                (let
+                  [top : i64 (- depth 1)]
+                  [u : i64 (array-ref call-node top)]
+                  [pos : i64 (array-ref call-edge top)]
+                  [end : i64 (array-ref head (+ u 1))]
+                  (if (< pos end)
+                    (let
+                      [v : i64 (array-ref adj pos)]
+                      (set! (array-ref call-edge top) (+ pos 1))
+                      (if (< (array-ref disc v) 0)
+                        (begin
+                          (set! (array-ref disc v) next-disc)
+                          (set! (array-ref low v) next-disc)
+                          (+= next-disc 1)
+                          (set! (array-ref on-stack v) true)
+                          (set! (array-ref tarjan-stack t-len) v)
+                          (+= t-len 1)
+                          (set! (array-ref call-node depth) v)
+                          (set! (array-ref call-edge depth) (array-ref head v))
+                          (+= depth 1))
+                        (when
+                          (and
+                            (array-ref on-stack v)
+                            (< (array-ref disc v) (array-ref low u)))
+                          (set! (array-ref low u) (array-ref disc v)))))
+                    (begin
+                      (-= depth 1)
+                      (when
+                        (and
+                          (> depth 0)
+                          (<
+                            (array-ref low u)
+                            (array-ref low (array-ref call-node (- depth 1)))))
+                        (set!
+                          (array-ref low (array-ref call-node (- depth 1)))
+                          (array-ref low u)))
+                      (when
+                        (= (array-ref low u) (array-ref disc u))
+                        (let
+                          [scc : i64 next-scc]
+                          [done : bool false]
+                          (+= next-scc 1)
+                          (while (not done)
+                            (-= t-len 1)
+                            (let
+                              [w : i64 (array-ref tarjan-stack t-len)]
+                              (set! (array-ref on-stack w) false)
+                              (set! (array-ref scc-id w) scc)
+                              (when (= w u) (set! done true)))))))))))))
+        (for [ei (iterator.range 0 edge-count)]
+          (let
+            [u : i64 (array-ref eu ei)]
+            [v : i64 (array-ref ev ei)]
+            (when
+              (and (!= u v) (!= (array-ref scc-id u) (array-ref scc-id v)))
+              (return false))))
+        true))))
+
 ;; Postorder DFS over the directory. Pending rows are never exposed, even
 ;; when their own digest and cfg have already passed. The directory bounds
 ;; the explicit stack regardless of import depth in the input.
+;; Intra-SCC edges carry zero digests and are verified as a single SCC in the
+;; recorded zero-digest subgraph before returning.
 (define (tli-catalog-hydrate-inner!
   [catalog : (&mut catalog TliCatalog)]
   [name : (& name str)]
@@ -165,6 +308,9 @@
     (when (= (array-ref catalog.states root) 2) (return (Ok root)))
     (let
       [depth : i64 1]
+      [start-ready : i64 catalog.ready-count]
+      [zero-edges : tli_i64_vec.Vec (tli_i64_vec.new)]
+      [zero-offset : i64 0]
       (set! (array-ref catalog.stack 0) root)
       (while (> depth 0)
         (let
@@ -226,31 +372,57 @@
                       (tli.TliDecodeError.UnknownTag)
                       offset
                       "TLI import is missing from the directory")))
-                (unless
-                  (codec.tli-digest-eq?
+                (let
+                  [imp-sha
                     (&
-                      (array-ref (array-ref catalog.records index).imports next).interface-sha256)
-                    (&
-                      (array-ref catalog.directory.entries dependency).module-sha256))
-                  (return
-                    (tli-catalog-fail!
-                      (&mut catalog.failed)
-                      (tli.TliDecodeError.DigestMismatch)
-                      offset
-                      "TLI import SHA-256 mismatch")))
-                (+= (array-ref catalog.next-edge top) 1)
-                (match (array-ref catalog.states dependency)
-                  [0
-                    (set! (array-ref catalog.stack depth) dependency)
-                    (+= depth 1)]
-                  [1
+                      (array-ref (array-ref catalog.records index).imports next).interface-sha256)]
+                  [is-zero : bool (tli-hydrate-digest-zero? imp-sha)]
+                  (unless
+                    (or
+                      is-zero
+                      (codec.tli-digest-eq?
+                        imp-sha
+                        (&
+                          (array-ref catalog.directory.entries dependency).module-sha256)))
                     (return
                       (tli-catalog-fail!
                         (&mut catalog.failed)
-                        (tli.TliDecodeError.UnknownTag)
+                        (tli.TliDecodeError.DigestMismatch)
                         offset
-                        "TLI import cycle"))]
-                  [_ unit]))))))
+                        "TLI import SHA-256 mismatch")))
+                  (when
+                    is-zero
+                    (when (= zero-edges.len 0) (set! zero-offset offset))
+                    (tli_i64_vec.push-ref! (&mut zero-edges) index)
+                    (tli_i64_vec.push-ref! (&mut zero-edges) dependency))
+                  (+= (array-ref catalog.next-edge top) 1)
+                  (match (array-ref catalog.states dependency)
+                    [0
+                      (set! (array-ref catalog.stack depth) dependency)
+                      (+= depth 1)]
+                    [1
+                      (unless
+                        is-zero
+                        (return
+                          (tli-catalog-fail!
+                            (&mut catalog.failed)
+                            (tli.TliDecodeError.UnknownTag)
+                            offset
+                            "TLI import cycle")))]
+                    [_ unit])))))))
+      (unless
+        (tli-hydrate-zero-edges-all-intra-scc? (& zero-edges))
+        (for [pos (iterator.range start-ready catalog.ready-count)]
+          (set!
+            (array-ref catalog.states (array-ref catalog.startup-order pos))
+            0))
+        (set! catalog.ready-count start-ready)
+        (return
+          (tli-catalog-fail!
+            (&mut catalog.failed)
+            (tli.TliDecodeError.DigestMismatch)
+            zero-offset
+            "TLI import SHA-256 mismatch")))
       (Ok root))))
 
 (defenum TliCatalogRecord
@@ -3360,11 +3532,6 @@
   (pending-source-stdlib (__tl_dyn-array TliSourceStdlibImport))
   (failed bool))
 
-(define (tli-hydrate-digest-zero? [digest : (& (Array u8 32))]) : bool
-  (for [i (iterator.range 0 32)]
-    (when (!= (array-ref (deref digest) i) (cast 0 : u8)) (return false)))
-  true)
-
 (define (tli-multi-catalog-new [root-arena : i64]) : TliMultiCatalog
   (in-arena
     (unsafe
@@ -3925,6 +4092,9 @@
   (let
     [stack : tli_i64_vec.Vec (tli_i64_vec.new)]
     [next-edge : tli_i64_vec.Vec (tli_i64_vec.new)]
+    [start-ready : i64 (tli_i64_vec.len (& multi.startup-order))]
+    [zero-edges : tli_i64_vec.Vec (tli_i64_vec.new)]
+    [zero-offset : i64 0]
     [depth : i64 1]
     (tli_i64_vec.push-ref! (&mut stack) root-gid)
     (tli_i64_vec.push-ref! (&mut next-edge) 0)
@@ -4064,6 +4234,8 @@
                   [dst-local : i64 (array-ref multi.gid-local.slots dep-gid)]
                   [dst-is-stdlib : bool
                     (array-ref multi.bundles.slots dst-b-idx).is-stdlib]
+                  [is-zero : bool (tli-hydrate-digest-zero? (& imp-sha))]
+                  [same-bundle-zero? : bool (and (= b-idx dst-b-idx) is-zero)]
                   [digest-ok : bool
                     (or
                       (codec.tli-digest-eq?
@@ -4072,10 +4244,8 @@
                           (array-ref
                             (array-ref multi.bundles.slots dst-b-idx).directory.entries
                             dst-local).module-sha256))
-                      (and
-                        (not src-is-stdlib)
-                        dst-is-stdlib
-                        (tli-hydrate-digest-zero? (& imp-sha))))]
+                      same-bundle-zero?
+                      (and (not src-is-stdlib) dst-is-stdlib is-zero))]
                   (unless
                     digest-ok
                     (return
@@ -4084,6 +4254,11 @@
                         (tli.TliDecodeError.DigestMismatch)
                         offset
                         "TLI import SHA-256 mismatch")))
+                  (when
+                    same-bundle-zero?
+                    (when (= zero-edges.len 0) (set! zero-offset offset))
+                    (tli_i64_vec.push-ref! (&mut zero-edges) gid)
+                    (tli_i64_vec.push-ref! (&mut zero-edges) dep-gid))
                   (+= (array-ref next-edge.slots top) 1)
                   (match (array-ref multi.states.slots dep-gid)
                     [0
@@ -4096,13 +4271,30 @@
                           (tli_i64_vec.push-ref! (&mut next-edge) 0)))
                       (+= depth 1)]
                     [1
-                      (return
-                        (tli-catalog-fail!
-                          (&mut multi.failed)
-                          (tli.TliDecodeError.UnknownTag)
-                          offset
-                          "TLI import cycle"))]
+                      (unless
+                        same-bundle-zero?
+                        (return
+                          (tli-catalog-fail!
+                            (&mut multi.failed)
+                            (tli.TliDecodeError.UnknownTag)
+                            offset
+                            "TLI import cycle")))]
                     [_ unit]))))))))
+    (unless
+      (tli-hydrate-zero-edges-all-intra-scc? (& zero-edges))
+      (for [pos (iterator.range start-ready multi.startup-order.len)]
+        (set!
+          (array-ref
+            multi.states.slots
+            (array-ref multi.startup-order.slots pos))
+          0))
+      (set! multi.startup-order.len start-ready)
+      (return
+        (tli-catalog-fail!
+          (&mut multi.failed)
+          (tli.TliDecodeError.DigestMismatch)
+          zero-offset
+          "TLI import SHA-256 mismatch")))
     (Ok root-gid)))
 
 (define (tli-facts-catalog [facts : (& facts TliHydratedFacts)]) : TliMultiCatalog

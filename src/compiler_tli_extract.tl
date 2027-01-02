@@ -3980,66 +3980,16 @@
     (& request.pools)
     sources))
 
-(define (tli-extract-find-record
-  [modules : (& modules (__tl_dyn-array tli.TliModuleRecord))]
-  [name : (& str)])
-  (:cold) : i64
-  (for [index (iterator.range 0 (array-length modules))]
-    (when (string.eq name (& (array-ref modules index).name)) (return index)))
-  -1)
-
 (defenum ResultTliPin
   (Ok)
   (Err String))
 
-;; Hash a dependency with the same pool and record encoding the final bundle
-;; uses. Visiting dependencies first makes every in-bundle import pin exact.
-;; Imports outside the requested source set have no interface artifact here.
-(define (tli-extract-pin-module!
-  [ctx : (&mut ctx codec.TliWriteContext)]
-  [modules : (&mut modules (__tl_dyn-array tli.TliModuleRecord))]
-  [states : (&mut states (__tl_dyn-array i64))]
-  [digests : (&mut digests (__tl_dyn-array sha.Sha256Digest))]
-  [slot : i64])
-  (:cold) : ResultTliPin
-  (match (array-ref states slot)
-    [2 (Ok)]
-    [_
-      (set! (array-ref states slot) 1)
-      (let
-        [count : i64 (array-length (array-ref modules slot).imports)]
-        (for [index (iterator.range 0 count)]
-          (let
-            [target : i64
-              (tli-extract-find-record
-                modules
-                (&
-                  (array-ref (array-ref modules slot).imports index).module-name))]
-            (when
-              (>= target 0)
-              (when
-                (= (array-ref states target) 1)
-                (return
-                  (Err
-                    (str_cat.str-cat
-                      "modules of a library can't import each other yet, but "
-                      (& (array-ref modules slot).source-path)
-                      " and "
-                      (& (array-ref modules target).source-path)
-                      " are in an import cycle; move what both need into a third module"))))
-              (try (tli-extract-pin-module! ctx modules states digests target))
-              (set!
-                (array-ref (array-ref modules slot).imports index).interface-sha256
-                (sha.digest-bytes (& (array-ref digests target))))))))
-      (set! ctx.out.len 0)
-      (codec.tli-write-module! ctx (& (array-ref modules slot)))
-      (set!
-        (array-ref digests slot)
-        (sha.Sha256Digest
-          (codec.tli-module-digest (& ctx.out.slots) 0 ctx.out.len)))
-      (set! (array-ref states slot) 2)
-      (Ok)]))
-
+;; Hash each dependency SCC before its importers using the same pool and record
+;; encoding as the final bundle. Intra-SCC edges (including self-loops) carry
+;; an all-zero interface digest so mutual imports terminate deterministically;
+;; cross-SCC edges remain pinned to the target module's finalized SHA-256.
+;; Acyclic bundles have singleton SCCs with no self-loops and remain
+;; byte-identical to a strict postorder pin.
 (define (tli-extract-pin-imports! [bundle : (&mut bundle tli.TliBundle)])
   (:cold) : ResultTliPin
   (let
@@ -4049,17 +3999,141 @@
       (codec.tli-encode-compact-ir-section (& pool) bundle)]
     [ctx : codec.TliWriteContext
       (codec.tli-write-context-new pool encoded-ir.metas)]
-    [states : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [name-to-slot : str_map.Map (str_map.with-capacity (+ (* count 2) 4))]
+    [disc : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [low : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [scc-id : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [on-stack : (__tl_dyn-array bool) (__tl_make-array bool count)]
+    [tarjan-stack : indices.Vec (indices.new)]
+    [call-node : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [call-edge : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [digests : (__tl_dyn-array sha.Sha256Digest)
       (__tl_make-array sha.Sha256Digest count)]
+    [next-disc : i64 0]
+    [next-scc : i64 0]
     (for [slot (iterator.range 0 count)]
-      (try
-        (tli-extract-pin-module!
-          (&mut ctx)
-          (&mut bundle.modules)
-          (&mut states)
-          (&mut digests)
-          slot)))
+      (set! (array-ref disc slot) -1)
+      (set! (array-ref scc-id slot) -1)
+      (set! (array-ref on-stack slot) false)
+      (str_map.insert-ref!
+        (&mut name-to-slot)
+        (string.copy (& (array-ref bundle.modules slot).name))
+        slot))
+    (for [start (iterator.range 0 count)]
+      (when
+        (< (array-ref disc start) 0)
+        (let
+          [depth : i64 1]
+          (set! (array-ref disc start) next-disc)
+          (set! (array-ref low start) next-disc)
+          (+= next-disc 1)
+          (set! (array-ref on-stack start) true)
+          (indices.push-ref! (&mut tarjan-stack) start)
+          (set! (array-ref call-node 0) start)
+          (set! (array-ref call-edge 0) 0)
+          (while (> depth 0)
+            (let
+              [top : i64 (- depth 1)]
+              [u : i64 (array-ref call-node top)]
+              [ei : i64 (array-ref call-edge top)]
+              [imp-count : i64
+                (array-length (array-ref bundle.modules u).imports)]
+              (if (< ei imp-count)
+                (let
+                  [target : i64
+                    (str_map.get-value-or
+                      (& name-to-slot)
+                      (string.copy
+                        (&
+                          (array-ref (array-ref bundle.modules u).imports ei).module-name))
+                      -1)]
+                  (set! (array-ref call-edge top) (+ ei 1))
+                  (when
+                    (>= target 0)
+                    (if (< (array-ref disc target) 0)
+                      (begin
+                        (set! (array-ref disc target) next-disc)
+                        (set! (array-ref low target) next-disc)
+                        (+= next-disc 1)
+                        (set! (array-ref on-stack target) true)
+                        (indices.push-ref! (&mut tarjan-stack) target)
+                        (set! (array-ref call-node depth) target)
+                        (set! (array-ref call-edge depth) 0)
+                        (+= depth 1))
+                      (when
+                        (and
+                          (array-ref on-stack target)
+                          (< (array-ref disc target) (array-ref low u)))
+                        (set! (array-ref low u) (array-ref disc target))))))
+                (begin
+                  (-= depth 1)
+                  (when
+                    (and
+                      (> depth 0)
+                      (<
+                        (array-ref low u)
+                        (array-ref low (array-ref call-node (- depth 1)))))
+                    (set!
+                      (array-ref low (array-ref call-node (- depth 1)))
+                      (array-ref low u)))
+                  (when
+                    (= (array-ref low u) (array-ref disc u))
+                    (let
+                      [scc : i64 next-scc]
+                      [scc-members : indices.Vec (indices.new)]
+                      [done : bool false]
+                      (+= next-scc 1)
+                      (while (not done)
+                        (let
+                          [w : i64
+                            (array-ref
+                              tarjan-stack.slots
+                              (- tarjan-stack.len 1))]
+                          (-= tarjan-stack.len 1)
+                          (set! (array-ref on-stack w) false)
+                          (set! (array-ref scc-id w) scc)
+                          (indices.push-ref! (&mut scc-members) w)
+                          (when (= w u) (set! done true))))
+                      (for [mi (iterator.range 0 scc-members.len)]
+                        (let
+                          [w : i64 (array-ref scc-members.slots mi)]
+                          [w-imps : i64
+                            (array-length (array-ref bundle.modules w).imports)]
+                          (for [idx (iterator.range 0 w-imps)]
+                            (let
+                              [target : i64
+                                (str_map.get-value-or
+                                  (& name-to-slot)
+                                  (string.copy
+                                    (&
+                                      (array-ref
+                                        (array-ref bundle.modules w).imports
+                                        idx).module-name))
+                                  -1)]
+                              (when
+                                (>= target 0)
+                                (set!
+                                  (array-ref
+                                    (array-ref bundle.modules w).imports
+                                    idx).interface-sha256
+                                  (if (= (array-ref scc-id target) scc)
+                                    (make-array u8 32)
+                                    (sha.digest-bytes
+                                      (& (array-ref digests target))))))))))
+                      (for [mi (iterator.range 0 scc-members.len)]
+                        (let
+                          [w : i64 (array-ref scc-members.slots mi)]
+                          (set! ctx.out.len 0)
+                          (codec.tli-write-module!
+                            (&mut ctx)
+                            (& (array-ref bundle.modules w)))
+                          (set!
+                            (array-ref digests w)
+                            (sha.Sha256Digest
+                              (codec.tli-module-digest
+                                (& ctx.out.slots)
+                                0
+                                ctx.out.len))))))))))))))
     (Ok)))
 
 ;; The positional symbol table unwraps Unsafe declarations. Walk the
