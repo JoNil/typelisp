@@ -65,6 +65,7 @@ file main.tl
 (import tables as dep)
 (import stdlib.io)
 (import stdlib.iterator)
+(import stdlib.string)
 
 (define (slice-sum [xs : (& (Slice i64))]) : i64
   (let [s : i64 0]

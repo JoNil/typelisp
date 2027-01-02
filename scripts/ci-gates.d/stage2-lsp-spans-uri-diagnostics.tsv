@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-lsp-spans-uri-diagnostics	64	all	stage2 LSP spans URI diagnostics	bootstrap-compiler	stage2	2048	-	scripts/verify-codegen-cases.sh tests/cli/lsp-spans-uri-diagnostics.d	linux-2	windows-1	compiler,stdlib,corpus	Checks dotted projection field spans, non-canonical file URI normalization with raw client URI preservation, virtual stdlib diagnostic re-anchoring, and nominal field completion after rename refreshes a closed dependency.

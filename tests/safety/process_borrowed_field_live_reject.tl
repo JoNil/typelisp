@@ -1,4 +1,5 @@
 (import stdlib.process_borrowed as process)
+(import stdlib.string)
 
 ; A field accessor borrows the list storage as well as its external text.
 (define (main) : i64

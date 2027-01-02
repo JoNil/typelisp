@@ -134,6 +134,14 @@
 (defenum InlineRuntimeDecls
   (Decls ast.AstDeclList ast.AstDeclPathList))
 
+(defstruct InlineRunnerChunk
+  (fn-id i64)
+  (lo i64)
+  (hi i64))
+
+(defenum InlineFileRunner
+  (FileRunner ast.AstDeclList i64))
+
 (defstruct TltestOwnedTestTarget
   (physical String)
   (logical String))
@@ -1556,11 +1564,18 @@
     (ast.ast-expr-list-push (&mut body) case-status)
     (ast.ast-node-push (Begin body))))
 
-;; Binary dispatch on the SELECTOR node: index LO evaluates leaf LO, and a
-;; negative leaf or a selector outside the leaves evaluates to status 2.
-(define (tltest-dispatch-tree
+;; Maximum tests or child chunks handled by one generated runner function.
+;; Bounded at <=60 so each chunk's run/fail bitmasks fit in positive i64
+;; values and ownership analysis stays O(1) per function (O(N) overall).
+(define tltest-runner-chunk-size : i64
+  60)
+
+;; Binary dispatch on the SELECTOR node: leaf index LO corresponds to ordinal
+;; BASE + LO, and a negative leaf or an out-of-range selector evaluates to 2.
+(define (tltest-dispatch-tree-from
   [selector : i64]
   [leaves : (& (__tl_dyn-array i64))]
+  [base : i64]
   [lo : i64]
   [hi : i64])
   (:cold) : i64
@@ -1569,95 +1584,334 @@
       (tltest-int-expr 2)]
     [(= (+ lo 1) hi)
       (ast.ast-expr-if
-        (ast.ast-expr-binary (Eq) selector (tltest-int-expr lo))
+        (ast.ast-expr-binary (Eq) selector (tltest-int-expr (+ base lo)))
         (array-ref leaves lo)
         (tltest-int-expr 2))]
     [else
       (let
         [mid : i64 (+ lo (/ (- hi lo) 2))]
         (ast.ast-expr-if
-          (ast.ast-expr-binary (Lt) selector (tltest-int-expr mid))
-          (tltest-dispatch-tree selector leaves lo mid)
-          (tltest-dispatch-tree selector leaves mid hi)))]))
+          (ast.ast-expr-binary (Lt) selector (tltest-int-expr (+ base mid)))
+          (tltest-dispatch-tree-from selector leaves base lo mid)
+          (tltest-dispatch-tree-from selector leaves base mid hi)))]))
 
-(define (tltest-legacy-exprs-from
+(define (tltest-mask-bit-expr [mask : i64] [bit-shift : i64])
+  (:cold) : i64
+  (if (= mask 0)
+    (ast.ast-node-push (Literal (Bool false)))
+    (ast.ast-expr-binary
+      (Ne)
+      (ast.ast-expr-binary
+        (BitAnd)
+        (ast.ast-expr-binary (Shr) (tltest-int-expr mask) bit-shift)
+        (tltest-int-expr 1))
+      (tltest-int-expr 0))))
+
+;; Runner body for a bounded test range [LO, HI). Both legacy in-process runs
+;; (ORDINAL == -1) and isolated selected-ordinal runs share one dispatch tree,
+;; so each test's `tltest-selected-case-expr` is expanded only once.
+(define (tltest-leaf-chunk-expr
   [tests : (& (__tl_dyn-array InlineTest))]
   [ordinal : i64]
-  [out : ast.AstExprList])
-  (:cold) : ast.AstExprList
-  (if (< ordinal 0)
-    out
-    (match (& (array-ref tests ordinal))
-      [(Case _ _ _ _ _ _ _ _ call selection _ expected)
-        (match selection
-          [(Run)
-            (let
-              [index : i64 (tltest-int-expr ordinal)]
-              [start : i64
-                (tltest-call-unary
-                  (tltest-protocol-call-id "begin-legacy-case!")
-                  index)]
-              [finish : i64
-                (ast.ast-expr-call
-                  (ast.ast-node-push
-                    (Var (tltest-protocol-call-id "finish-legacy-case!")))
-                  (ast.ast-expr-cons
-                    index
-                    (&
-                      (ast.ast-expr-cons
-                        (tltest-selected-case-expr call)
-                        (&
-                          (ast.ast-expr-cons
-                            (ast.ast-node-push
-                              (Literal (Bool (not (string.eq expected "")))))
-                            (& (ast.ast-expr-list-new))))))))]
-              [body : i64
-                (ast.ast-node-push
-                  (Begin
-                    (ast.ast-expr-cons
-                      start
-                      (& (ast.ast-expr-cons finish (& (ast.ast-expr-list-new)))))))]
-              (tltest-legacy-exprs-from
-                tests
-                (- ordinal 1)
-                (ast.ast-expr-cons
-                  (ast.ast-expr-if
-                    (tltest-call-expr-id
-                      (tltest-protocol-call-id "legacy-halted?"))
-                    (ast.ast-node-push (Literal (Unit)))
-                    body)
-                  (& out))))]
-          [_ (tltest-legacy-exprs-from tests (- ordinal 1) out)])])))
-
-(define (tltest-file-runner-expr [tests : (& (__tl_dyn-array InlineTest))])
+  [lo : i64]
+  [hi : i64])
   (:cold) : i64
   (let
-    [name : i64 (ci.intern-generated-name "__tl_inline_ordinal")]
-    [ordinal : i64 (ast.ast-node-push (Var name))]
-    (tltest-select-local
-      name
-      (tltest-call-expr-id (tltest-protocol-call-id "selected-ordinal"))
+    [span : i64 (- hi lo)]
+    [leaves : (__tl_dyn-array i64) (__tl_make-array i64 span)]
+    [run-mask : i64 0]
+    [fail-mask : i64 0]
+    (for [index (iterator.range lo hi)]
+      (let
+        [offset : i64 (- index lo)]
+        [bit : i64 (shl 1 offset)]
+        (match (& (array-ref tests index))
+          [(Case _ _ _ _ _ _ _ _ call (Run) _ expected)
+            (set! (array-ref leaves offset) (tltest-selected-case-expr call))
+            (set! run-mask (bit-or run-mask bit))
+            (when
+              (not (string.eq expected ""))
+              (set! fail-mask (bit-or fail-mask bit)))]
+          [_ (set! (array-ref leaves offset) -1)])))
+    (if (= run-mask 0)
       (ast.ast-expr-if
         (ast.ast-expr-binary (Eq) ordinal (tltest-int-expr -1))
-        (ast.ast-node-push
-          (Begin
-            (tltest-legacy-exprs-from
-              tests
-              (- (array-length tests) 1)
-              (ast.ast-expr-cons
-                (tltest-call-expr-id (tltest-protocol-call-id "legacy-status"))
-                (& (ast.ast-expr-list-new))))))
+        (tltest-call-expr-id (tltest-protocol-call-id "legacy-status"))
+        (tltest-int-expr 2))
+      (let
+        [legacy-name : i64 (ci.intern-generated-name "__tl_inline_legacy")]
+        [idx-name : i64 (ci.intern-generated-name "__tl_inline_idx")]
+        [status-name : i64 (ci.intern-generated-name "__tl_inline_status")]
+        [legacy-var : i64 (ast.ast-node-push (Var legacy-name))]
+        [idx-var : i64 (ast.ast-node-push (Var idx-name))]
+        [status-var : i64 (ast.ast-node-push (Var status-name))]
+        [bit-shift : i64
+          (if (= lo 0)
+            idx-var
+            (ast.ast-expr-binary (Sub) idx-var (tltest-int-expr lo)))]
+        [all-mask : i64 (- (shl 1 span) 1)]
+        [expects-fail : i64 (tltest-mask-bit-expr fail-mask bit-shift)]
+        [finish-call : i64
+          (ast.ast-expr-call
+            (ast.ast-node-push
+              (Var (tltest-protocol-call-id "finish-legacy-case!")))
+            (ast.ast-expr-cons
+              idx-var
+              (&
+                (ast.ast-expr-cons
+                  status-var
+                  (&
+                    (ast.ast-expr-cons expects-fail (& (ast.ast-expr-list-new))))))))]
+        [run-body-exprs : ast.AstExprList (ast.ast-expr-list-with-capacity 3)]
+        [while-cond : i64
+          (ast.ast-expr-if
+            legacy-var
+            (ast.ast-expr-binary
+              (And)
+              (ast.ast-expr-binary (Lt) idx-var (tltest-int-expr hi))
+              (ast.ast-node-push
+                (Unary
+                  (Not)
+                  (tltest-call-expr-id
+                    (tltest-protocol-call-id "legacy-halted?")))))
+            (ast.ast-node-push (Literal (Bool true))))]
+        [while-body : ast.AstExprList (ast.ast-expr-list-with-capacity 2)]
+        [let-body : ast.AstExprList (ast.ast-expr-list-with-capacity 2)]
+        [bindings : ast.AstLetBindingList
+          (ast.ast-let-binding-list-with-capacity 3)]
+        (ast.ast-expr-list-push
+          (&mut run-body-exprs)
+          (ast.ast-expr-if
+            legacy-var
+            (tltest-call-unary
+              (tltest-protocol-call-id "begin-legacy-case!")
+              idx-var)
+            (ast.ast-node-push (Literal (Unit)))))
+        (ast.ast-expr-list-push
+          (&mut run-body-exprs)
+          (ast.ast-node-push
+            (Set
+              status-name
+              (tltest-dispatch-tree-from idx-var (& leaves) lo 0 span))))
+        (ast.ast-expr-list-push
+          (&mut run-body-exprs)
+          (ast.ast-expr-if
+            legacy-var
+            finish-call
+            (ast.ast-node-push (Literal (Unit)))))
         (let
-          [leaves : (__tl_dyn-array i64)
-            (__tl_make-array i64 (array-length tests))]
-          (for [index (iterator.range 0 (array-length tests))]
-            (set!
-              (array-ref leaves index)
-              (match (& (array-ref tests index))
-                [(Case _ _ _ _ _ _ _ _ call (Run) _ _)
-                  (tltest-selected-case-expr call)]
-                [_ -1])))
-          (tltest-dispatch-tree ordinal (& leaves) 0 (array-length tests)))))))
+          [run-body : i64 (ast.ast-node-push (Begin run-body-exprs))]
+          [step-expr : i64
+            (if (= run-mask all-mask)
+              run-body
+              (ast.ast-expr-if
+                (ast.ast-expr-if
+                  legacy-var
+                  (tltest-mask-bit-expr run-mask bit-shift)
+                  (ast.ast-node-push (Literal (Bool true))))
+                run-body
+                (ast.ast-node-push (Literal (Unit)))))]
+          (ast.ast-expr-list-push (&mut while-body) step-expr))
+        (ast.ast-expr-list-push
+          (&mut while-body)
+          (ast.ast-expr-if
+            legacy-var
+            (ast.ast-node-push
+              (Set
+                idx-name
+                (ast.ast-expr-binary (Add) idx-var (tltest-int-expr 1))))
+            (ast.ast-node-push (Break))))
+        (ast.ast-expr-list-push
+          (&mut let-body)
+          (ast.ast-node-push (While while-cond while-body)))
+        (ast.ast-expr-list-push
+          (&mut let-body)
+          (ast.ast-expr-if
+            legacy-var
+            (tltest-call-expr-id (tltest-protocol-call-id "legacy-status"))
+            status-var))
+        (ast.ast-let-binding-list-push
+          (&mut bindings)
+          (ast.ast-let-binding-id
+            legacy-name
+            (Some (Bool))
+            (ast.ast-expr-binary (Eq) ordinal (tltest-int-expr -1))))
+        (ast.ast-let-binding-list-push
+          (&mut bindings)
+          (ast.ast-let-binding-id
+            idx-name
+            (Some (I64))
+            (ast.ast-expr-if legacy-var (tltest-int-expr lo) ordinal)))
+        (ast.ast-let-binding-list-push
+          (&mut bindings)
+          (ast.ast-let-binding-id status-name (Some (I64)) (tltest-int-expr 2)))
+        (ast.ast-expr-let bindings (ast.ast-node-push (Begin let-body)))))))
+
+(define (tltest-chunk-fn-id
+  [file-index : i64]
+  [level : i64]
+  [chunk-index : i64])
+  (:cold) : i64
+  (ci.intern-generated-name
+    (&
+      (str_cat.str-cat
+        "__tl_inline_f"
+        (string.int->string file-index)
+        "_l"
+        (string.int->string level)
+        "_c"
+        (string.int->string chunk-index)))))
+
+(define (tltest-chunk-fn-decl [fn-id : i64] [ordinal-name : i64] [body : i64])
+  (:cold) : ast.AstDecl
+  (ast.ast-decl-def-fn-id
+    fn-id
+    (ast.ast-param-cons
+      (& (ast.ast-param-id ordinal-name (I64) false))
+      (& (ast.ast-param-list-new)))
+    (I64)
+    body))
+
+(define (tltest-chunk-dispatch-tree
+  [selector : i64]
+  [chunks : (& (__tl_dyn-array InlineRunnerChunk))]
+  [lo : i64]
+  [hi : i64])
+  (:cold) : i64
+  (cond
+    [(>= lo hi) (tltest-int-expr 2)]
+    [(= (+ lo 1) hi) (tltest-call-unary (array-ref chunks lo).fn-id selector)]
+    [else
+      (let
+        [mid : i64 (+ lo (/ (- hi lo) 2))]
+        (ast.ast-expr-if
+          (ast.ast-expr-binary
+            (Lt)
+            selector
+            (tltest-int-expr (array-ref chunks mid).lo))
+          (tltest-chunk-dispatch-tree selector chunks lo mid)
+          (tltest-chunk-dispatch-tree selector chunks mid hi)))]))
+
+(define (tltest-branch-chunk-expr
+  [chunks : (& (__tl_dyn-array InlineRunnerChunk))]
+  [lo : i64]
+  [hi : i64]
+  [ordinal : i64])
+  (:cold) : i64
+  (let
+    [legacy-steps : ast.AstExprList
+      (ast.ast-expr-list-with-capacity (+ (- hi lo) 1))]
+    (for [index (iterator.range lo hi)]
+      (let
+        [call-chunk : i64
+          (ast.ast-node-push
+            (Begin
+              (ast.ast-expr-cons
+                (tltest-call-unary
+                  (array-ref chunks index).fn-id
+                  (tltest-int-expr -1))
+                (&
+                  (ast.ast-expr-cons
+                    (ast.ast-node-push (Literal (Unit)))
+                    (& (ast.ast-expr-list-new)))))))]
+        (ast.ast-expr-list-push
+          (&mut legacy-steps)
+          (ast.ast-expr-if
+            (tltest-call-expr-id (tltest-protocol-call-id "legacy-halted?"))
+            (ast.ast-node-push (Literal (Unit)))
+            call-chunk))))
+    (ast.ast-expr-list-push
+      (&mut legacy-steps)
+      (tltest-call-expr-id (tltest-protocol-call-id "legacy-status")))
+    (ast.ast-expr-if
+      (ast.ast-expr-binary (Eq) ordinal (tltest-int-expr -1))
+      (ast.ast-node-push (Begin legacy-steps))
+      (tltest-chunk-dispatch-tree ordinal chunks lo hi))))
+
+(define (tltest-build-file-runner
+  [tests : (& (__tl_dyn-array InlineTest))]
+  [file-index : i64])
+  (:cold) : InlineFileRunner
+  (let
+    [count : i64 (array-length tests)]
+    [ordinal-name : i64 (ci.intern-generated-name "__tl_inline_ordinal")]
+    [ordinal : i64 (ast.ast-node-push (Var ordinal-name))]
+    [selected : i64
+      (tltest-call-expr-id (tltest-protocol-call-id "selected-ordinal"))]
+    (if (<= count tltest-runner-chunk-size)
+      (FileRunner
+        (ast.ast-decl-list-new)
+        (tltest-select-local
+          ordinal-name
+          selected
+          (tltest-leaf-chunk-expr tests ordinal 0 count)))
+      (let
+        [helpers : ast.AstDeclList (ast.ast-decl-list-new)]
+        [chunks : (__tl_dyn-array InlineRunnerChunk)
+          (__tl_make-array InlineRunnerChunk 0)]
+        [start : i64 0]
+        [chunk-idx : i64 0]
+        (while (< start count)
+          (let
+            [end : i64
+              (if (< (+ start tltest-runner-chunk-size) count)
+                (+ start tltest-runner-chunk-size)
+                count)]
+            [fn-id : i64 (tltest-chunk-fn-id file-index 0 chunk-idx)]
+            (ast.ast-decl-list-push
+              (&mut helpers)
+              (tltest-chunk-fn-decl
+                fn-id
+                ordinal-name
+                (tltest-leaf-chunk-expr tests ordinal start end)))
+            (__tl_array-push! chunks (InlineRunnerChunk fn-id start end))
+            (set! start end)
+            (+= chunk-idx 1)))
+        (let
+          [level : i64 1]
+          (while (> (array-length chunks) tltest-runner-chunk-size)
+            (let
+              [chunk-count : i64 (array-length chunks)]
+              [next-chunks : (__tl_dyn-array InlineRunnerChunk)
+                (__tl_make-array InlineRunnerChunk 0)]
+              [group-start : i64 0]
+              [group-idx : i64 0]
+              (while (< group-start chunk-count)
+                (let
+                  [group-end : i64
+                    (if (< (+ group-start tltest-runner-chunk-size) chunk-count)
+                      (+ group-start tltest-runner-chunk-size)
+                      chunk-count)]
+                  [fn-id : i64 (tltest-chunk-fn-id file-index level group-idx)]
+                  [range-lo : i64 (array-ref chunks group-start).lo]
+                  [range-hi : i64 (array-ref chunks (- group-end 1)).hi]
+                  (ast.ast-decl-list-push
+                    (&mut helpers)
+                    (tltest-chunk-fn-decl
+                      fn-id
+                      ordinal-name
+                      (tltest-branch-chunk-expr
+                        (& chunks)
+                        group-start
+                        group-end
+                        ordinal)))
+                  (__tl_array-push!
+                    next-chunks
+                    (InlineRunnerChunk fn-id range-lo range-hi))
+                  (set! group-start group-end)
+                  (+= group-idx 1)))
+              (set! chunks next-chunks)
+              (+= level 1))))
+        (FileRunner
+          helpers
+          (tltest-select-local
+            ordinal-name
+            selected
+            (tltest-branch-chunk-expr
+              (& chunks)
+              0
+              (array-length chunks)
+              ordinal)))))))
 
 (define (tltest-executable-main [body : i64])
   (:cold) : ast.AstDecl
@@ -1722,32 +1976,44 @@
 
 (define (tltest-main-decls [tests : (& tests (__tl_dyn-array InlineTest))])
   (:cold) : ast.AstDeclList
-  (ast.ast-decl-list-prepend-builder
-    (ast.ast-decl-module-id (tltest-empty-name-id))
-    (ast.ast-decl-list-prepend-builder
-      (tltest-runtime-import)
-      (ast.ast-decl-list-prepend-builder
-        (tltest-executable-main
-          (ast.ast-expr-if
-            (ast.ast-expr-binary
-              (Eq)
-              (tltest-call-expr-id (tltest-protocol-call-id "selected-file"))
-              (tltest-int-expr 0))
-            (tltest-file-runner-expr tests)
-            (tltest-int-expr 2)))
-        (ast.ast-decl-list-new)))))
+  (match (tltest-build-file-runner tests 0)
+    [(FileRunner helper-decls runner-expr)
+      (let
+        [out : ast.AstDeclList
+          (ast.ast-decl-list-with-capacity
+            (+ 3 (ast.ast-decl-list-len (& helper-decls))))]
+        (ast.ast-decl-list-push
+          (&mut out)
+          (ast.ast-decl-module-id (tltest-empty-name-id)))
+        (ast.ast-decl-list-push (&mut out) (tltest-runtime-import))
+        (ast.ast-decl-list-append-from (&mut out) (& helper-decls) 0)
+        (ast.ast-decl-list-push
+          (&mut out)
+          (tltest-executable-main
+            (ast.ast-expr-if
+              (ast.ast-expr-binary
+                (Eq)
+                (tltest-call-expr-id (tltest-protocol-call-id "selected-file"))
+                (tltest-int-expr 0))
+              runner-expr
+              (tltest-int-expr 2))))
+        out)]))
 
-(define (tltest-main-paths [source : (& str)])
+(define (tltest-harness-main-paths [source : (& str)] [count : i64])
   (:cold) : ast.AstDeclPathList
   (let
-    [paths : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity 3)]
-    (for [_index (iterator.range 0 3)]
+    [paths : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity count)]
+    (for [_index (iterator.range 0 count)]
       (ast.ast-decl-path-list-push-with-owner-and-provenance-id
         (&mut paths)
         (string.copy source)
         cbi.compiler-builtin-id-fix-empty
         (tltest-generated-harness-provenance-id)))
     paths))
+
+(define (tltest-main-paths [source : (& str)])
+  (:cold) : ast.AstDeclPathList
+  (tltest-harness-main-paths source 3))
 
 ;; DECLS, then each test's module switch and private function, then TAIL.
 (define (tltest-with-test-decls
@@ -2661,16 +2927,15 @@
     [(Collect runtime-decls runtime-paths tests)
       (let
         [count : i64 (array-length tests)]
+        [main-decls : ast.AstDeclList (tltest-main-decls (& tests))]
+        [main-count : i64 (ast.ast-decl-list-len (& main-decls))]
         (Harness
           (ast.ast-program
-            (tltest-with-test-decls
-              (& runtime-decls)
-              (& tests)
-              (tltest-main-decls (& tests))))
+            (tltest-with-test-decls (& runtime-decls) (& tests) main-decls))
           (tltest-with-test-paths
             (& runtime-paths)
             (& tests)
-            (tltest-main-paths source))
+            (tltest-harness-main-paths source main-count))
           count
           tests))]))
 
@@ -3129,7 +3394,6 @@
     (if (and allow-prebuilt (not (tltest-stdlib-source-path? entry-path)))
       (match (driver.compiler-driver-open-tli-catalog-for-session!
         (& load-state)
-        false
         target
         stdlib-roots
         (tltest-stdlib-tli-cfgs cfgs)
@@ -8687,9 +8951,10 @@
             (set!
               (array-ref leaves index)
               (tltest-call-expr-id (array-ref runner-ids index))))
-          (tltest-dispatch-tree
+          (tltest-dispatch-tree-from
             (ast.ast-node-push (Var name))
             (& leaves)
+            0
             0
             file-count))))))
 
@@ -8801,18 +9066,35 @@
               (clone-inline-test (& (array-ref all-tests t))))
             (set! t (array-ref next-tests t)))
           (tltest-shuffle-tests! (&mut file-tests) invocation)
-          (let
-            [runner-id : i64
-              (ci.intern-generated-name
-                (& (str_cat.str-cat "__tl_inline_file_" (string.int->string f))))]
-            (set! (array-ref runner-ids f) runner-id)
-            (ast.ast-decl-list-push
-              (&mut harness-decls)
-              (ast.ast-decl-def-fn-id
-                runner-id
-                (ast.ast-param-list-new)
-                (I64)
-                (tltest-file-runner-expr (& file-tests)))))
+          (match (tltest-build-file-runner (& file-tests) f)
+            [(FileRunner helper-decls runner-expr)
+              (let
+                [helper-count : i64 (ast.ast-decl-list-len (& helper-decls))]
+                (ast.ast-decl-list-append-from
+                  (&mut harness-decls)
+                  (& helper-decls)
+                  0)
+                (for [_h (iterator.range 0 helper-count)]
+                  (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                    (&mut harness-paths)
+                    (string.copy (& file-source))
+                    cbi.compiler-builtin-id-fix-empty
+                    (tltest-generated-harness-provenance-id)))
+                (let
+                  [runner-id : i64
+                    (ci.intern-generated-name
+                      (&
+                        (str_cat.str-cat
+                          "__tl_inline_file_"
+                          (string.int->string f))))]
+                  (set! (array-ref runner-ids f) runner-id)
+                  (ast.ast-decl-list-push
+                    (&mut harness-decls)
+                    (ast.ast-decl-def-fn-id
+                      runner-id
+                      (ast.ast-param-list-new)
+                      (I64)
+                      runner-expr))))])
           (set! (array-ref per-file-tests f) file-tests)
           (ast.ast-decl-path-list-push-with-owner-and-provenance-id
             (&mut harness-paths)

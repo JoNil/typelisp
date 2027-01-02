@@ -750,6 +750,8 @@
   0)
 (define semantic-facts-test-coverage-shape-ok : bool
   false)
+(define semantic-facts-test-coverage-opaque-omitted : bool
+  false)
 
 (define (semantic-facts-test-coverage-consumer
   [_context : i64]
@@ -795,13 +797,20 @@
               (set! shape (str_cat.str-cat shape ")"))))))
       (set!
         semantic-facts-test-coverage-shape-ok
-        (string.eq (& shape) "0;Pair:P(1 1),Empty();Src:Original(),Mated()")))))
+        (string.eq (& shape) "0;Pair:P(1 1),Empty();Src:Original(),Mated()"))
+      (set!
+        semantic-facts-test-coverage-opaque-omitted
+        (string.eq (& shape) "0;Wrap:W(-1)")))))
 
 ;; Check `source` with every position of `line` listed as a scrutinee start,
 ;; or none.
-(define (semantic-facts-test-coverage-source [source : String] [line : i64]) : bool
+(define (semantic-facts-test-coverage-source-at
+  [path : (& str)]
+  [source : String]
+  [line : i64]) : bool
   (set! semantic-facts-test-coverage-count 0)
   (set! semantic-facts-test-coverage-shape-ok false)
+  (set! semantic-facts-test-coverage-opaque-omitted false)
   (let
     [owner : arena.Arena (arena.make)]
     [_next-job : unit (check.compiler-check-reset-interns!)]
@@ -814,9 +823,7 @@
     [result : check.ResultCompilerCheck
       (facts.compiler-check-semantic-request
         (facts.CompilerSemanticCheckRequest
-          (check.CompilerSemanticCheckInput.Source
-            "semantic_facts_coverage_test.tl"
-            source)
+          (check.CompilerSemanticCheckInput.Source (string.copy path) source)
           (roots.new)
           (check.compiler-check-language-cfgs)
           (tc.tc-serial-job-state)
@@ -836,6 +843,12 @@
     (match result
       [(check.ResultCompilerCheck.Ok _ _) true]
       [(check.ResultCompilerCheck.Err _ _) false])))
+
+(define (semantic-facts-test-coverage-source [source : String] [line : i64]) : bool
+  (semantic-facts-test-coverage-source-at
+    "semantic_facts_coverage_test.tl"
+    source
+    line))
 
 (test
   semantic-facts-match-scrutinee-coverage-is-opt-in
@@ -1037,17 +1050,17 @@
     (check-source-coverage (string.copy (& wider)) 0 true)
     (check-source-coverage
       (str_cat.str-cat "(module payload\n" (& local) ")")
-      0
+      4
       false)
     (check-source-coverage
       (str_cat.str-cat "(module payload)\n" (& local))
-      0
+      4
       false)
     (check-source-coverage
       (str_cat.str-cat
         "(defmacro (enter) : Decls `(begin (module payload)))\n(enter)\n"
         (& local))
-      0
+      5
       false)
     (check-source-coverage
       (str_cat.str-cat "(module inner\n" wider ")\n" (& local))
@@ -1064,7 +1077,7 @@
 (enter)\n"
         generated
         (& local))
-      0
+      8
       false)
     (check-source-coverage local 3 true)
     (check-entry-coverage
@@ -1074,11 +1087,12 @@
     (check-entry-coverage
       "target/exp/coverage-sources/diff_alias.tl"
       diff-alias
-      0)))
+      5)))
 
 (test
   semantic-facts-coverage-before-a-module-header
-  ;; The header names the whole file (#13335), wherever it is written.
+  ;; The header names the whole file (#13335), wherever it is written, and
+  ;; payload types resolve in that declaring module.
   (check-entry-coverage
     "payload.tl"
     "(defenum Src (Left) (Right))
@@ -1086,7 +1100,7 @@
 (define (f [x : Pair]) : i64 (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]))
 (module tail)
 (define (tail) : i64 42)"
-    0))
+    3))
 
 (define (check-batch-pair-coverage
   [payload : String]
@@ -1166,27 +1180,26 @@
     [local (str_cat.str-cat "(defenum Src (Left) (Right))\n" (& pair))]
     [use-f "(define (use [x : payload.Pair]) : i64 (payload.f x))"]
     [use-t "(define (use) : i64 (payload.t))"]
-    ;; 1a: macro-emitted `(module payload)` must not leak into `main.tl`.
+    ;; 1a: macro-emitted `(module payload)` resolves in `payload` and does not leak into `main.tl`.
     (check-batch-pair-coverage
       (str_cat.str-cat
         "(defmacro (enter) : Decls `(begin (module payload)))\n(enter)\n"
         (& local))
       use-f
-      0)
-    ;; 1b: repeated macro `(enter) (enter)` must not toggle back to file-root.
+      5)
+    ;; 1b: repeated macro `(enter) (enter)` resolves in `payload`.
     (check-batch-pair-coverage
       (str_cat.str-cat
         "(defmacro (enter) : Decls `(begin (module payload)))\n(enter)\n(enter)\n"
         (& local))
       use-f
-      0)
+      6)
     ;; 2: a header names the declarations before it too (#13335).
     (check-batch-pair-coverage
       (str_cat.str-cat (& local) "\n(module payload)\n(define (t) : i64 42)")
       use-t
-      0)
-    ;; 3: same-named `(module payload ...)` preserves file-root bare imports/aliases/wildcards and nested bodies,
-    ;; while rejecting different file-root enums, and restores file-root after body close.
+      3)
+    ;; 3: same-named `(module payload ...)` and nested bodies resolve in each declaring module.
     (check-batch-pair-coverage
       (str_cat.str-cat
         "(import flaglib.Src)\n(module payload\n(import flaglib.Src)\n"
@@ -1221,14 +1234,14 @@
         (& pair)
         "\n))")
       use-t
-      0)
+      7)
     (check-batch-pair-coverage
       (str_cat.str-cat
         "(defenum Src (Left) (Right))\n(module payload\n(define (t) : i64 1)\n(module inner\n(import flaglib.Src)\n"
         (& pair)
         "\n))")
       use-t
-      0)
+      7)
     (check-batch-pair-coverage
       (str_cat.str-cat "(module payload (defenum Keep (K) (M)))\n" (& local))
       use-f
@@ -1243,7 +1256,7 @@
     (check-batch-pair-coverage
       (str_cat.str-cat "(cfg (not test) (module payload\n" (& local) "))")
       use-f
-      0)
+      4)
     ;; 5: the file's root resumes after an expansion and after an import.
     (check-batch-pair-coverage
       (str_cat.str-cat
@@ -1277,7 +1290,7 @@
     (check-batch-pair-coverage
       (str_cat.str-cat "(module payload\n" (& local) ")")
       use-f
-      0)))
+      4)))
 
 (test
   semantic-facts-coverage-uses-the-test-phase-module
@@ -1348,9 +1361,9 @@
         false)
       (check-source-coverage
         (str_cat.str-cat "(module payload)\n" (& budget))
-        514
+        0
         false)
-      (check-entry-coverage "stdlib/payload.tl" (string.copy (& budget)) 513)
+      (check-entry-coverage "stdlib/payload.tl" (string.copy (& budget)) 0)
       (check-entry-coverage
         "stdlib/tests/payload.tl"
         (string.copy (& budget))
@@ -1362,13 +1375,208 @@
         "target/exp/coverage-sources/custom_stdlib/payload.tl"
         (string.copy (& budget))
         (& custom-roots)
-        513)
+        0)
       (check-entry-coverage
         "payload.tl"
         (str_cat.str-cat
           "(defmacro (enter) : Decls `(begin (module next)))\n(enter)\n"
           budget)
-        515))))
+        0))))
+
+(test
+  semantic-facts-coverage-declaring-module-scopes
+  (load.compiler-load-test-mkdir "target/exp")
+  (load.compiler-load-test-mkdir "target/exp/coverage-sources")
+  (load_tests.compiler-load-write-file-text
+    "target/exp/coverage-sources/narrow_flag.tl"
+    "(defenum Flag (Left) (Right))")
+  (load_tests.compiler-load-write-file-text
+    "target/exp/coverage-sources/wide_flag.tl"
+    "(defenum Flag (Left) (Right) (Middle))")
+  (load_tests.compiler-load-write-file-text
+    "target/exp/coverage-sources/hdr_mod.tl"
+    "(module hdr_mod)
+(defenum Src (Left) (Right))
+(defenum Pair (P Src Src))
+(defenum WideSrc (WLeft) (WRight) (WMid))
+(defenum WidePair (WP WideSrc WideSrc))")
+  (load_tests.compiler-load-write-file-text
+    "target/exp/coverage-sources/priv_mod.tl"
+    "(module priv_mod)
+(defenum Secret (:opaque) (Left) (Right))
+(defenum Pair (P Secret Secret))
+(defenum Wrap (:lifetimes a) (W (& a Secret)))")
+  (let
+    [pair
+      "(defenum Pair (P Src Src))
+(define (f [x : Pair]) : i64 (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]))"]
+    ;; Header-module: local covered arm and wider negative case.
+    (check-entry-coverage
+      "target/exp/coverage-sources/hdr_local.tl"
+      (str_cat.str-cat
+        "(module hdr_local)\n(defenum Src (Left) (Right))\n"
+        (& pair))
+      4)
+    (check-entry-coverage
+      "target/exp/coverage-sources/hdr_wide.tl"
+      (str_cat.str-cat
+        "(module hdr_wide)\n(defenum Src (Left) (Right) (Middle))\n"
+        (& pair))
+      0)
+    ;; Cross-module match resolves payload enum in the imported enum's declaring module.
+    (check-entry-coverage
+      "target/exp/coverage-sources/hdr_caller_hit.tl"
+      "(import hdr_mod)
+(define (f [x : hdr_mod.Pair]) : i64
+  (match x
+    [(hdr_mod.Pair.P (hdr_mod.Src.Left) _) 1]
+    [(hdr_mod.Pair.P (hdr_mod.Src.Right) _) 2]
+    [(hdr_mod.Pair.P _ (hdr_mod.Src.Left)) 3]
+    [(hdr_mod.Pair.P _ _) 4]))"
+      6)
+    (check-entry-coverage
+      "target/exp/coverage-sources/hdr_caller_miss.tl"
+      "(import hdr_mod)
+(define (f [x : hdr_mod.WidePair]) : i64
+  (match x
+    [(hdr_mod.WidePair.WP (hdr_mod.WideSrc.WLeft) _) 1]
+    [(hdr_mod.WidePair.WP (hdr_mod.WideSrc.WRight) _) 2]
+    [(hdr_mod.WidePair.WP _ (hdr_mod.WideSrc.WLeft)) 3]
+    [(hdr_mod.WidePair.WP _ _) 4]))"
+      0)
+    ;; Alias: dotted module alias, wildcard import, and conflicting root vs inner alias.
+    (check-entry-coverage
+      "target/exp/coverage-sources/alias_dotted.tl"
+      "(module alias_dotted)
+(import narrow_flag as fl)
+(defenum Pair (P fl.Flag fl.Flag))
+(define (f [x : Pair]) : i64 (match x [(P (fl.Flag.Left) _) 1] [(P (fl.Flag.Right) _) 2] [(P _ (fl.Flag.Left)) 3] [(P _ _) 4]))"
+      4)
+    (check-entry-coverage
+      "target/exp/coverage-sources/alias_wild.tl"
+      "(module alias_wild)
+(import narrow_flag.*)
+(defenum Pair (P Flag Flag))
+(define (f [x : Pair]) : i64 (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]))"
+      4)
+    ;; Root has 2-variant Src, inner aliases 3-variant Flag as Src: must NOT false-warn.
+    (check-entry-coverage
+      "target/exp/coverage-sources/alias_inner_wider.tl"
+      (str_cat.str-cat
+        "(defenum Src (Left) (Right))\n(module inner\n(import wide_flag.Flag as Src)\n"
+        (& pair)
+        "\n)")
+      0)
+    ;; Root has 3-variant Src, inner aliases 2-variant Flag as Src: MUST warn.
+    (check-entry-coverage
+      "target/exp/coverage-sources/alias_inner_narrower.tl"
+      (str_cat.str-cat
+        "(defenum Src (Left) (Right) (Middle))\n(module inner\n(import narrow_flag.Flag as Src)\n"
+        (& pair)
+        "\n)")
+      5)
+    ;; Nested modules: outer and inner each resolve payload names in their own module.
+    (check-entry-coverage
+      "target/exp/coverage-sources/nested_inner_hit.tl"
+      (str_cat.str-cat
+        "(module outer
+(defenum Src (Left) (Right) (Middle))
+(module inner
+(defenum Src (Left) (Right))
+"
+        (& pair)
+        "\n))")
+      6)
+    (check-entry-coverage
+      "target/exp/coverage-sources/nested_inner_miss.tl"
+      (str_cat.str-cat
+        "(module outer
+(defenum Src (Left) (Right))
+(module inner
+(defenum Src (Left) (Right) (Middle))
+"
+        (& pair)
+        "\n))")
+      0)
+    ;; Private (:opaque) enum: visible inside its own module and module family,
+    ;; skipped outside its family.
+    (check-entry-coverage
+      "target/exp/coverage-sources/priv_own.tl"
+      "(module priv_own)
+(defenum Secret (:opaque) (Left) (Right))
+(defenum Pair (P Secret Secret))
+(define (f [x : Pair]) : i64 (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]))"
+      4)
+    (check-entry-coverage
+      "target/exp/coverage-sources/priv_child.tl"
+      "(module priv_mod.child)
+(import priv_mod)
+(define (f [x : priv_mod.Pair]) : i64
+  (match x
+    [(priv_mod.Pair.P (priv_mod.Secret.Left) _) 1]
+    [(priv_mod.Pair.P (priv_mod.Secret.Right) _) 2]
+    [(priv_mod.Pair.P _ (priv_mod.Secret.Left)) 3]
+    [(priv_mod.Pair.P _ _) 4]))"
+      7)
+    (check-entry-coverage
+      "target/exp/coverage-sources/priv_foreign.tl"
+      "(import priv_mod)
+(define (f [x : (& a (priv_mod.Wrap a))]) : i64
+  (match x
+    [(priv_mod.Wrap.W _) 1]
+    [_ 2]))"
+      5)
+    (test.assert-true
+      (semantic-facts-test-coverage-source-at
+        "target/exp/coverage-sources/priv_foreign.tl"
+        "(import priv_mod)
+(define (f [x : (& a (priv_mod.Wrap a))]) : i64
+  (match x
+    [(priv_mod.Wrap.W _) 1]
+    [_ 2]))"
+        3)
+      "foreign opaque payload fixture checks")
+    (test.assert-true
+      semantic-facts-test-coverage-opaque-omitted
+      "foreign (:opaque) payload enum is omitted from coverage table")
+    ;; Generic (comptime-generated) enum: stdlib.option and custom module macro.
+    (check-entry-coverage
+      "target/exp/coverage-sources/generic_option_hit.tl"
+      "(import stdlib.option)
+(defenum Color (Red) (Blue))
+(import (option.option Color) as opt_color)
+(define (f [x : opt_color.Option]) : i64
+  (match x
+    [(Some (Red)) 1]
+    [(Some (Blue)) 2]
+    [(Some _) 3]
+    [_ 4]))"
+      8)
+    (check-entry-coverage
+      "target/exp/coverage-sources/generic_option_miss.tl"
+      "(import stdlib.option)
+(defenum Color (Red) (Blue) (Green))
+(import (option.option Color) as opt_color)
+(define (f [x : opt_color.Option]) : i64
+  (match x
+    [(Some (Red)) 1]
+    [(Some (Blue)) 2]
+    [(Some _) 3]
+    [_ 4]))"
+      0)
+    (check-entry-coverage
+      "target/exp/coverage-sources/generic_header_hit.tl"
+      "(module gen_user)
+(import stdlib.option)
+(defenum Color (Red) (Blue))
+(import (option.option Color) as opt_color)
+(define (f [x : opt_color.Option]) : i64
+  (match x
+    [(Some (Red)) 1]
+    [(Some (Blue)) 2]
+    [(Some _) 3]
+    [_ 4]))"
+      9)))
 
 ;; The reborrow facts of the last reborrow check, one per argument span (a
 ;; borrow checked more than once records a fact per check): how many spans

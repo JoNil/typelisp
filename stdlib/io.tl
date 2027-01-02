@@ -1041,10 +1041,11 @@
         (byte_buf.bytes-data contents)
         (byte_buf.bytes-length contents)))))
 
-;: Print lock cells: a lock word per stream, then a Windows semaphore for each.
-;: The literal is static data, so a program that only prints runs no startup code.
-(define print-locks : (Array i64 4)
-  (array 0 0 0 0))
+;: Print lock cells: one zero-initialized lock word per stream. On Windows each
+;: is an SRWLOCK; on Linux a futex word. The literal is static data, so a program
+;: that only prints runs no startup code.
+(define print-locks : (Array i64 2)
+  (array 0 0))
 
 ;: Write the whole output of one print call. On an error exit with status 134 if
 ;: `exit?`, else return the host status code.
@@ -1069,13 +1070,13 @@
             (bit-and fd 1))]
         (cfg
           windows
-          (io-win-hold! word (ptr-offset word 2) true)
+          (io-win-acquire-srw-exclusive word)
           (io_core.io-word-lock! word))
         (let
           [status : i64 (write-string-fd-status fd text)]
           (cfg
             windows
-            (io-win-hold! word (ptr-offset word 2) false)
+            (io-win-release-srw-exclusive word)
             (io_core.io-word-unlock! word))
           status)))))
 
@@ -3081,10 +3082,8 @@
 ;; Bytes leave the buffer only by copy, and `(:opaque)` keeps other modules out.
 ;: Stdin read-ahead state. All zero is an unused buffer.
 (defstruct StdinBuffer
-  ;; Lock word: on Windows it counts the holder and the waiters.
+  ;; Lock cell: a zero-initialized Windows SRWLOCK or Linux futex word.
   (lock i64 (:opaque))
-  ;; Windows semaphore handle, or 0 until the lock is first contended.
-  (semaphore i64 (:opaque))
   ;; 1 once a read reported end of input. Never cleared. The buffer is empty.
   (eof i64 (:opaque))
   ;; Address of 65536 bytes, a full default Linux pipe, or 0 before first use.
@@ -3095,72 +3094,18 @@
 
 ;: The shared stdin buffer.
 (define stdin-buffer : StdinBuffer
-  (StdinBuffer 0 0 0 (cast 0 : u64) 0 0))
+  (StdinBuffer 0 0 (cast 0 : u64) 0 0))
 
-;: Windows kernel32 semaphore bindings of `io-win-hold!`.
+;: Windows kernel32 exclusive SRW lock bindings of the stdin and print locks.
 (cfg
   windows
   (unsafe
-    (extern (io-win-create-semaphore
-      [security : i64]
-      [initial : i32]
-      [maximum : i32]
-      [name : i64]) : i64 (:symbol "CreateSemaphoreA"))))
+    (extern (io-win-acquire-srw-exclusive [lock : (MutPtr i64)]) : unit (:symbol "AcquireSRWLockExclusive"))))
 
 (cfg
   windows
   (unsafe
-    (extern (io-win-release-semaphore
-      [handle : i64]
-      [count : i32]
-      [previous : i64]) : i32 (:symbol "ReleaseSemaphore"))))
-
-(cfg
-  windows
-  (unsafe
-    (extern (io-win-wait [handle : i64] [ms : u32]) : u32 (:symbol "WaitForSingleObject"))))
-
-;: Acquire (`held`) or release the Windows lock in `word`, sleeping while another
-;: thread holds it. The uncontended path is one atomic add. Under contention a
-;: waiter sleeps on a semaphore and the releaser posts it, which makes the waiter
-;: the holder. The semaphore counts, so a post that comes before the waiter sleeps
-;: is kept for it. Either side can need it first: one publishes its handle in
-;: `cell`, which then lives as long as the process, and the other closes its own.
-;: A failure panics, because going on without the lock would be a data race. That
-;: covers a failed creation: no semaphore call accepts the 0 handle. `panic`
-;: prints without a lock.
-;: Unsafe: both cells must be zero-initialized, outlive every user and serve only
-;: this lock, which has the rules of `io_core.io-word-lock!`.
-(cfg
-  windows
-  (unsafe
-    (define (io-win-hold!
-      [word : (MutPtr i64)]
-      [cell : (MutPtr i64)]
-      [held : bool]) : unit
-      (unsafe
-        (when
-          (if held
-            (> (atomic-fetch-add! word 1) 0)
-            (> (atomic-fetch-add! word -1) 1))
-          (when
-            (= (atomic-load cell) 0)
-            (let
-              [made : i64 (io-win-create-semaphore 0 0 2147483647 0)]
-              (when
-                (!= (atomic-cas! cell 0 made) 0)
-                (let
-                  [_closed : i32 (io-win-close-handle made)]
-                  unit))))
-          (unless
-            (if held
-              (=
-                (io-win-wait (atomic-load cell) (cast 4294967295 : u32))
-                (cast 0 : u32))
-              (!=
-                (io-win-release-semaphore (atomic-load cell) (cast 1 : i32) 0)
-                (cast 0 : i32)))
-            (panic "tl: stdio lock failed\n")))))))
+    (extern (io-win-release-srw-exclusive [lock : (MutPtr i64)]) : unit (:symbol "ReleaseSRWLockExclusive"))))
 
 ;: Acquire (`held`) or release the stdin lock.
 (unsafe
@@ -3170,7 +3115,9 @@
         [word : (MutPtr i64) (ptr-addr-of stdin-buffer.lock)]
         (cfg
           windows
-          (io-win-hold! word (ptr-addr-of stdin-buffer.semaphore) held)
+          (if held
+            (io-win-acquire-srw-exclusive word)
+            (io-win-release-srw-exclusive word))
           (if held
             (io_core.io-word-lock! word)
             (io_core.io-word-unlock! word)))))))

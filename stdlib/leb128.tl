@@ -33,6 +33,7 @@
 ;#         (leb128.decode-unsigned (& bytes) 0 (array-length bytes)).value))))
 ;# ```
 (import stdlib.byte_buf_core)
+(cfg test (import stdlib.string))
 (cfg test (import stdlib.test))
 
 ;: The longest encoding of a 64-bit value, in bytes.

@@ -1505,16 +1505,141 @@
       (if (string.eq nominal-module "")
         `(begin)
         `(import ,(comptime.expr-var nominal-module)))]
+    ;; Encode-only nested imports: follow struct fields and composite payloads
+    ;; without emitting decode-only enum source imports.
+    [types : comptime.ExprList (comptime.expr-list-empty)]
+    [aliases : comptime.ExprList (comptime.expr-list-empty)]
+    [type-count : i64 0]
+    [cursor : i64 0]
+    [declarations : comptime.Expr `(begin)]
+    (let
+      [field-index : i64 0]
+      (while (< field-index (struct-field-count T))
+        (let
+          [field-type : comptime.Expr (struct-field-type T field-index)]
+          [field-alias : String
+            (comptime.string-append
+              "__serialize_nested_f"
+              (comptime.int->string field-index))]
+          (set!
+            types
+            (comptime.expr-list-cons (comptime.type-expr field-type) types))
+          (set!
+            aliases
+            (comptime.expr-list-cons (comptime.expr-string field-alias) aliases))
+          (set! type-count (+ type-count 1)))
+        (set! field-index (+ field-index 1))))
+    (while (< cursor type-count)
+      (let
+        [index : i64 (- (- type-count 1) cursor)]
+        [value-type : comptime.Expr (comptime.expr-list-type-nth types index)]
+        [alias : String
+          (comptime.expr-string-value (comptime.expr-list-nth aliases index))]
+        [kind : String (type-kind value-type)]
+        (if (string.eq kind "struct")
+          (set!
+            declarations
+            `(begin
+              ,declarations
+              (import (stdlib.serialize.encoder ,format-module-expr ,value-type) as ,(comptime.expr-var
+                alias))))
+          (if (if (string.eq kind "array")
+            true
+            (if (string.eq kind "dyn-array")
+              true
+              (string.eq kind "box")))
+            (let
+              [box? : bool (string.eq kind "box")]
+              [element-type : comptime.Expr
+                (if box?
+                  (box-element-type value-type)
+                  (array-element-type value-type))]
+              [element-alias : String
+                (comptime.string-append
+                  alias
+                  (if box?
+                    "_box"
+                    "_elem"))]
+              (set!
+                types
+                (comptime.expr-list-cons
+                  (comptime.type-expr element-type)
+                  types))
+              (set!
+                aliases
+                (comptime.expr-list-cons
+                  (comptime.expr-string element-alias)
+                  aliases))
+              (set! type-count (+ type-count 1)))
+            (if (string.eq kind "tuple")
+              (let
+                [element-count : i64 (tuple-element-count value-type)]
+                [element-index : i64 0]
+                (while (< element-index element-count)
+                  (let
+                    [element-type : comptime.Expr
+                      (tuple-element-type value-type element-index)]
+                    [element-alias : String
+                      (comptime.string-append
+                        (comptime.string-append alias "_tuple_")
+                        (comptime.int->string element-index))]
+                    (set!
+                      types
+                      (comptime.expr-list-cons
+                        (comptime.type-expr element-type)
+                        types))
+                    (set!
+                      aliases
+                      (comptime.expr-list-cons
+                        (comptime.expr-string element-alias)
+                        aliases))
+                    (set! type-count (+ type-count 1)))
+                  (set! element-index (+ element-index 1))))
+              (if (string.eq kind "enum")
+                (let
+                  [variant-count : i64 (enum-variant-count value-type)]
+                  [variant-index : i64 0]
+                  (while (< variant-index variant-count)
+                    (let
+                      [payload-count : i64
+                        (enum-variant-payload-count value-type variant-index)]
+                      [payload-index : i64 0]
+                      (while (< payload-index payload-count)
+                        (let
+                          [payload-type : comptime.Expr
+                            (enum-variant-payload-type
+                              value-type
+                              variant-index
+                              payload-index)]
+                          [payload-alias : String
+                            (comptime.string-append
+                              (comptime.string-append
+                                (comptime.string-append
+                                  (comptime.string-append alias "_variant_")
+                                  (comptime.int->string variant-index))
+                                "_payload_")
+                              (comptime.int->string payload-index))]
+                          (set!
+                            types
+                            (comptime.expr-list-cons
+                              (comptime.type-expr payload-type)
+                              types))
+                          (set!
+                            aliases
+                            (comptime.expr-list-cons
+                              (comptime.expr-string payload-alias)
+                              aliases))
+                          (set! type-count (+ type-count 1)))
+                        (set! payload-index (+ payload-index 1))))
+                    (set! variant-index (+ variant-index 1))))
+                unit))))
+        (set! cursor (+ cursor 1))))
     `(begin
       (module ,module-name-expr)
       (import stdlib.serialize)
       (import ,format-module-expr as __serialize_format)
       ,constructor-import
-      (stdlib.serialize.nested-imports
-        ,format-module-expr
-        stdlib.serialize.encoder
-        ,T
-        0)
+      ,declarations
       (define (encode-ref [value : (& value ,T)]) : __serialize_format.Value
         (,object-finish-hook
           (stdlib.serialize.encode-fields ,format-module-expr ,T 0 value)))

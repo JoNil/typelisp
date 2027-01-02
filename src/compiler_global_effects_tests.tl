@@ -233,3 +233,88 @@
         (< (array-ref at 2) (array-ref at 0))
         (< (array-ref at 3) (array-ref at 0)))
       "callers come before what they call")))
+
+(test
+  global-effects-epoch-reach-and-earliest-target
+  (let
+    [graph : effects.Graph (effects.new 6)]
+    ;; 0 -> 1 -> 2, 1 -> 3; 2 writes key 102 (target 2), 3 writes key 101 (target 1).
+    ;; 4 -> 5; 5 writes key 100 (target 0).
+    (effects.add-call! (&mut graph) 0 1)
+    (effects.add-call! (&mut graph) 1 2)
+    (effects.add-call! (&mut graph) 1 3)
+    (effects.add-call! (&mut graph) 4 5)
+    (effects.add-write! (&mut graph) 5 100)
+    (effects.add-write! (&mut graph) 3 101)
+    (effects.add-write! (&mut graph) 2 102)
+    (let
+      [n : i64 (effects.node-count (& graph))]
+      [reached : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+      [queue : words.Vec (words.new)]
+      (effects.mark-reaching! (& graph) 102 1 (&mut reached) (&mut queue))
+      (test.assert-i64-eq (array-ref reached 0) 1 "root 0 reaches key 102")
+      (test.assert-i64-eq
+        (array-ref reached 4)
+        0
+        "root 4 does not reach key 102")
+      (effects.mark-reaching! (& graph) 101 1 (&mut reached) (&mut queue))
+      (test.assert-i64-eq (array-ref reached 3) 1 "node 3 reaches key 101")
+      (let
+        [fwd : effects.ForwardGraph (effects.forward-build (& graph))]
+        [t-heads : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [t-links : words.Vec (words.new)]
+        [roots : (__tl_dyn-array i64) (__tl_make-array i64 3)]
+        [visited : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        (set! (array-ref roots 0) 0)
+        (set! (array-ref roots 1) 1)
+        (set! (array-ref roots 2) 2)
+        (effects.push-writers-tag!
+          (& graph)
+          100
+          0
+          (&mut t-heads)
+          (&mut t-links))
+        (effects.push-writers-tag!
+          (& graph)
+          101
+          1
+          (&mut t-heads)
+          (&mut t-links))
+        (effects.push-writers-tag!
+          (& graph)
+          102
+          2
+          (&mut t-heads)
+          (&mut t-links))
+        (test.assert-i64-eq
+          (effects.first-reachable-tagged!
+            (& fwd)
+            (& reached)
+            1
+            (& t-heads)
+            (& t-links)
+            (& roots)
+            0
+            0
+            0
+            (&mut visited)
+            1
+            (&mut queue))
+          1
+          "earliest reachable target from 0 is target 1, not target 2")
+        (test.assert-i64-eq
+          (effects.first-reachable-tagged!
+            (& fwd)
+            (& reached)
+            1
+            (& t-heads)
+            (& t-links)
+            (& roots)
+            0
+            2
+            2
+            (&mut visited)
+            2
+            (&mut queue))
+          2
+          "min-index and min-root filter out target 1")))))

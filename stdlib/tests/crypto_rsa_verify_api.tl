@@ -5,6 +5,7 @@
 (import stdlib.crypto_sha512 as sha512)
 (import stdlib.io)
 (import stdlib.iterator)
+(import stdlib.string)
 (import stdlib.test)
 
 ;# Pinned C2SP/Wycheproof testvectors_v1 tcId=1, commit 3fa63dd0344abb611f1fb1d77e119938603ea230.

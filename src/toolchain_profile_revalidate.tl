@@ -457,10 +457,10 @@
   (not windows)
   (define (linux-fstat [fd : i64]) : LinuxStat
     (let
-      [buf : (Array u8 160) (make-array u8 160)]
+      [buf : (Array u64 20) (make-array u64 20)]
       [statbuf : (MutPtr u8)
         (unsafe
-          (__tl_array-data buf))]
+          (ptr-cast (__tl_array-data buf) : (MutPtr u8)))]
       [raw : i64 -4]
       (while (= raw -4)
         (set!

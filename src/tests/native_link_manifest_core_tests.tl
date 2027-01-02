@@ -345,8 +345,9 @@
     [input : n.NativeLinkSemanticInput (support.golden-sample true)]
     [limits : core.NativeLinkLimits (core.default-limits)]
     [ordinal (- (array-length input.manifest.events) 2)]
-    [symbols : (Array String 18)
+    [symbols : (Array String 20)
       (array
+        "AcquireSRWLockExclusive"
         "CreateFileMappingW"
         "GetConsoleCP"
         "GetFileInformationByHandle"
@@ -362,6 +363,7 @@
         "SetInformationJobObject"
         "SetConsoleCtrlHandler"
         "TerminateJobObject"
+        "ReleaseSRWLockExclusive"
         "UnmapViewOfFile"
         "VirtualQuery"
         "NtMapViewOfSection")]

@@ -719,7 +719,6 @@
         (compiler_load.clone-compiler-pkg-deps deps)))
     (match (tli_cli.tli-open-catalog-for-session!
       (& load-state)
-      false
       target
       stdlib-roots
       cfgs
@@ -1102,7 +1101,6 @@
     (cfg compile-profile (compiler-check-profile-start))
     (match (tli_cli.tli-open-catalog-for-session!
       (& (compiler_load.compiler-load-serial-test-session-state))
-      false
       (compiler-check-target-from-cfgs cfgs)
       (& stdlib-roots)
       cfgs

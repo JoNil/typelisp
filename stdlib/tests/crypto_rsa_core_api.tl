@@ -1,5 +1,6 @@
 (import stdlib.byte_buf)
 (import stdlib.crypto_rsa_core as rsa)
+(import stdlib.string)
 (import stdlib.test)
 
 (define (fail [message : String]) : unit
