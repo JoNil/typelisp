@@ -1590,8 +1590,12 @@
       (be_state.compiler-backend-state-closed-executable? state)
       (not policy.shared-object)
       (not (be_state.compiler-backend-state-archive-runtime? state))
-      (not
-        (be_state.compiler-backend-state-function-sections? state policy.target))
+      (or
+        (be_state.compiler-backend-target-coff? policy.target)
+        (not
+          (be_state.compiler-backend-state-function-sections?
+            state
+            policy.target)))
       (>=
         (mir_obj.mir-data-sink-abort-count
           (be_state.compiler-backend-state-mir-data-sink-address state))
@@ -2714,7 +2718,10 @@
       (in-arena
         shrink-arena
         (when
-          (and (!= sink 0) (mir_shrink.outline-abort-thunks! sink true))
+          (and
+            (!= sink 0)
+            (not (and closed-exec? opt-size? (not debug?)))
+            (mir_shrink.outline-abort-thunks! sink true))
           unit)
         (when
           (be_state.compiler-backend-state-closed-link? backend-state)
@@ -2724,6 +2731,9 @@
             (when
               arg-entry-gate?
               (mir_shrink.take-image-arg-entries! sink export-hashes))
+            (when
+              (and (!= sink 0) coff?)
+              (mir_shrink.cap-coff-function-sections! sink export-hashes))
             (cond
               [opt-size?
                 (mir_shrink.merge-tails! sink true true)
@@ -2731,13 +2741,22 @@
               [o2?
                 (mir_shrink.outline-runs! sink false)
                 (mir_shrink.merge-tails! sink false true)]
-              [else unit])))
+              [else unit]))
+          (when
+            (and (!= sink 0) coff? (not closed-exec?))
+            (mir_shrink.cap-coff-function-sections! sink export-hashes)))
         (when
           (and (!= sink 0) (not closed-exec?) (or opt-size? o2?))
           (when
             (and arg-entry-gate? (not coff?))
             (mir_shrink.take-image-arg-entries! sink export-hashes))
-          (mir_shrink.merge-tails! sink opt-size? false))))))
+          (mir_shrink.merge-tails! sink opt-size? false))
+        (when
+          (and
+            (!= sink 0)
+            coff?
+            (not (be_state.compiler-backend-state-closed-link? backend-state)))
+          (mir_shrink.cap-coff-function-sections! sink export-hashes))))))
 
 ;; The closed program is the whole text, so only now are helper fragments
 ;; known dead.

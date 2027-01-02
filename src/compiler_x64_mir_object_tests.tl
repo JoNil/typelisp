@@ -19,6 +19,7 @@
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_print as mir_print)
 (import compiler_x64_mir_shrink as mir_shrink)
+(import linker_coff_object_reader as coff_reader)
 (import linker_elf_object_reader as elf_reader)
 (import stdlib.arena)
 (import stdlib.byte_buf as buf)
@@ -5084,3 +5085,380 @@ aligned_bss_4096:
       (test.assert-true
         (string.eq (& direct.bytes) (& legacy.bytes))
         "COFF over-aligned .data (64) and .bss (4096) match the same data assembled from text"))))
+
+;; Commit a framed Win64 COMDAT function with optional abort row for COFF
+;; folding/capping tests.
+(define (commit-coff-comdat-fn!
+  [sink : mir_obj.MirDataSinkHandle]
+  [name : (& str)]
+  [imm : i64]
+  [local? : bool]
+  [abort? : bool]) : unit
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-alu-ri
+      8
+      mir_obj.mir-alu-sub
+      4
+      0
+      0
+      0
+      0
+      40)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-mov-ri
+      8
+      0
+      0
+      0
+      0
+      0
+      0
+      imm)
+    (when
+      abort?
+      (let
+        [ab (mir_obj.mir-fn-builder-intern-sym! (&mut b) "tl_abort_thunk.o.at")]
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          mir_obj.mir-op-call-sym
+          0
+          0
+          0
+          0
+          0
+          0
+          1
+          ab)
+        (mir_obj.mir-fn-builder-add-abort-row!
+          (&mut b)
+          1
+          4097
+          ".L_tl_abort_path_c0"
+          "src/comdat_test.tl")))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-alu-ri
+      8
+      mir_obj.mir-alu-add
+      4
+      0
+      0
+      0
+      0
+      40)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (set! b.seh-push-count 0)
+    (set! b.seh-stack-alloc 40)
+    (set! b.seh-prolog-end 1)
+    (set! b.seh-at 0)
+    (set! b.local? local?)
+    (mir_obj.mir-fn-builder-commit! sink name true false 16 (& b))))
+
+(test
+  mir-shrink-coff-comdat-folding-and-key-offset
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    [exports : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (commit-coff-comdat-fn! sink "twin_a" 42 false true)
+    (commit-coff-comdat-fn! sink "twin_b" 42 false true)
+    (commit-coff-comdat-fn! sink "local_c" 42 true true)
+    (commit-coff-comdat-fn! sink "tl_abort_thunk.0" 42 false true)
+    (commit-coff-comdat-fn! sink "hot_callee" 99 false false)
+    ;; Repeated preserved-to-arg copy before calls to twin_a (folded, skipped)
+    ;; and hot_callee (reachable non-folded, takes arg-entry stub and moves to
+    ;; plain `.text` so every remaining COMDAT keeps its key at offset 0).
+    (let
+      [caller (mir_obj.mir-fn-builder-new)]
+      [ta (mir_obj.mir-fn-builder-intern-sym! (&mut caller) "twin_a")]
+      [tb (mir_obj.mir-fn-builder-intern-sym! (&mut caller) "twin_b")]
+      [hc (mir_obj.mir-fn-builder-intern-sym! (&mut caller) "hot_callee")]
+      (mir_obj.mir-fn-builder-begin-block! (&mut caller))
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut caller)
+        mir_obj.mir-op-mov-rr
+        8
+        0
+        1
+        3
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut caller)
+        mir_obj.mir-op-call-sym
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        ta)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut caller)
+        mir_obj.mir-op-mov-rr
+        8
+        0
+        1
+        3
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut caller)
+        mir_obj.mir-op-call-sym
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        ta)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut caller)
+        mir_obj.mir-op-mov-rr
+        8
+        0
+        1
+        3
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut caller)
+        mir_obj.mir-op-call-sym
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        hc)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut caller)
+        mir_obj.mir-op-mov-rr
+        8
+        0
+        1
+        3
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut caller)
+        mir_obj.mir-op-call-sym
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        hc)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut caller)
+        mir_obj.mir-op-call-sym
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        tb)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut caller)
+        mir_obj.mir-op-ret
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-commit! sink "_tl_start" true false 16 (& caller)))
+    (mir_shrink.fold-identical-functions! sink.address (& exports))
+    (mir_shrink.take-image-arg-entries! sink.address (& exports))
+    (mir_shrink.cap-coff-function-sections! sink.address (& exports))
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (test.assert-i64-eq
+        (array-ref ou.fn-fold.slots 1)
+        0
+        "one_only twin_b folds into one_only twin_a")
+      (test.assert-i64-eq
+        (array-ref ou.fn-fold.slots 2)
+        -1
+        "local discard COMDAT never folds into one_only COMDAT")
+      (test.assert-i64-eq
+        (array-ref ou.fn-fold.slots 3)
+        -1
+        "tl_abort_thunk.* discard COMDAT never folds into one_only COMDAT")
+      (test.assert-string-eq
+        (& (array-ref ou.fn-units.slots 0).entry)
+        ""
+        "folded COFF COMDAT skips arg-entry stub so COMDAT key stays at offset 0")
+      (test.assert-true
+        (> (string.string-length (& (array-ref ou.fn-units.slots 4).entry)) 0)
+        "reachable multi-caller hot_callee receives an arg-entry stub")
+      (test.assert-false
+        (array-ref ou.fn-units.slots 4).function-section
+        "arg-entry callee moves to plain .text so no COMDAT key has nonzero offset")
+      (let
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+        [raw (buf.to-array (buf.from-bytes (buf.str-as-bytes (& obj.bytes))))]
+        [parsed
+          (match (coff_reader.read (& raw) (& (coff_reader.default-limits)))
+            [(Object o) o]
+            [_ (io.panic "COFF object failed to parse")])]
+        [twin-a-sec : i64 -1]
+        [twin-b-sec : i64 -1]
+        [pdata-count : i64 0]
+        (for [si (iterator.range 0 parsed.sections.len)]
+          (when
+            (string.eq (& (array-ref parsed.sections.slots si).name) ".pdata")
+            (+= pdata-count 1)))
+        ;; twin_a (with folded twin_b), local_c, tl_abort_thunk.0 -> 3 COMDAT
+        ;; .pdata sections + 1 plain .pdata for hot_callee = 4 .pdata sections
+        ;; (zero orphan .pdata for dropped twin_b).
+        (test.assert-i64-eq
+          pdata-count
+          4
+          "folded twin drops its .pdata so zero orphan .pdata sections remain")
+        (for [j (iterator.range 0 parsed.symbols.len)]
+          (let
+            [s (& (array-ref parsed.symbols.slots j))]
+            (when (string.eq (& s.name) "twin_a") (set! twin-a-sec s.section))
+            (when
+              (string.eq (& s.name) "twin_b")
+              (set! twin-b-sec s.section)
+              (test.assert-i64-eq
+                s.storage
+                2
+                "folded twin_b stays an external COFF symbol")
+              (test.assert-i64-eq
+                s.value
+                0
+                "folded twin_b sits at offset 0 of twin_a's COMDAT"))
+            (when
+              (and (= s.storage 3) (= s.aux-count 1))
+              (let
+                [def (coff_reader.section-definition (& parsed) j)]
+                (when
+                  (and
+                    (or (= def.selection 1) (= def.selection 2))
+                    (< (+ j 1) parsed.symbols.len))
+                  (let
+                    [k (& (array-ref parsed.symbols.slots (+ j 1)))]
+                    (test.assert-i64-eq
+                      k.value
+                      0
+                      "every keyed COFF COMDAT selection symbol has Value == 0")))))))
+        (test.assert-true
+          (and (> twin-a-sec 0) (= twin-a-sec twin-b-sec))
+          "twin_a and folded twin_b share one COFF COMDAT section")))))
+
+(test
+  mir-shrink-coff-section-cap-spills-and-rewrites-switch-tables
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    [exports : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    ;; _tl_start calls live_a (with switch table); dead_fn is unreachable;
+    ;; local_entry is a discard COMDAT.
+    (let
+      [entry (mir_obj.mir-fn-builder-new)]
+      [la (mir_obj.mir-fn-builder-intern-sym! (&mut entry) "live_a")]
+      (mir_obj.mir-fn-builder-begin-block! (&mut entry))
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut entry)
+        mir_obj.mir-op-call-sym
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        la)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut entry)
+        mir_obj.mir-op-ret
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-commit! sink "_tl_start" true false 16 (& entry)))
+    (commit-coff-comdat-fn! sink "live_a" 11 false true)
+    (commit-coff-comdat-fn! sink "dead_fn" 22 false true)
+    (commit-coff-comdat-fn! sink "local_entry" 33 true false)
+    ;; Switch table targeting live_a's COMDAT.
+    (let
+      [st (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 4)
+      (mir_obj.mir-data-sink-push-label! sink ".Lsw_live_a")
+      (mir_obj.mir-data-sink-push-word-const! sink 0 4)
+      (mir_obj.mir-data-sink-end-unit!
+        sink
+        (& (mir_obj.MirSectionSpec.CoffComdatText "live_a"))
+        0
+        st))
+    ;; Fixed reserve=1024, unique_xdata=1, unique_paths=1 -> fixed=1026.
+    ;; Budget=5 fits local_entry (cost 2) + dead_fn (cost 3) = 5, spilling
+    ;; reachable _tl_start and live_a to plain `.text`.
+    (mir_shrink.cap-coff-function-sections-with-limit!
+      sink.address
+      (& exports)
+      1031)
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (test.assert-false
+        (array-ref ou.fn-units.slots 0).function-section
+        "reachable _tl_start spills to plain .text under tight cap")
+      (test.assert-false
+        (array-ref ou.fn-units.slots 1).function-section
+        "reachable live_a spills to plain .text under tight cap")
+      (test.assert-true
+        (array-ref ou.fn-units.slots 2).function-section
+        "unreachable dead_fn keeps COMDAT priority for linker GC")
+      (test.assert-true
+        (array-ref ou.fn-units.slots 3).function-section
+        "local discard COMDAT keeps COMDAT priority")
+      (let
+        [sw-spilled? : bool
+          (match (& (array-ref ou.units.slots 0).section)
+            [(Text) true]
+            [_ false])]
+        (test.assert-true
+          sw-spilled?
+          "spilled function's CoffComdatText switch table rewrites to plain .text"))
+      (let
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+        (test.assert-true
+          (> (string.string-length (& obj.bytes)) 64)
+          "mixed COMDAT + spilled plain-.text COFF object assembles cleanly")))))

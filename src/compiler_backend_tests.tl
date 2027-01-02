@@ -6545,9 +6545,18 @@ entry:
       "a program over the budget keeps one .text")
     (be_state.compiler-backend-state-set-closed-link! state true)
     (be_state.compiler-backend-state-set-function-sections! state 1)
-    (test.assert-false
+    (test.assert-true
       (be_state.compiler-backend-state-function-sections? state windows)
-      "a closed image keeps one .text")
+      "a closed -O2 Windows executable uses per-function COMDATs")
+    (be_state.compiler-backend-state-set-function-sections! state (+ limit 1))
+    (test.assert-true
+      (be_state.compiler-backend-state-function-sections? state windows)
+      "a large closed -O2 Windows executable opts into COMDATs and caps per-unit")
+    (test.assert-false
+      (be_state.compiler-backend-state-function-sections?
+        state
+        (be_state.CompilerBackendTarget.Linux))
+      "a closed ELF image still keeps one .text")
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test

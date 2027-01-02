@@ -2600,3 +2600,129 @@
       (let
         [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
         (test.assert-bool-eq (> u.fn-tail.len 0) (not keep?) "tails merge")))))
+
+(test
+  mir-print-coff-comdat-fold-and-mixed-spill-byte-parity
+  ;; Direct COFF object emission and printed `.s` replay must match byte for
+  ;; byte when folded `one_only` COMDAT twins (with SEH + associative abort
+  ;; rows) coexist with a spilled plain-`.text` function (with SEH + plain
+  ;; `.rdata$TLAS<path>` abort row).
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    [exports : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (for [idx (iterator.range 0 3)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        [ab (mir_obj.mir-fn-builder-intern-sym! (&mut b) "tl_abort_thunk.o.at")]
+        [fsec? : bool (< idx 2)]
+        [name : String
+          (cond
+            [(= idx 0) "comdat_twin_a"]
+            [(= idx 1) "comdat_twin_b"]
+            [else "spilled_plain"])]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-sub
+          4
+          0
+          0
+          0
+          0
+          40)
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-mov-ri
+          8
+          0
+          0
+          0
+          0
+          0
+          0
+          (if fsec?
+            77
+            99))
+        (push-op! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0 0 1 ab)
+        (mir_obj.mir-fn-builder-add-abort-row!
+          (&mut b)
+          1
+          (if fsec?
+            4096
+            4098)
+          ".L_tl_abort_path_mix"
+          "src/mixed.tl")
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-add
+          4
+          0
+          0
+          0
+          0
+          40)
+        (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+        (set! b.seh-push-count 0)
+        (set! b.seh-stack-alloc 40)
+        (set! b.seh-prolog-end 1)
+        (set! b.seh-at 0)
+        (mir_obj.mir-fn-builder-commit! sink (& name) fsec? false 16 (& b))))
+    (mir_shrink.fold-identical-functions! sink.address (& exports))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [printed (mir_print.mir-object-unit-print-asm (& u))]
+      (test.assert-i64-eq u.fn-fold.len 3 "fold table covers all 3 functions")
+      (test.assert-i64-eq
+        (array-ref u.fn-fold.slots 1)
+        0
+        "COFF COMDAT twins fold")
+      (test.assert-true
+        (string.contains (& printed) "comdat_twin_a:\ncomdat_twin_b:\n")
+        "folded twin label sits beside keeper inside COMDAT")
+      (test.assert-true
+        (string.contains (& printed) ".macro .tl_abort_row_plain ")
+        "mixed COFF object prints plain abort-row macro for spilled units")
+      (assert-roundtrip-identical! (& u) false "coff-comdat-fold-mixed"))))
+
+(test
+  mir-print-coff-tier0-switch-label-id-no-collision
+  ;; A function whose switch table lives at tier 0 (CoffComdatText) reserves
+  ;; its `.Lf<N>_` prefix in `fn-syms` via `mir-op-blk-label`; another MIR
+  ;; function's IR block label must never reuse `.Lf<N>_`.
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    [b0 (mir_obj.mir-fn-builder-new)]
+    [lbl (mir_obj.mir-fn-builder-intern-sym! (&mut b0) ".Lf1_entry")]
+    [b1 (mir_obj.mir-fn-builder-new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b0))
+    (push-op! (&mut b0) mir_obj.mir-op-blk-label 0 0 0 0 0 0 0 (shl lbl 20))
+    (push-op! (&mut b0) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+    (mir_obj.mir-fn-builder-commit! sink "sw_owner" true false 16 (& b0))
+    (mir_obj.mir-fn-builder-begin-block! (&mut b1))
+    (mir_obj.mir-fn-builder-set-block-label!
+      (&mut b1)
+      0
+      (mir_obj.mir-encode-block-label 0 false))
+    (push-op! (&mut b1) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+    (mir_obj.mir-fn-builder-commit! sink "other_fn" true false 16 (& b1))
+    (let
+      [st (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 4)
+      (mir_obj.mir-data-sink-push-label! sink ".Lf1_entry_switch_table")
+      (mir_obj.mir-data-sink-push-word-diff!
+        sink
+        ".Lf1_entry"
+        ".Lf1_entry_switch_table"
+        4)
+      (mir_obj.mir-data-sink-end-unit!
+        sink
+        (& (mir_obj.MirSectionSpec.CoffComdatText "sw_owner"))
+        0
+        st))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (assert-roundtrip-identical! (& u) false "coff-tier0-sw-label"))))
