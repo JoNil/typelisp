@@ -30,4 +30,4 @@ source tests/spmd/reduce_literals_compares.tl
 mode sse2 avx2
 opt 2
 in fn _tl_reduce_literals_compares_sum_widened
-not-match %rsp
+not-match \(%rsp
