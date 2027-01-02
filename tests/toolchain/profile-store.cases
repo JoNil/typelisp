@@ -149,7 +149,7 @@ sh CCV_vs="{{dir}}/vs$(printf '\134')"; CCV_sdk="{{dir}}/sdk$(printf '\134')"
 sh cp -r "{{root}}/tests/toolchain/windows/vs2022" "{{vs}}" && cp -r "{{root}}/tests/toolchain/windows/sdk10" "{{sdk}}"
 exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain discover-windows --vs-root "{{vs}}" --sdk-root "{{sdk}}" --profile-id derived --store
 exit 0
-stderr empty
+stderr contains toolchain: metrics probes 0 output-bytes 0 elapsed-ms 
 stdout contains stored derived.md.console
 stdout contains stored derived.mtd.dll
 
@@ -202,7 +202,7 @@ stderr contains toolchain: cannot create profile store {{dir}}/loop/typelisp/too
 case toolchain-store-discovered-windows
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain discover-windows --vs-root "{{native-root}}/tests/toolchain/windows/vs2022" --sdk-root "{{native-root}}/tests/toolchain/windows/sdk10" --profile-id selected --store
 exit 0
-stderr empty
+stderr contains toolchain: metrics probes 0 output-bytes 0 elapsed-ms 
 stdout contains stored selected.mtd.dll mtd.dll
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain show --machine
 exit 0

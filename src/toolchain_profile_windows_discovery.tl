@@ -26,6 +26,7 @@
 (import stdlib.text_buf)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
+(cfg windows (import stdlib.ffi))
 
 (define max-library-bytes : i64
   268435456)
@@ -56,15 +57,37 @@
   (root String)
   (facts probe.ImageFacts))
 
-;: The lowered request with its operational binding and import outcome.
+;: Discovery and import metrics reported on stderr by `discover-windows`.
+(defstruct WindowsMetrics
+  (probes i64)
+  (output-bytes i64)
+  (elapsed-ms i64)
+  (files-hashed i64)
+  (bytes-hashed u64))
+
+;: Zero-valued metrics for imports without discovery probes.
+(define (empty-metrics) : WindowsMetrics
+  (WindowsMetrics 0 0 0 0 (cast 0 : u64)))
+
+;: The lowered request with its operational binding, import outcome and hash metrics.
 (defstruct WindowsImport
   (request t.WindowsImportRequest)
   (binding t.WindowsImportBinding)
-  (outcome t.WindowsImportOutcome))
+  (outcome t.WindowsImportOutcome)
+  (files-hashed i64)
+  (bytes-hashed u64))
 
 (defenum ResultImport
   (OkImport WindowsImport)
   (ErrImport String))
+
+(defenum ResultKitsRoot
+  (OkKitsRoot String)
+  (ErrKitsRoot String))
+
+(defenum ResultVsDiscovery
+  (OkVsDiscovery vswhere.VsInstance i64 i64 i64)
+  (ErrVsDiscovery String))
 
 (defenum ResultEvidence
   (OkEvidence t.WindowsDirectiveEvidence)
@@ -72,7 +95,12 @@
 
 ;: Probe rows with the compiler identity pinned across the whole probe.
 (defenum ResultEvidenceRows
-  (OkEvidenceRows (__tl_dyn-array t.WindowsDirectiveEvidence) probe.ImageFacts)
+  (OkEvidenceRows
+    (__tl_dyn-array t.WindowsDirectiveEvidence)
+    probe.ImageFacts
+    i64
+    i64
+    i64)
   (ErrEvidenceRows String))
 
 ;; Bounded names of `dir`, or an error text in the first slot.
@@ -295,6 +323,8 @@
     [pins : (__tl_dyn-array Pin) (__tl_make-array Pin 17)]
     [root-count : i64 0]
     [file-count : i64 0]
+    [files-hashed : i64 0]
+    [bytes-hashed : u64 (cast 0 : u64)]
     (when
       (and
         probed.ok
@@ -422,6 +452,8 @@
                   (string.copy (& facts.reason))
                   ": "
                   (string.copy (& (array-ref pins i).host))))))
+          (set! files-hashed (+ files-hashed 1))
+          (set! bytes-hashed (+ bytes-hashed (cast facts.size : u64)))
           (set!
             (array-ref observations i)
             (t.WindowsFileObservation
@@ -501,8 +533,11 @@
                 (fail-import
                   (str_cat.str-cat
                     "file changed during import: "
-                    (string.copy (& pin.host))))))))
-        (OkImport (WindowsImport request binding outcome))))))
+                    (string.copy (& pin.host))))))
+            (set! files-hashed (+ files-hashed 1))
+            (set! bytes-hashed (+ bytes-hashed (cast again.size : u64)))))
+        (OkImport
+          (WindowsImport request binding outcome files-hashed bytes-hashed))))))
 
 ;; The bytes of a small regular file, or "" when unreadable or over `cap`.
 (define (read-small [path : (& str)] [cap : i64]) : String
@@ -677,6 +712,475 @@
             (& (array "Lib" (string.copy (& sdk-version)) "um" "x64")))
           tools)))))
 
+;: Normalize one Windows Kits registry root for conflict comparison:
+;: ASCII-lowercased, backslashes converted to `/`, trailing separators stripped.
+(define (normalize-kits-root [raw : (& str)]) : String
+  (let
+    [length : i64 (string.string-length raw)]
+    [end : i64 length]
+    (while (and
+      (> end 0)
+      (let
+        [c : i64 (cast (string.string-ref raw (- end 1)) : i64)]
+        (or (= c 47) (= c 92))))
+      (set! end (- end 1)))
+    (let
+      [buf : byte_buf.ByteBuf (byte_buf.new)]
+      (for [i (iterator.range 0 end)]
+        (let
+          [c : i64 (cast (string.string-ref raw i) : i64)]
+          (cond
+            [(= c 92) (set! buf (byte_buf.push buf (cast 47 : u8)))]
+            [(and (>= c 65) (<= c 90))
+              (set! buf (byte_buf.push buf (cast (+ c 32) : u8)))]
+            [else (set! buf (byte_buf.push buf (cast c : u8)))])))
+      (byte_buf.to-string buf))))
+
+;: True when `raw` looks like a rooted absolute Windows path without `..` or NUL.
+(define (valid-kits-root? [raw : (& str)]) : bool
+  (let
+    [length : i64 (string.string-length raw)]
+    (when (< length 3) (return false))
+    (for [i (iterator.range 0 length)]
+      (let
+        [c : i64 (cast (string.string-ref raw i) : i64)]
+        (when (or (< c 32) (= c 127)) (return false))))
+    (let
+      [c0 : i64 (cast (string.string-ref raw 0) : i64)]
+      [c1 : i64 (cast (string.string-ref raw 1) : i64)]
+      [c2 : i64 (cast (string.string-ref raw 2) : i64)]
+      [drive? : bool
+        (and
+          (or (and (>= c0 65) (<= c0 90)) (and (>= c0 97) (<= c0 122)))
+          (= c1 58)
+          (or (= c2 47) (= c2 92)))]
+      (when (not drive?) (return false)))
+    (let
+      [start : i64 0]
+      (for [i (iterator.range 0 (+ length 1))]
+        (when
+          (or
+            (= i length)
+            (let
+              [c : i64 (cast (string.string-ref raw i) : i64)]
+              (or (= c 47) (= c 92))))
+          (when
+            (and
+              (= (- i start) 2)
+              (= (cast (string.string-ref raw start) : i64) 46)
+              (= (cast (string.string-ref raw (+ start 1)) : i64) 46))
+            (return false))
+          (set! start (+ i 1)))))
+    true))
+
+;: Reconcile the 64-bit and 32-bit registry views of `KitsRoot10`.
+;: Missing both is an error; conflicting normalized paths are rejected.
+(define (resolve-kits-roots [view64 : (& str)] [view32 : (& str)]) : ResultKitsRoot
+  (let
+    [has64 : bool (> (string.string-length view64) 0)]
+    [has32 : bool (> (string.string-length view32) 0)]
+    (cond
+      [(and (not has64) (not has32))
+        (ErrKitsRoot
+          "Windows Kits KitsRoot10 is not registered; pass --sdk-root <dir>")]
+      [(and has64 (not (valid-kits-root? view64)))
+        (ErrKitsRoot
+          "Windows Kits 64-bit KitsRoot10 value is not a valid absolute path")]
+      [(and has32 (not (valid-kits-root? view32)))
+        (ErrKitsRoot
+          "Windows Kits 32-bit KitsRoot10 value is not a valid absolute path")]
+      [(and has64 has32)
+        (if (string.eq
+          (& (normalize-kits-root view64))
+          (& (normalize-kits-root view32)))
+          (OkKitsRoot (string.copy view64))
+          (ErrKitsRoot
+            "conflicting Windows Kits KitsRoot10 registry roots across 64-bit and 32-bit views; pass --sdk-root <dir>"))]
+      [has64 (OkKitsRoot (string.copy view64))]
+      [else (OkKitsRoot (string.copy view32))])))
+
+(cfg
+  windows
+  (unsafe
+    (extern (kits-get-system-directory-w
+      [buffer : (MutPtr u16)]
+      [capacity : u32]) : u32 (:symbol "GetSystemDirectoryW"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (kits-load-library-ex-w
+      [name : (Ptr u16)]
+      [file : u64]
+      [flags : u32]) : u64 (:symbol "LoadLibraryExW"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (kits-get-module-file-name-w
+      [module : u64]
+      [buffer : (MutPtr u16)]
+      [capacity : u32]) : u32 (:symbol "GetModuleFileNameW"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (kits-compare-string-ordinal
+      [left : (Ptr u16)]
+      [left-len : i32]
+      [right : (Ptr u16)]
+      [right-len : i32]
+      [ignore-case : i32]) : i32 (:symbol "CompareStringOrdinal"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (kits-free-library [module : u64]) : i32 (:symbol "FreeLibrary"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (kits-get-proc-reg-open [module : u64] [name : (Ptr u8)]) : (CFunc
+      unsafe-nullable
+      (-> u64 (Ptr u16) u32 u32 (MutPtr u64) i32)) (:symbol "GetProcAddress"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (kits-get-proc-reg-query [module : u64] [name : (Ptr u8)]) : (CFunc
+      unsafe-nullable
+      (-> u64 (Ptr u16) (Ptr u32) (MutPtr u32) (MutPtr u8) (MutPtr u32) i32)) (:symbol "GetProcAddress"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (kits-get-proc-reg-close [module : u64] [name : (Ptr u8)]) : (CFunc
+      unsafe-nullable
+      (-> u64 i32)) (:symbol "GetProcAddress"))))
+
+(cfg
+  windows
+  (define (ascii-wide-z [text : (& str)]) : (__tl_dyn-array u16)
+    (let
+      [n : i64 (string.string-length text)]
+      [out : (__tl_dyn-array u16) (__tl_make-array u16 (+ n 1))]
+      (for [i (iterator.range 0 n)]
+        (set! (array-ref out i) (cast (string.string-ref text i) : u16)))
+      (set! (array-ref out n) (cast 0 : u16))
+      out)))
+
+(cfg
+  windows
+  (unsafe
+    (define (system32-advapi32-path) : (__tl_dyn-array u16)
+      (let
+        [tail : String "\\advapi32.dll"]
+        [n : i64 (string.string-length (& tail))]
+        [capacity : i64 260]
+        (while true
+          (let
+            [buf : (__tl_dyn-array u16) (__tl_make-array u16 capacity)]
+            (for [i (iterator.range 0 capacity)]
+              (set! (array-ref buf i) (cast 65535 : u16)))
+            (let
+              [count : i64
+                (cast
+                  (unsafe
+                    (kits-get-system-directory-w
+                      (__tl_array-data buf)
+                      (cast capacity : u32)))
+                  : i64)]
+              (when
+                (or (= count 0) (> count (- 32767 n)))
+                (return (__tl_make-array u16 0)))
+              (if (>= count capacity)
+                (let
+                  [next : i64 (- 32767 n)]
+                  (when (>= capacity next) (return (__tl_make-array u16 0)))
+                  (set! capacity next))
+                (let
+                  [out : (__tl_dyn-array u16)
+                    (__tl_make-array u16 (+ count n 1))]
+                  (when
+                    (!= (array-ref buf count) (cast 0 : u16))
+                    (return (__tl_make-array u16 0)))
+                  (for [i (iterator.range 0 count)]
+                    (when
+                      (= (array-ref buf i) (cast 0 : u16))
+                      (return (__tl_make-array u16 0)))
+                    (set! (array-ref out i) (array-ref buf i)))
+                  (for [i (iterator.range 0 n)]
+                    (set!
+                      (array-ref out (+ count i))
+                      (cast (string.string-ref (& tail) i) : u16)))
+                  (set! (array-ref out (+ count n)) (cast 0 : u16))
+                  (return out))))))
+        (__tl_make-array u16 0)))))
+
+(cfg
+  windows
+  (unsafe
+    (define (verify-advapi32-module
+      [module : u64]
+      [expected : (& (__tl_dyn-array u16))]) : bool
+      (let
+        [n : i64 (array-length (deref expected))]
+        [actual : (__tl_dyn-array u16) (__tl_make-array u16 n)]
+        [got : i64
+          (cast
+            (unsafe
+              (kits-get-module-file-name-w
+                module
+                (__tl_array-data actual)
+                (cast n : u32)))
+            : i64)]
+        (and
+          (= got (- n 1))
+          (= (array-ref actual got) (cast 0 : u16))
+          (=
+            (unsafe
+              (kits-compare-string-ordinal
+                (ptr-cast (__tl_array-data (deref expected)) : (Ptr u16))
+                (cast got : i32)
+                (ptr-cast (__tl_array-data actual) : (Ptr u16))
+                (cast got : i32)
+                (cast 1 : i32)))
+            (cast 2 : i32)))))))
+
+(cfg
+  windows
+  (define (push-utf8-scalar [buf : byte_buf.ByteBuf] [cp : i64]) : byte_buf.ByteBuf
+    (cond
+      [(<= cp 0x7f) (byte_buf.push buf (cast cp : u8))]
+      [(<= cp 0x7ff)
+        (byte_buf.push
+          (byte_buf.push buf (cast (bit-or 0xc0 (shr cp 6)) : u8))
+          (cast (bit-or 0x80 (bit-and cp 0x3f)) : u8))]
+      [(<= cp 0xffff)
+        (byte_buf.push
+          (byte_buf.push
+            (byte_buf.push buf (cast (bit-or 0xe0 (shr cp 12)) : u8))
+            (cast (bit-or 0x80 (bit-and (shr cp 6) 0x3f)) : u8))
+          (cast (bit-or 0x80 (bit-and cp 0x3f)) : u8))]
+      [else
+        (byte_buf.push
+          (byte_buf.push
+            (byte_buf.push
+              (byte_buf.push buf (cast (bit-or 0xf0 (shr cp 18)) : u8))
+              (cast (bit-or 0x80 (bit-and (shr cp 12) 0x3f)) : u8))
+            (cast (bit-or 0x80 (bit-and (shr cp 6) 0x3f)) : u8))
+          (cast (bit-or 0x80 (bit-and cp 0x3f)) : u8))])))
+
+(cfg
+  windows
+  (define (reg-u16-at [bytes : (& (__tl_dyn-array u8))] [idx : i64]) : i64
+    (bit-or
+      (cast (array-ref (deref bytes) (* idx 2)) : i64)
+      (shl (cast (array-ref (deref bytes) (+ (* idx 2) 1)) : i64) 8))))
+
+(cfg
+  windows
+  (define (decode-reg-sz [bytes : (& (__tl_dyn-array u8))] [byte-len : i64]) : ResultKitsRoot
+    (when
+      (or (<= byte-len 0) (!= (bit-and byte-len 1) 0))
+      (return
+        (ErrKitsRoot "Windows Kits KitsRoot10 registry value is malformed")))
+    (let
+      [units : i64 (/ byte-len 2)]
+      [end : i64
+        (if (= (reg-u16-at bytes (- units 1)) 0)
+          (- units 1)
+          units)]
+      [out : byte_buf.ByteBuf (byte_buf.new)]
+      [i : i64 0]
+      (while (< i end)
+        (let
+          [u : i64 (reg-u16-at bytes i)]
+          (when
+            (= u 0)
+            (return
+              (ErrKitsRoot
+                "Windows Kits KitsRoot10 registry value contains an embedded NUL")))
+          (cond
+            [(and (>= u 0xd800) (<= u 0xdbff))
+              (when
+                (>= (+ i 1) end)
+                (return
+                  (ErrKitsRoot
+                    "Windows Kits KitsRoot10 registry value has an unpaired surrogate")))
+              (let
+                [low : i64 (reg-u16-at bytes (+ i 1))]
+                (when
+                  (or (< low 0xdc00) (> low 0xdfff))
+                  (return
+                    (ErrKitsRoot
+                      "Windows Kits KitsRoot10 registry value has an unpaired surrogate")))
+                (set!
+                  out
+                  (push-utf8-scalar
+                    out
+                    (+ 0x10000 (shl (- u 0xd800) 10) (- low 0xdc00))))
+                (set! i (+ i 2)))]
+            [(and (>= u 0xdc00) (<= u 0xdfff))
+              (return
+                (ErrKitsRoot
+                  "Windows Kits KitsRoot10 registry value has an unpaired surrogate"))]
+            [else
+              (set! out (push-utf8-scalar out u))
+              (set! i (+ i 1))])))
+      (OkKitsRoot (byte_buf.to-string out)))))
+
+(cfg
+  windows
+  (unsafe
+    (define (query-kits-view
+      [reg-open
+        : (CFunc unsafe-non-null (-> u64 (Ptr u16) u32 u32 (MutPtr u64) i32))]
+      [reg-query
+        : (CFunc
+          unsafe-non-null
+          (-> u64 (Ptr u16) (Ptr u32) (MutPtr u32) (MutPtr u8) (MutPtr u32) i32))]
+      [reg-close : (CFunc unsafe-non-null (-> u64 i32))]
+      [view-flag : u32]) : ResultKitsRoot
+      (let
+        [hklm : u64 (cast -2147483646 : u64)]
+        [subkey : (__tl_dyn-array u16)
+          (ascii-wide-z "SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots")]
+        [value-name : (__tl_dyn-array u16) (ascii-wide-z "KitsRoot10")]
+        [hkey : u64 (cast 0 : u64)]
+        [sam : u32 (bit-or (cast 0x20019 : u32) view-flag)]
+        [open-status : i32
+          (unsafe
+            (reg-open
+              hklm
+              (ptr-cast (__tl_array-data subkey) : (Ptr u16))
+              (cast 0 : u32)
+              sam
+              (ptr-addr-of hkey)))]
+        (when (= open-status (cast 2 : i32)) (return (OkKitsRoot "")))
+        (when
+          (!= open-status (cast 0 : i32))
+          (return
+            (ErrKitsRoot
+              (str_cat.str-cat
+                "cannot open Windows Kits registry key (error "
+                (string.int->string (cast open-status : i64))
+                ")"))))
+        (let
+          [value-type : u32 (cast 0 : u32)]
+          [buffer : (__tl_dyn-array u8) (__tl_make-array u8 8192)]
+          [byte-len : u32 (cast 8192 : u32)]
+          [query-status : i32
+            (unsafe
+              (reg-query
+                hkey
+                (ptr-cast (__tl_array-data value-name) : (Ptr u16))
+                (ptr-null : (Ptr u32))
+                (ptr-addr-of value-type)
+                (__tl_array-data buffer)
+                (ptr-addr-of byte-len)))]
+          (let
+            [_ignored : i32
+              (unsafe
+                (reg-close hkey))]
+            unit)
+          (when (= query-status (cast 2 : i32)) (return (OkKitsRoot "")))
+          (when
+            (!= query-status (cast 0 : i32))
+            (return
+              (ErrKitsRoot
+                (str_cat.str-cat
+                  "cannot read Windows Kits KitsRoot10 value (error "
+                  (string.int->string (cast query-status : i64))
+                  ")"))))
+          (when
+            (!= value-type (cast 1 : u32))
+            (return
+              (ErrKitsRoot
+                "Windows Kits KitsRoot10 registry value is not REG_SZ")))
+          (decode-reg-sz (& buffer) (cast byte-len : i64)))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (free-advapi32! [module : u64]) : unit
+      (let
+        [_status : i32
+          (unsafe
+            (kits-free-library module))]
+        unit))))
+
+;: Query `HKLM\SOFTWARE\Microsoft\Windows Kits\Installed Roots\KitsRoot10`
+;: across both 64-bit and 32-bit registry views through a System32-constrained,
+;: verified `advapi32.dll` load that is freed before returning. Setup-only;
+;: never adds a static `advapi32` import.
+(cfg
+  windows
+  (define (query-kits-root10) : ResultKitsRoot
+    (unsafe
+      (let
+        [path : (__tl_dyn-array u16) (system32-advapi32-path)]
+        (when
+          (= (array-length (& path)) 0)
+          (return
+            (ErrKitsRoot
+              "cannot resolve System32 path for advapi32.dll; pass --sdk-root <dir>")))
+        ;; LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800.
+        (let
+          [module : u64
+            (kits-load-library-ex-w
+              (ptr-cast (__tl_array-data path) : (Ptr u16))
+              (cast 0 : u64)
+              (cast 0x800 : u32))]
+          (when
+            (= module (cast 0 : u64))
+            (return
+              (ErrKitsRoot
+                "cannot load System32\\advapi32.dll; pass --sdk-root <dir>")))
+          (when
+            (not (verify-advapi32-module module (& path)))
+            (free-advapi32! module)
+            (return
+              (ErrKitsRoot
+                "loaded advapi32.dll does not match System32\\advapi32.dll")))
+          (let
+            [open-fn (kits-get-proc-reg-open module (ffi.cstr "RegOpenKeyExW"))]
+            [query-fn
+              (kits-get-proc-reg-query module (ffi.cstr "RegQueryValueExW"))]
+            [close-fn (kits-get-proc-reg-close module (ffi.cstr "RegCloseKey"))]
+            (when
+              (or (ptr-null? open-fn) (ptr-null? query-fn) (ptr-null? close-fn))
+              (free-advapi32! module)
+              (return
+                (ErrKitsRoot
+                  "System32\\advapi32.dll is missing required registry exports")))
+            (let
+              [r64 : ResultKitsRoot
+                (query-kits-view
+                  (c-fn-check open-fn)
+                  (c-fn-check query-fn)
+                  (c-fn-check close-fn)
+                  (cast 0x0100 : u32))]
+              [r32 : ResultKitsRoot
+                (query-kits-view
+                  (c-fn-check open-fn)
+                  (c-fn-check query-fn)
+                  (c-fn-check close-fn)
+                  (cast 0x0200 : u32))]
+              (free-advapi32! module)
+              (match r64
+                [(ErrKitsRoot err) (ErrKitsRoot err)]
+                [(OkKitsRoot v64)
+                  (match r32
+                    [(ErrKitsRoot err) (ErrKitsRoot err)]
+                    [(OkKitsRoot v32) (resolve-kits-roots (& v64) (& v32))])]))))))))
+
+(cfg
+  (not windows)
+  (define (query-kits-root10) : ResultKitsRoot
+    (ErrKitsRoot
+      "Windows Kits registry lookup requires a Windows host; pass --sdk-root <dir>")))
+
 ;: Run the trusted, caller-named vswhere with the fixed argv and an empty
 ;: environment, then parse and select one installation.
 (define (run-vswhere
@@ -685,14 +1189,14 @@
   [scratch : (& str)]
   [family : (& f t.WindowsToolFamily)]
   [prerelease : bool]
-  [wanted : (& str)]) : vswhere.ResultVsInstance
+  [wanted : (& str)]) : ResultVsDiscovery
   (let
     [limits : probe.ProbeLimits (probe.default-limits)]
     (set! limits.probe-count 1)
     (set! limits.stdout-bytes 8388608)
     (match (probe.open-session authority path scratch limits (svec.new))
       [(ErrProbeSession failure)
-        (vswhere.ErrVsInstance (probe.failure-message (& failure)))]
+        (ErrVsDiscovery (probe.failure-message (& failure)))]
       [(OkProbeSession opened)
         (with
           ([session opened probe.cleanup-probe-session])
@@ -705,19 +1209,26 @@
                 (svec.new)
                 "")))
             [(ProbeErr failure)
-              (vswhere.ErrVsInstance (probe.failure-message (& failure)))]
+              (ErrVsDiscovery (probe.failure-message (& failure)))]
             [(ProbeOk transcript)
               (match (probe.finish (& session))
                 [(ErrProbeProvenance failure)
-                  (vswhere.ErrVsInstance (probe.failure-message (& failure)))]
-                [(OkProbeProvenance _)
+                  (ErrVsDiscovery (probe.failure-message (& failure)))]
+                [(OkProbeProvenance provenance)
                   (match (vswhere.parse-instances
                     (& (byte_buf.to-string transcript.stdout))
                     family
                     prerelease)
-                    [(ErrVsInstances text) (vswhere.ErrVsInstance text)]
+                    [(ErrVsInstances text) (ErrVsDiscovery text)]
                     [(OkVsInstances instances)
-                      (vswhere.select-instance (& instances) wanted)])])]))])))
+                      (match (vswhere.select-instance (& instances) wanted)
+                        [(ErrVsInstance text) (ErrVsDiscovery text)]
+                        [(OkVsInstance chosen)
+                          (OkVsDiscovery
+                            chosen
+                            provenance.probes
+                            provenance.output-bytes
+                            provenance.elapsed-ms)])])])]))])))
 
 ;: Typed `.drectve` evidence of one compile-only probe object: exactly one
 ;: checked AMD64 object with exactly one `.drectve`, holding only
@@ -850,6 +1361,9 @@
           (__tl_make-array t.WindowsDirectiveEvidence 0)]
         [error : String ""]
         [compiler-facts : probe.ImageFacts (probe.image-failure "")]
+        [probes : i64 0]
+        [output-bytes : i64 0]
+        [elapsed-ms : i64 0]
         (set! limits.probe-count 4)
         (if (not (host.write-new (& source) (& probe-source)))
           (set! error "the probe source could not be created")
@@ -885,7 +1399,10 @@
                       (when
                         (= (string.string-length (& error)) 0)
                         (set! error (probe.failure-message (& failure))))]
-                    [(OkProbeProvenance _)
+                    [(OkProbeProvenance provenance)
+                      (set! probes provenance.probes)
+                      (set! output-bytes provenance.output-bytes)
+                      (set! elapsed-ms provenance.elapsed-ms)
                       (set!
                         compiler-facts
                         (probe.ImageFacts
@@ -909,7 +1426,13 @@
             [(not cleaned)
               (ErrEvidenceRows
                 "the private probe directory could not be removed")]
-            [else (OkEvidenceRows rows compiler-facts)])))]))
+            [else
+              (OkEvidenceRows
+                rows
+                compiler-facts
+                probes
+                output-bytes
+                elapsed-ms)])))]))
 
 (define (hex [content : (& c n.ContentIdentity)]) : String
   (let

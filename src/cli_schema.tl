@@ -816,7 +816,7 @@ Summary:
     "Usage:
     typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> [--profile-id <id>] [--out-dir <dir>] [--store]
     typelisp toolchain import-windows --vc-lib <dir> --ucrt-lib <dir> --um-lib <dir> --linker <path> --archiver <path> --toolset-version <v> --sdk-version <v> [options]
-    typelisp toolchain discover-windows --sdk-root <dir> (--vs-root <dir> | --vswhere <path> --scratch <dir>) [options]
+    typelisp toolchain discover-windows (--vs-root <dir> | --vswhere <path> --scratch <dir>) [--sdk-root <dir>] [options]
     typelisp toolchain show [--machine] [--local]
     typelisp toolchain select (<id> | --clear <linux|windows>)
 
@@ -830,7 +830,8 @@ Commands:
                       nothing is executed
     discover-windows  Derive those roots from one Visual Studio installation,
                       named directly or selected through a caller-named vswhere,
-                      and one Windows SDK root, then import them
+                      and one Windows SDK root (explicit or from KitsRoot10 on
+                      Windows), then import them
     show              List the stored profiles by logical identity
     select            Select a stored profile for builds of its target, or
                       clear the selection
@@ -873,7 +874,7 @@ Summary:
     --vswhere <path>	               discover-windows: trusted vswhere.exe to run
     --instance <id|path>	           discover-windows: vswhere instance to select
     --prerelease	                   discover-windows: admit prerelease instances
-    --sdk-root <dir>	               discover-windows: Windows SDK root
+    --sdk-root <dir>	               discover-windows: Windows SDK root (optional on Windows; defaults to KitsRoot10)
     --arch <x64>	                   discover-windows: host and target architecture
     --probe-crt	                    discover-windows: run the four CRT probes
     --family <msvc|llvm>	           Tool family (default msvc)

@@ -41,7 +41,7 @@ stderr contains toolchain: unknown flag --vs-root
 case discover-windows-vs2022-sdk10
 run toolchain discover-windows --vs-root "{{native-root}}/tests/toolchain/windows/vs2022" --sdk-root "{{native-root}}/tests/toolchain/windows/sdk10" --profile-id vs2022
 exit 0
-stderr empty
+stderr contains toolchain: metrics probes 0 output-bytes 0 elapsed-ms 
 stdout contains family msvc
 stdout contains toolset 14.44.35207
 stdout contains sdk 10.0.19041.0
@@ -138,3 +138,9 @@ stderr contains --instance and --prerelease need --vswhere
 run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022" --sdk-root "{{root}}/tests/toolchain/windows/sdk10" --prerelease
 exit nonzero
 stderr contains --instance and --prerelease need --vswhere
+
+case discover-windows-sdk-root-optional-on-linux
+hosts linux
+run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022"
+exit nonzero
+stderr contains Windows Kits registry lookup requires a Windows host; pass --sdk-root <dir>

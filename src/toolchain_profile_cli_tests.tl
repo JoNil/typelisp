@@ -362,7 +362,7 @@
     [req (fixture.request true)]
     [bound (fixture.binding (& req) prefix)]
     [outcome (wi.import-request (& req) (& bound) true)]
-    (windows.WindowsImport req bound outcome)))
+    (windows.WindowsImport req bound outcome 0 (cast 0 : u64))))
 
 ;: Every head of the store `dir`, as the commands observe them.
 (define (heads [dir : (& str)]) : String

@@ -538,3 +538,64 @@
                   "\\"))))
           "remove backslash root"))
       (remove-fixture (& root)))))
+
+(define (kits-result [v64 : String] [v32 : String]) : String
+  (match (discovery.resolve-kits-roots (& v64) (& v32))
+    [(OkKitsRoot path) (str_cat.str-cat "ok:" path)]
+    [(ErrKitsRoot message) (str_cat.str-cat "err:" message)]))
+
+(test
+  windows-kits-root-resolution-rejects-missing-and-conflicting-views
+  (expect
+    (kits-result "" "")
+    "err:Windows Kits KitsRoot10 is not registered; pass --sdk-root <dir>")
+  (expect
+    (kits-result "C:\\Program Files (x86)\\Windows Kits\\10\\" "")
+    "ok:C:\\Program Files (x86)\\Windows Kits\\10\\")
+  (expect
+    (kits-result "" "C:\\Program Files (x86)\\Windows Kits\\10\\")
+    "ok:C:\\Program Files (x86)\\Windows Kits\\10\\")
+  (expect
+    (kits-result
+      "C:\\Program Files (x86)\\Windows Kits\\10\\"
+      "c:/program files (x86)/windows kits/10")
+    "ok:C:\\Program Files (x86)\\Windows Kits\\10\\")
+  (expect
+    (kits-result "C:\\Kits\\10\\" "D:\\OtherKits\\10\\")
+    "err:conflicting Windows Kits KitsRoot10 registry roots across 64-bit and 32-bit views; pass --sdk-root <dir>")
+  (expect
+    (kits-result "relative\\kits\\10" "")
+    "err:Windows Kits 64-bit KitsRoot10 value is not a valid absolute path")
+  (expect
+    (kits-result "" "C:\\Kits\\..\\escape")
+    "err:Windows Kits 32-bit KitsRoot10 value is not a valid absolute path"))
+
+(test
+  windows-import-reports-hashed-file-metrics
+  (let
+    [root : String (fixture-root)]
+    (match (discovery.import-layout
+      (&
+        (discovery.WindowsLayout
+          (t.FamilyMsvc)
+          "14.44.35207"
+          "10.0.26100.0"
+          (fs.path-join (& root) "vc")
+          (fs.path-join (& root) "ucrt")
+          (fs.path-join (& root) "um")
+          (array (fs.path-join (& root) "bin/cl.exe") "" "" "")))
+      (& (array true false false false))
+      (__tl_make-array t.WindowsDirectiveEvidence 0)
+      (& (probe.image-failure ""))
+      "metrics"
+      false
+      (clone.deep (profiles.freestanding-profile (n.WindowsX86_64)).hardening))
+      [(ErrImport message) (io.panic message)]
+      [(OkImport imported)
+        (test.assert-true
+          (= imported.files-hashed 10)
+          "five pinned files are hashed before and after import")
+        (test.assert-true
+          (> imported.bytes-hashed (cast 0 : u64))
+          "hashed byte count is positive")])
+    (remove-fixture (& root))))
