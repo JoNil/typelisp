@@ -1,0 +1,74 @@
+# A package dependency is imported under the name of a module that the program
+# itself loads elsewhere (#13541). The call replaces the global that a view is of,
+# so it is refused. In the second program, which is valid, the
+# alias is the first segment of the dependency's own path.
+do none
+target -
+opt -
+
+case import-alias-names
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.string)
+(defstruct Big (s String))
+(define g : Big (Big "x"))
+(define (init) : unit (set! g (Big (string.append "hello " "world"))))
+(define (f) : i64 (begin (set! g (Big (string.append "REPLACED" "....."))) 1))
+(define (size) : i64 (string.string-length g.s))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/quiet.tl
+(module quiet)
+(define (f) : i64 31)
+end-file
+file app/src/uses_quiet.tl
+(import quiet)
+(define (other) : i64 (quiet.f))
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(import dep.src.lib as quiet)
+(import uses_quiet)
+(define (show [v : (& r quiet.Big)]) : i64
+  (let [view : (& r str) (& v.s)] [_k : i64 (quiet.f)] (string.string-length view)))
+(define (main) : i64 (begin (quiet.init) (show (& quiet.g))))
+end-file
+file same/typelisp.pkg
+(package (name "same") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file same/src/quiet.tl
+(module quiet)
+(define (f) : i64 31)
+end-file
+file same/src/main.tl
+(import stdlib.string)
+(import dep.src.lib as d)
+(import quiet as dep)
+(define (show [v : (& r d.Big)]) : i64
+  (let
+    [view : (& r str) (& v.s)]
+    [k : i64 (dep.f)]
+    (if (= (d.size) 11) (+ k (string.string-length view)) 1)))
+(define (main) : i64 (begin (d.init) (show (& d.g))))
+end-file
+step package-alias-prebuilt
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `show` while global `quiet.g` is borrowed: it may assign `quiet.g` (via show -> f)
+step package-alias-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `show` while global `quiet.g` is borrowed: it may assign `quiet.g` (via show -> f)
+step dependency-path-prebuilt
+run run --manifest-path "{{dir}}/same/typelisp.pkg" --target {{host-target}}
+exit 42
+step dependency-path-source
+run run --manifest-path "{{dir}}/same/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 42
