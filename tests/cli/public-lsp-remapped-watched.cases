@@ -1,0 +1,83 @@
+# Remapped-path LSP transcript with baseline and watched-file updates to both
+# the baseline file and `typelisp.pkg` (#11398). Compatible with Linux and
+# Windows paths.
+do none
+target -
+opt -
+
+case lsp-remapped-path-watched-baseline-and-manifest
+file pkg/typelisp.pkg
+(package (name "remapped") (version "1") (kind "bin") (entry "src/main.tl")
+  (lint (rule single-begin deny) (baseline generate "debt.jsonl")))
+end-file
+file pkg/src/main.tl
+(define (old) : i64
+  (begin 1))
+
+(define (main) : i64 (old))
+end-file
+file full-main.tl
+(define (old) : i64
+  (begin 1))
+
+(define (fresh) : i64
+  (begin 2))
+
+(define (main) : i64 (+ (old) (fresh)))
+end-file
+file lsp-step.sh
+set -eu
+compiler=$1
+pkg=$2
+root_uri=$3
+remap=$4
+mode=$5
+out=$6
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+text='(define (old) : i64\n  (begin 1))\n\n(define (fresh) : i64\n  (begin 2))\n\n(define (main) : i64 (+ (old) (fresh)))'
+{
+  frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root_uri\"}}"
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root_uri/src/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"$text\"}}}"
+  if [ "$mode" = "watched-baseline" ]; then
+    frame "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{\"changes\":[{\"uri\":\"$root_uri/debt.jsonl\",\"type\":2}]}}"
+  elif [ "$mode" = "watched-manifest" ]; then
+    frame "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{\"changes\":[{\"uri\":\"$root_uri/typelisp.pkg\",\"type\":2}]}}"
+  fi
+  frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+  frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+} > "$out.in"
+cd "$pkg"
+TYPELISP_REMAP_PATH_PREFIX="$remap" "$compiler" lsp < "$out.in" > "$out.raw" 2> "$out.err"
+test ! -s "$out.err"
+tr -d '\r' < "$out.raw" | sed 's/Content-Length: [0-9]*//g' | jq -c 'select(.method == "textDocument/publishDiagnostics") | [.params.diagnostics[] | {code, severity, line: .range.start.line, character: .range.start.character}]' > "$out.pubs"
+end-file
+step generate-remapped-baseline
+sh CCV_pkg=$(cc_native_path "{{dir}}/pkg")
+exec env TYPELISP_REMAP_PATH_PREFIX="{{pkg}}/src={{pkg}}/logical" "{{compiler}}" lint --manifest-path "{{dir}}/pkg/typelisp.pkg"
+exit 0
+sh jq -e -s 'any(.[]; .path == "logical/main.tl" and .rule == "single-begin")' "{{dir}}/pkg/debt.jsonl" >/dev/null
+step remapped-didopen
+sh printf '(package (name "remapped") (version "1") (kind "bin") (entry "src/main.tl")\n  (lint (rule single-begin deny) (baseline check "debt.jsonl")))\n' > "{{dir}}/pkg/typelisp.pkg"
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}/pkg" | sed 's|\\|/|g; s|^/||')"
+sh CCV_pkg=$(cc_native_path "{{dir}}/pkg")
+sh sh "{{dir}}/lsp-step.sh" "{{compiler}}" "{{dir}}/pkg" "{{root-uri}}" "{{pkg}}/src={{pkg}}/logical" "open" "{{dir}}/open"
+sh jq -e -s 'length >= 1 and (all(.[]; all(.[]; .code != "lint-config"))) and (.[0] | map([.code, .severity, .line, .character]) == [["single-begin", 1, 4, 2]])' "{{dir}}/open.pubs" >/dev/null
+step remapped-watched-baseline
+sh cp "{{dir}}/full-main.tl" "{{dir}}/pkg/src/main.tl"
+sh printf '(package (name "remapped") (version "1") (kind "bin") (entry "src/main.tl")\n  (lint (rule single-begin deny) (baseline generate "debt.jsonl")))\n' > "{{dir}}/pkg/typelisp.pkg"
+sh CCV_pkg=$(cc_native_path "{{dir}}/pkg")
+exec env TYPELISP_REMAP_PATH_PREFIX="{{pkg}}/src={{pkg}}/logical" "{{compiler}}" lint --manifest-path "{{dir}}/pkg/typelisp.pkg"
+exit 0
+sh printf '(package (name "remapped") (version "1") (kind "bin") (entry "src/main.tl")\n  (lint (rule single-begin deny) (baseline check "debt.jsonl")))\n' > "{{dir}}/pkg/typelisp.pkg"
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}/pkg" | sed 's|\\|/|g; s|^/||')"
+sh CCV_pkg=$(cc_native_path "{{dir}}/pkg")
+sh sh "{{dir}}/lsp-step.sh" "{{compiler}}" "{{dir}}/pkg" "{{root-uri}}" "{{pkg}}/src={{pkg}}/logical" "watched-baseline" "{{dir}}/wbl"
+sh jq -e -s 'length >= 1 and (all(.[]; all(.[]; .code != "lint-config"))) and (.[-1] == [])' "{{dir}}/wbl.pubs" >/dev/null
+step remapped-watched-manifest
+sh printf '(package (name "remapped") (version "1") (kind "bin") (entry "src/main.tl")\n  (lint (rule single-begin warn) (baseline disabled)))\n' > "{{dir}}/pkg/typelisp.pkg"
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}/pkg" | sed 's|\\|/|g; s|^/||')"
+sh CCV_pkg=$(cc_native_path "{{dir}}/pkg")
+sh sh "{{dir}}/lsp-step.sh" "{{compiler}}" "{{dir}}/pkg" "{{root-uri}}" "{{pkg}}/src={{pkg}}/logical" "watched-manifest" "{{dir}}/wmn"
+sh jq -e -s 'length >= 1 and (all(.[]; all(.[]; .code != "lint-config"))) and (.[-1] | map([.code, .severity, .line, .character]) | sort == [["single-begin", 2, 1, 2], ["single-begin", 2, 4, 2]])' "{{dir}}/wmn.pubs" >/dev/null

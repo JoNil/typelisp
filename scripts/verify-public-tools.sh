@@ -158,6 +158,8 @@ cli_transcripts_files() {
                 tests/cli/public-check-configured-lint.cases \
                 tests/cli/public-check-lint-sessions.cases \
                 tests/cli/public-lint-cross-command.cases \
+                tests/cli/public-lint-baseline-states.cases \
+                tests/cli/public-lint-surface-conformance.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
                 tests/cli/public-prebuilt-debug.cases \
                 tests/cli/public-prebuilt-generated-hydration.cases \
@@ -230,6 +232,7 @@ cli_transcripts_files() {
                 tests/cli/public-help.cases \
                 tests/cli/public-lsp.cases \
                 tests/cli/public-lsp-configured-lint.cases \
+                tests/cli/public-lsp-remapped-watched.cases \
                 tests/cli/public-lsp-max-errors.cases
             ;;
         *) usage ;;

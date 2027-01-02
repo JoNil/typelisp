@@ -10302,8 +10302,93 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;; Lint collector and test-phase findings carried across a package build's
+  ;; inline-test preflight and final production attempt so `lint-scan` runs
+  ;; once and test-phase findings merge after production findings.
+  (defstruct BuildPackageLintHandoff
+    (ready bool)
+    (collector lint_driver_core.SelfhostLintMustUseCollector)
+    (test-findings (__tl_dyn-array lint_core.LintFindings))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-lint-handoff-empty [path : (& str)])
+    (:cold) : BuildPackageLintHandoff
+    (BuildPackageLintHandoff
+      false
+      (lint_driver_core.selfhost-lint-must-use-collector path)
+      (__tl_make-array lint_core.LintFindings 0))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-lint-take-test-findings!
+    [handoff : (&mut BuildPackageLintHandoff)])
+    (:cold) : unit
+    (let
+      [count : i64 (array-length handoff.collector.batch)]
+      (when
+        (= (array-length handoff.test-findings) 0)
+        (let
+          [empty : (__tl_dyn-array lint_core.LintFindings)
+            (__tl_make-array lint_core.LintFindings count)]
+          (for [i (iterator.range 0 count)]
+            (set! (array-ref empty i) (lint_core.lint-findings-empty)))
+          (set! handoff.test-findings empty)))
+      (for [i (iterator.range 0 count)]
+        (let
+          [floor : i64 (array-ref handoff.collector.floor i)]
+          [all : lint_core.LintFindings
+            (replace!
+              (array-ref handoff.collector.batch i).findings
+              (lint_core.lint-findings-empty))]
+          [kept : lint_core.LintFindings (lint_core.lint-findings-empty)]
+          [extra : lint_core.LintFindings
+            (replace!
+              (array-ref handoff.test-findings i)
+              (lint_core.lint-findings-empty))]
+          (for [at (iterator.range 0 all.len)]
+            (let
+              [finding : lint_core.LintFinding
+                (lint_core.lint-findings-ref (& all) at)]
+              (if (< at floor)
+                (set! kept (lint_core.lint-findings-add finding kept))
+                (set! extra (lint_core.lint-findings-add finding extra)))))
+          (set! (array-ref handoff.collector.batch i).findings kept)
+          (set! (array-ref handoff.test-findings i) extra))))
+    (set! handoff.collector.floor (__tl_make-array i64 0))))
+
+(define (build-lint-merge-test-findings!
+  [collector : (&mut lint_driver_core.SelfhostLintMustUseCollector)]
+  [test-findings : (&mut (__tl_dyn-array lint_core.LintFindings))])
+  (:cold) : unit
+  (let
+    [count : i64 (array-length (deref test-findings))]
+    (when (<= count 0) (return unit))
+    (lint_driver_core.selfhost-lint-collector-begin-test-phase! collector)
+    (for [i (iterator.range 0 count)]
+      (let
+        [extra : lint_core.LintFindings
+          (replace!
+            (array-ref (deref test-findings) i)
+            (lint_core.lint-findings-empty))]
+        [merged : lint_core.LintFindings
+          (replace!
+            (array-ref collector.batch i).findings
+            (lint_core.lint-findings-empty))]
+        (for [at (iterator.range 0 extra.len)]
+          (set!
+            merged
+            (lint_core.lint-findings-add
+              (lint_core.lint-findings-ref (& extra) at)
+              merged)))
+        (set! (array-ref collector.batch i).findings merged)))
+    (lint_driver_core.selfhost-lint-collector-finish-test-phase! collector)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-attempt-unlocked
     [handoff : (&mut BuildPackageRunHandoff)]
+    [lint-handoff : (&mut BuildPackageLintHandoff)]
     [selections : (&mut pa.Selections)]
     [request : (& BuildPackageEmitRequest)]
     [check-static : bool]
@@ -10328,6 +10413,7 @@
                 ;; unsafe: the runtime scope owns the loaded frontend and TLI catalogs
                 (build-package-emit-one-in-runtime-scope
                   handoff
+                  lint-handoff
                   selections
                   scope
                   request
@@ -10349,6 +10435,7 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-attempt-with-handoff
     [handoff : (&mut BuildPackageRunHandoff)]
+    [lint-handoff : (&mut BuildPackageLintHandoff)]
     [selections : (&mut pa.Selections)]
     [request : (& BuildPackageEmitRequest)]
     [check-static : bool]
@@ -10386,6 +10473,7 @@
             (build-mkdir-ok? (& archive-dir))))
           (match (build-package-emit-attempt-unlocked
             handoff
+            lint-handoff
             selections
             request
             check-static
@@ -10395,6 +10483,7 @@
             [(Rescan)
               (build-package-emit-attempt-unlocked
                 handoff
+                lint-handoff
                 selections
                 request
                 check-static
@@ -10435,14 +10524,18 @@
       ([handoff
           (build-package-run-handoff-new false)
           drop-build-package-run-handoff])
-      (build-package-emit-attempt-with-handoff
-        (&mut handoff)
-        selections
-        request
-        check-static
-        check-expanded
-        preflighted-sources
-        predict))))
+      (let
+        [lint-handoff : BuildPackageLintHandoff
+          (build-package-lint-handoff-empty (& request.entry-path))]
+        (build-package-emit-attempt-with-handoff
+          (&mut handoff)
+          (&mut lint-handoff)
+          selections
+          request
+          check-static
+          check-expanded
+          preflighted-sources
+          predict)))))
 
 (define (build-package-finish-job!
   [name : (& str)]
@@ -10467,9 +10560,24 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-run-inline-preflight
     [request : (& BuildPackageEmitRequest)]
+    [lint-handoff : (&mut BuildPackageLintHandoff)]
     [inline-sources : cli_svec.Vec])
     (:cold) : i64
+    (when (<= (cli_svec.len (& inline-sources)) 0) (return 0))
+    (unless
+      lint-handoff.ready
+      (set! lint-handoff.collector (build-package-lint-collector request))
+      (set! lint-handoff.ready true))
+    (lint_driver_core.selfhost-lint-collector-begin-test-phase!
+      (&mut lint-handoff.collector))
     (let
+      [test-facts : arena.Arena (arena.make)]
+      [test-observers : test_cli_core.TlTestInlineObserve
+        (check_cli_core.selfhost-check-test-phase-observers
+          (& request.lint)
+          (& lint-handoff.collector)
+          (& inline-sources)
+          (arena.raw-handle test-facts))]
       [status : i64
         (test_cli_core.tltest-inline-typecheck-package-sources-forced-with-cfg
           inline-sources
@@ -10481,9 +10589,11 @@
           (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
           (& request.graph-roots)
           "typecheck-prefix-inline-build-package"
-          test_cli_core.TlTestInlineObserve.Unobserved
+          test-observers
           true
           (& (cli_svec.new)))]
+      (arena.destroy-safe! test-facts)
+      (build-package-lint-take-test-findings! lint-handoff)
       (when (not (= status 0)) (return status))
       (compiler_driver_core.compiler-driver-reset-file-state!)
       (ci.intern-persistent-arena-reset!)
@@ -10498,8 +10608,11 @@
     (:cold) : i64
     (let
       [empty-preflighted : cli_svec.Vec (cli_svec.new)]
+      [lint-handoff : BuildPackageLintHandoff
+        (build-package-lint-handoff-empty (& request.entry-path))]
       (match (build-package-emit-attempt-with-handoff
         handoff
+        (&mut lint-handoff)
         selections
         request
         request.validate-tests
@@ -10511,7 +10624,10 @@
           (let
             [preflighted : cli_svec.Vec (cli_svec.clone-vec (& inline-sources))]
             [inline-status : i64
-              (build-package-run-inline-preflight request inline-sources)]
+              (build-package-run-inline-preflight
+                request
+                (&mut lint-handoff)
+                inline-sources)]
             (when (not (= inline-status 0)) (return inline-status))
             (when
               doctests
@@ -10534,6 +10650,7 @@
                 (ci.intern-persistent-arena-reset!)))
             (match (build-package-emit-attempt-with-handoff
               handoff
+              (&mut lint-handoff)
               selections
               request
               false
@@ -10546,10 +10663,12 @@
                   [expanded-status : i64
                     (build-package-run-inline-preflight
                       request
+                      (&mut lint-handoff)
                       expanded-sources)]
                   (when (not (= expanded-status 0)) (return expanded-status))
                   (match (build-package-emit-attempt-with-handoff
                     handoff
+                    (&mut lint-handoff)
                     selections
                     request
                     false
@@ -10568,10 +10687,14 @@
         [(ExpandedPreflight expanded-sources)
           (let
             [expanded-status : i64
-              (build-package-run-inline-preflight request expanded-sources)]
+              (build-package-run-inline-preflight
+                request
+                (&mut lint-handoff)
+                expanded-sources)]
             (when (not (= expanded-status 0)) (return expanded-status))
             (match (build-package-emit-attempt-with-handoff
               handoff
+              (&mut lint-handoff)
               selections
               request
               false
@@ -10594,6 +10717,7 @@
   (defstruct BuildPackageLintSession
     (state compiler_check_core.CompilerCheckObserverState)
     (collector lint_driver_core.SelfhostLintMustUseCollector)
+    (test-findings (__tl_dyn-array lint_core.LintFindings))
     ;; The published findings as the lint stamp stores them, once the gate
     ;; passed.
     (rendered String)
@@ -10633,6 +10757,9 @@
     (lint_driver_core.selfhost-lint-collector-finish-unsafe!
       (&mut session.collector)
       true)
+    (build-lint-merge-test-findings!
+      (&mut session.collector)
+      (&mut session.test-findings))
     (let
       [report : check_cli_core.SelfhostCheckLintReport
         (check_cli_core.selfhost-check-package-lint-report
@@ -10649,6 +10776,7 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-in-runtime-scope
     [handoff : (&mut BuildPackageRunHandoff)]
+    [lint-handoff : (&mut BuildPackageLintHandoff)]
     [selections : (&mut pa.Selections)]
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
     [request : (& BuildPackageEmitRequest)]
@@ -10683,7 +10811,20 @@
         (if pending
           (lint_driver_core.selfhost-lint-must-use-collector
             (& request.entry-path))
-          (build-package-lint-collector request))]
+          (if lint-handoff.ready
+            (begin
+              (set! lint-handoff.ready false)
+              (replace!
+                lint-handoff.collector
+                (lint_driver_core.selfhost-lint-must-use-collector
+                  (& request.entry-path))))
+            (build-package-lint-collector request)))]
+      [test-findings : (__tl_dyn-array lint_core.LintFindings)
+        (if pending
+          (__tl_make-array lint_core.LintFindings 0)
+          (replace!
+            lint-handoff.test-findings
+            (__tl_make-array lint_core.LintFindings 0)))]
       [_track : unit
         (lint_driver_core.selfhost-lint-collector-track-unsafe!
           (&mut collector)
@@ -10699,7 +10840,7 @@
               (& collector)
               (arena.raw-handle facts-arena))))]
       [session : BuildPackageLintSession
-        (BuildPackageLintSession state collector "" pending prior)]
+        (BuildPackageLintSession state collector test-findings "" pending prior)]
       [released : i64
         (unsafe
           (cast (ptr->int (__tl_array-data scope.released)) : i64))]
@@ -10723,6 +10864,28 @@
           (lint_driver_core.selfhost-lint-collector-finish-unsafe!
             (&mut session.collector)
             false)))
+      (when
+        (and
+          (not session.pending)
+          (match (& outcome)
+            [(or (ObservedReleased (StaticPreflight _ _))
+                 (ObservedLive (StaticPreflight _ _) _)
+                 (ObservedReleased (ExpandedPreflight _))
+                 (ObservedLive (ExpandedPreflight _) _))
+              true]
+            [_ false]))
+        (set!
+          lint-handoff.collector
+          (replace!
+            session.collector
+            (lint_driver_core.selfhost-lint-must-use-collector
+              (& request.entry-path))))
+        (set! lint-handoff.ready true)
+        (set!
+          lint-handoff.test-findings
+          (replace!
+            session.test-findings
+            (__tl_make-array lint_core.LintFindings 0))))
       (arena.destroy-safe! facts-arena)
       (let
         [admitted-ok : bool
@@ -12626,6 +12789,7 @@
 (defstruct BuildSourceLint
   (lint check_cli_core.SelfhostCheckLint)
   (collector lint_driver_core.SelfhostLintMustUseCollector)
+  (test-findings (__tl_dyn-array lint_core.LintFindings))
   (path String)
   (source String)
   (inline-checked bool)
@@ -12644,6 +12808,10 @@
     [state : BuildSourceLint
       (unsafe
         (ptr-read (ptr-cast ptr : (Ptr BuildSourceLint))))]
+    [_merged : unit
+      (build-lint-merge-test-findings!
+        (&mut state.collector)
+        (&mut state.test-findings))]
     [report : check_cli_core.SelfhostCheckLintReport
       (check_cli_core.selfhost-check-lint-report
         (& state.lint)
@@ -12678,24 +12846,12 @@
         target
         (& resolved.values.cfgs))]
     (if (= doctest-status 0)
-      (let
-        [inline-test-status : i64
-          (test_cli_core.tltest-inline-typecheck-file-with-cfg
-            (& source)
-            (& resolved.stdlib-bindings)
-            target
-            (& resolved.values.cfgs)
-            "typecheck-prefix-inline-build")]
-        (if (= inline-test-status 0)
-          (begin
-            (compiler_driver_core.compiler-driver-reset-file-state!)
-            (build-source-linted
-              source
-              resolved
-              paths
-              link-inputs
-              (BuildSourceAction.Build output has-output)))
-          inline-test-status))
+      (build-source-linted
+        source
+        resolved
+        paths
+        link-inputs
+        (BuildSourceAction.Build output has-output))
       doctest-status)))
 
 ;; What a source build does with its checked program: write it to `output`,
@@ -12703,6 +12859,52 @@
 (defenum BuildSourceAction
   (Build String bool)
   (Run process.ProcessStringList))
+
+;: Run a single source's inline-test preflight under `lint`'s observer and
+;: collect any test-phase findings into `out`.
+(define (build-source-inline-preflight
+  [source : (& str)]
+  [text : (& str)]
+  [lint : (& check_cli_core.SelfhostCheckLint)]
+  [compiler : (& load.ResolvedCompilerConfig)]
+  [target : be_state.CompilerBackendTarget]
+  [action : (& BuildSourceAction)]
+  [force : bool]
+  [out : (&mut (__tl_dyn-array lint_core.LintFindings))])
+  (:cold) : i64
+  (let
+    [test-collector : lint_driver_core.SelfhostLintMustUseCollector
+      (check_cli_core.selfhost-check-must-use-collector lint source text)]
+    [test-facts : arena.Arena (arena.make)]
+    [inline : test_cli_core.ResultTlTestInlineCheck
+      (test_cli_core.tltest-inline-typecheck-file-with-cfg-result-forced
+        source
+        (& compiler.stdlib-bindings)
+        (compiler_driver_core.compiler-driver-fresh-inline-test-cfgs
+          target
+          (& compiler.values.cfgs))
+        (match action
+          [(Build _ _) "typecheck-prefix-inline-build"]
+          [(Run _) "typecheck-prefix-inline-run"])
+        (check_cli_core.selfhost-check-must-use-observer
+          lint
+          (& test-collector)
+          (arena.raw-handle test-facts))
+        force)]
+    (arena.destroy-safe! test-facts)
+    (match inline
+      [(test_cli_core.ResultTlTestInlineCheck.Ok)
+        (let
+          [found : lint_core.LintFindings
+            (replace!
+              (array-ref test-collector.batch 0).findings
+              (lint_core.lint-findings-empty))]
+          (set! (deref out) (__tl_make-array found))
+          (compiler_driver_core.compiler-driver-reset-file-state!)
+          0)]
+      [(test_cli_core.ResultTlTestInlineCheck.Err message)
+        (events.report-error message)
+        1])))
 
 ;: Build or run `source`, publishing the lint `typelisp lint` and `typelisp
 ;: check` resolve for it from the build's own production check.
@@ -12712,7 +12914,8 @@
   [paths : (& cli_option.CompilerInvocationPaths)]
   [link-inputs : build_run_core.SourceToolNativeLink]
   [action : BuildSourceAction]
-  [inline-checked : bool])
+  [inline-checked : bool]
+  [test-findings : (__tl_dyn-array lint_core.LintFindings)])
   (:cold) : i64
   (let
     [config : lint_config.ResolvedLintConfig
@@ -12747,14 +12950,30 @@
       (match (load.compiler-load-try-read-file-text (& source))
         [(OkIoString text) text]
         [(ErrIoString _) ""])]
+    [_static-inline : unit
+      (when
+        (and
+          (not inline-checked)
+          (test_cli_core.tltest-readable-source-has-inline-tests? (& source)))
+        (let
+          [inline-status : i64
+            (build-source-inline-preflight
+              (& source)
+              (& text)
+              (& lint)
+              (& compiler)
+              (be_state.clone-compiler-backend-target (& target))
+              (& action)
+              true
+              (&mut test-findings))]
+          (when (not (= inline-status 0)) (return inline-status))
+          (set! inline-checked true)))]
     [collector : lint_driver_core.SelfhostLintMustUseCollector
       (check_cli_core.selfhost-check-must-use-collector
         (& lint)
         (& source)
         (& text))]
     [facts-arena : arena.Arena (arena.make)]
-    ;; The must-use facts come from the production check; the doctest and
-    ;; inline-test preflights are not observed.
     [observer : compiler_check_core.CompilerCheckObserver
       (check_cli_core.selfhost-check-must-use-observer
         (& lint)
@@ -12765,6 +12984,7 @@
         (BuildSourceLint
           lint
           collector
+          test-findings
           (string.copy (& source))
           text
           inline-checked
@@ -12805,26 +13025,31 @@
     (arena.destroy-safe! facts-arena)
     (if needs-inline-preflight
       (let
+        [expanded-findings : (__tl_dyn-array lint_core.LintFindings)
+          (__tl_make-array lint_core.LintFindings 0)]
+        [retry-text : String
+          (match (load.compiler-load-try-read-file-text (& source))
+            [(OkIoString retry-src) retry-src]
+            [(ErrIoString _) ""])]
         [inline-status : i64
-          (test_cli_core.tltest-inline-typecheck-file-with-cfg-forced
+          (build-source-inline-preflight
             (& source)
-            (& compiler.stdlib-bindings)
+            (& retry-text)
+            (& (array-ref state 0).lint)
+            (& compiler)
             target
-            (& compiler.values.cfgs)
-            (match (& action)
-              [(Build _ _) "typecheck-prefix-inline-build"]
-              [(Run _) "typecheck-prefix-inline-run"])
-            true)]
+            (& action)
+            true
+            (&mut expanded-findings))]
         (if (= inline-status 0)
-          (begin
-            (compiler_driver_core.compiler-driver-reset-file-state!)
-            (build-source-linted-attempt
-              source
-              compiler
-              paths
-              link-inputs
-              action
-              true))
+          (build-source-linted-attempt
+            source
+            compiler
+            paths
+            link-inputs
+            action
+            true
+            expanded-findings)
           inline-status))
       status)))
 
@@ -12835,16 +13060,14 @@
   [link-inputs : build_run_core.SourceToolNativeLink]
   [action : BuildSourceAction])
   (:cold) : i64
-  (let
-    [inline-checked : bool
-      (test_cli_core.tltest-readable-source-has-inline-tests? (& source))]
-    (build-source-linted-attempt
-      source
-      resolved
-      paths
-      link-inputs
-      action
-      inline-checked)))
+  (build-source-linted-attempt
+    source
+    resolved
+    paths
+    link-inputs
+    action
+    false
+    (__tl_make-array lint_core.LintFindings 0)))
 
 (define (build-package-graph-options
   [manifest : (& load.CompilerPkgManifest)]
