@@ -1,0 +1,341 @@
+# Prebuilt and source stdlib hydration of generated stdlib modules in
+# dependency `.tli` bundles (#13504, #13505), and compact-IR StrDesc
+# hydration at -O0/-O2 (#11643). Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+# #13504: a bin with a doctest fence importing a staticlib dependency that
+# exports `(vector.vector i64)` must build on every profile and stdlib route.
+case generated-doctest-build
+cwd .
+file lib/typelisp.pkg
+(package (name "vec-lib") (version "0.1.0") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(import stdlib.vector)
+(import (vector.vector i64) as iv)
+
+(define (make-one [x : i64]) : iv.Vec
+  (let [v : iv.Vec (iv.with-capacity 1)]
+    (iv.push-ref! (&mut v) x)
+    v))
+end-file
+file app/typelisp.pkg
+(package
+  (name "vec-app")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (vec-lib "../lib")))
+end-file
+file app/src/main.tl
+;# ```typelisp
+;# (define (main) : i64 0)
+;# ```
+(import stdlib.vector)
+(import (vector.vector i64) as iv)
+(import vec-lib.src.lib as vl)
+
+(define (main) : i64
+  (let [v : iv.Vec (vl.make-one 42)]
+    (iv.get (& v) 0 0)))
+end-file
+step build-dev
+run build --manifest-path app/typelisp.pkg
+exit 0
+exec "{{dir}}/app/target/dev/vec-app{{exe}}"
+exit 42
+step build-release
+run build --manifest-path app/typelisp.pkg --release
+exit 0
+exec "{{dir}}/app/target/release/vec-app{{exe}}"
+exit 42
+step build-debug
+run build --manifest-path app/typelisp.pkg --debug
+exit 0
+exec "{{dir}}/app/target/dev/vec-app{{exe}}"
+exit 42
+step build-source
+run build --manifest-path app/typelisp.pkg --no-prebuilt-stdlib
+exit 0
+exec "{{dir}}/app/target/dev/vec-app{{exe}}"
+exit 42
+step build-release-source
+run build --manifest-path app/typelisp.pkg --release --no-prebuilt-stdlib
+exit 0
+exec "{{dir}}/app/target/release/vec-app{{exe}}"
+exit 42
+step build-debug-source
+run build --manifest-path app/typelisp.pkg --debug --no-prebuilt-stdlib
+exit 0
+exec "{{dir}}/app/target/dev/vec-app{{exe}}"
+exit 42
+
+# #13505: debug-stdlib commands hydrate dependency `.tli` bundles that
+# reference generated stdlib modules on both stdlib routes.
+case generated-debug-commands
+cwd .
+file dep/typelisp.pkg
+(package
+  (name "dep")
+  (version "0.1.0")
+  (kind "staticlib")
+  (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(import stdlib.vector)
+(import (vector.vector i64) as ivec)
+
+(define (make-one) : ivec.Vec
+  (let [v : ivec.Vec (ivec.with-capacity 1)]
+    (ivec.push-ref! (&mut v) 42)
+    v))
+end-file
+file app/typelisp.pkg
+(package
+  (name "app")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (profile dev (debug true))
+  (dependencies
+    (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.vector)
+(import (vector.vector i64) as ivec)
+(import dep.src.lib as dep)
+(cfg test (import stdlib.test))
+
+(define (main) : i64
+  (let [v : ivec.Vec (dep.make-one)]
+    (ivec.get (& v) 0 0)))
+
+(test entry-value (test.assert-i64-eq (main) 42 "vector value"))
+end-file
+step check-debug
+run check --manifest-path app/typelisp.pkg --debug
+exit 0
+stderr empty
+run check --manifest-path app/typelisp.pkg --debug --no-prebuilt-stdlib
+exit 0
+stderr empty
+step build-debug-inline
+run build --manifest-path app/typelisp.pkg --debug
+exit 0
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+run build --manifest-path app/typelisp.pkg --debug --no-prebuilt-stdlib
+exit 0
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step expand-debug
+run expand --manifest-path app/typelisp.pkg --debug
+exit 0
+stderr empty
+exec env TYPELISP_SYSROOT=none "{{compiler}}" expand --manifest-path app/typelisp.pkg --debug
+exit 0
+stderr empty
+step check-debug-remap
+exec env TYPELISP_REMAP_PATH_PREFIX=stdlib/=/mapped/ "{{compiler}}" check --manifest-path app/typelisp.pkg --debug
+exit 0
+stderr empty
+exec env TYPELISP_REMAP_PATH_PREFIX=stdlib/=/mapped/ "{{compiler}}" check --manifest-path app/typelisp.pkg --debug --no-prebuilt-stdlib
+exit 0
+stderr empty
+
+# #13505 sibling: a manifest dev profile with `(debug true)` makes `lint
+# --manifest-path` hydrate dependency `.tli` bundles against `stdlib-d.tli`.
+case generated-debug-lint
+cwd .
+file dep/typelisp.pkg
+(package
+  (name "dep")
+  (version "0.1.0")
+  (kind "staticlib")
+  (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(import stdlib.vector)
+(import (vector.vector i64) as ivec)
+
+(define (make-one) : ivec.Vec
+  (let [v : ivec.Vec (ivec.with-capacity 1)]
+    (ivec.push-ref! (&mut v) 42)
+    v))
+end-file
+file app/typelisp.pkg
+(package
+  (name "app")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (profile dev (debug true))
+  (dependencies
+    (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.vector)
+(import (vector.vector i64) as ivec)
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (let [v : ivec.Vec (dep.make-one)]
+    (ivec.get (& v) 0 0)))
+end-file
+step lint-debug-profile
+run lint --manifest-path app/typelisp.pkg
+exit 0
+stderr empty
+exec env TYPELISP_SYSROOT=none "{{compiler}}" lint --manifest-path app/typelisp.pkg
+exit 0
+stderr empty
+
+# #13505 sibling: a dependency exporting a generated module not present in
+# `stdlib-d.tli` (`(vector.vector String)`) still hydrates under `check --debug`.
+case generated-debug-string-dep
+cwd .
+file sdep/typelisp.pkg
+(package
+  (name "sdep")
+  (version "0.1.0")
+  (kind "staticlib")
+  (entry "src/lib.tl"))
+end-file
+file sdep/src/lib.tl
+(import stdlib.string)
+(import stdlib.vector)
+(import (vector.vector String) as strings)
+
+(define (seed) : strings.Vec
+  (let [v : strings.Vec (strings.with-capacity 1)]
+    (strings.push-ref! (&mut v) (string.append "seeded" "-value"))
+    v))
+end-file
+file sapp/typelisp.pkg
+(package
+  (name "sapp")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (sdep "../sdep")))
+end-file
+file sapp/src/main.tl
+(import stdlib.string)
+(import stdlib.vector)
+(import (vector.vector String) as strings)
+(import sdep.src.lib as sdep)
+
+(define (main) : i64
+  (let [v : strings.Vec (sdep.seed)]
+    (if (string.string=? (strings.get (& v) 0 "") "seeded-value")
+      42
+      1)))
+end-file
+step check-debug
+run check --manifest-path sapp/typelisp.pkg --debug
+exit 0
+stderr empty
+run check --manifest-path sapp/typelisp.pkg --debug --no-prebuilt-stdlib
+exit 0
+stderr empty
+
+# #11643: a function whose compact IR body compares `(& t str)` with `"--"`
+# keeps its `StrDesc` value at -O0/-O2 on both stdlib routes. Emit/extra TLI
+# bundles cover the metadata path, and the stdlib helper commits from the
+# prebuilt compact IR body only when its StrDesc decodes.
+case compact-ir-strdesc-hydration
+cwd .
+file producer.tl
+(import stdlib.string)
+
+(define (is-dash [t : (& str)]) : bool
+  (string.eq t "--"))
+
+(define (main) : i64
+  (if (is-dash "--") 42 1))
+end-file
+file consumer.tl
+(import producer)
+
+(define (main) : i64
+  (if (producer.is-dash "--") 42 1))
+end-file
+file args_consumer.tl
+(import stdlib.args)
+
+(define (main) : i64
+  (if (stdlib.args.end-of-options-token? "--") 42 1))
+end-file
+step emit-prebuilt-o0
+run compile producer.tl --emit-tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" --opt-level 0 -o producer-prebuilt-0.tli
+exit 0
+stderr empty
+step emit-prebuilt-o2
+run compile producer.tl --emit-tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" --opt-level 2 -o producer-prebuilt-2.tli
+exit 0
+stderr empty
+step emit-source-o0
+run compile producer.tl --emit-tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" --opt-level 0 --no-prebuilt-stdlib -o producer-source-0.tli
+exit 0
+stderr empty
+step emit-source-o2
+run compile producer.tl --emit-tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" --opt-level 2 --no-prebuilt-stdlib -o producer-source-2.tli
+exit 0
+stderr empty
+step hide-producer-source
+sh mv "{{dir}}/producer.tl" "{{dir}}/producer.saved.tl"
+step extra-prebuilt-o0
+run compile consumer.tl --extra-tli producer-prebuilt-0.tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" --opt-level 0 -o consumer-prebuilt-0.s
+exit 0
+stderr empty
+step extra-prebuilt-o2
+run compile consumer.tl --extra-tli producer-prebuilt-2.tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" --opt-level 2 -o consumer-prebuilt-2.s
+exit 0
+stderr empty
+step extra-source-o0
+run compile consumer.tl --extra-tli producer-source-0.tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" --opt-level 0 --no-prebuilt-stdlib -o consumer-source-0.s
+exit 0
+stderr empty
+step extra-source-o2
+run compile consumer.tl --extra-tli producer-source-2.tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" --opt-level 2 --no-prebuilt-stdlib -o consumer-source-2.s
+exit 0
+stderr empty
+step args-prebuilt-o0
+run compile args_consumer.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --opt-level 0 -o args-prebuilt-0.s
+exit 0
+stderr empty
+in file {{dir}}/args-prebuilt-0.s
+contains _tl_stdlib_args_stdlib_args_end_of_options_token_question
+step args-prebuilt-o2
+run compile args_consumer.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --opt-level 2 -o args-prebuilt-2.s
+exit 0
+stderr empty
+in file {{dir}}/args-prebuilt-2.s
+not-contains _tl_stdlib_args_stdlib_args_end_of_options_token_question
+step args-source-o0
+run compile args_consumer.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --opt-level 0 --no-prebuilt-stdlib -o args-source-0.s
+exit 0
+stderr empty
+in file {{dir}}/args-source-0.s
+contains _tl_stdlib_args_stdlib_args_end_of_options_token_question
+step args-source-o2
+run compile args_consumer.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --opt-level 2 --no-prebuilt-stdlib -o args-source-2.s
+exit 0
+stderr empty
+in file {{dir}}/args-source-2.s
+not-contains _tl_stdlib_args_stdlib_args_end_of_options_token_question
+step build-prebuilt-o2
+run build args_consumer.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --opt-level 2 -o args-prebuilt{{exe}}
+exit 0
+stderr empty
+exec "{{dir}}/args-prebuilt{{exe}}"
+exit 42
+step build-source-o2
+run build args_consumer.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --opt-level 2 --no-prebuilt-stdlib -o args-source{{exe}}
+exit 0
+stderr empty
+exec "{{dir}}/args-source{{exe}}"
+exit 42

@@ -1,4 +1,5 @@
 (import stdlib.process)
+(import stdlib.string)
 
 ; Taking the environment tail consumes the entire step.
 (define (main) : i64

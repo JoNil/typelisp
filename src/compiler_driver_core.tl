@@ -327,7 +327,6 @@
   (lower-state-address (__tl_dyn-array i64))
   (load-session compiler_load.CompilerLoadSessionState)
   (sysroot-strict bool)
-  (debug-stdlib bool)
   (typecheck-state compiler_typecheck_core.TcJobState)
   (backend-state be_state.CompilerBackendState)
   (typecheck-prefix-cache compiler_typecheck_core.TcPrefixSnapshotCacheState)
@@ -442,7 +441,6 @@
             builtin-cell
             lower-cell
             load-session
-            false
             false
             typecheck-state
             backend-state
@@ -1401,7 +1399,6 @@
 
 (define (compiler-driver-open-tli-catalog-for-session!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
-  [debug-link? : bool]
   [target : target_cfg.CompilerTargetCfg]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -1411,7 +1408,6 @@
   (compiler-driver-clear-last-hydrated-archive-path!)
   (tli_cli.tli-open-catalog-for-session!
     load-state
-    debug-link?
     target
     stdlib-roots
     cfgs
@@ -4841,7 +4837,6 @@
           tli_cli.ResultTliCatalogOpen.Ok)
         (compiler-driver-open-tli-catalog-for-session!
           (& state.load-session)
-          state.debug-stdlib
           (compiler-driver-target-cfg-from-backend target)
           (& stdlib-roots)
           cfgs
@@ -5665,7 +5660,6 @@
   (compiler-driver-clear-last-hydrated-archive-path!)
   (match (tli_cli.tli-open-catalog-for-session!
     (& scope.state.load-session)
-    scope.state.debug-stdlib
     (compiler-driver-target-cfg-from-backend target)
     stdlib-roots
     stdlib-cfgs
@@ -5937,16 +5931,32 @@
         [_open-tli : unit
           (unsafe
             ;; unsafe: TLI bundles own their own arenas and are released below
-            (match (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
+            (match (tli_cli.tli-open-catalog-for-session!
               (& state)
-              manifest-dir
-              deps
               (compiler-driver-target-cfg-from-backend target)
-              (cfg_core.compiler-cfg-snapshot-to-env graph-cfgs)
-              graph-roots
+              stdlib-roots
+              discovery-cfgs
+              discovery-cfgs
+              1
+              false
               false)
-              [(Ok) unit]
-              [(Err _)
+              [(Ok)
+                (match (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
+                  (& state)
+                  manifest-dir
+                  deps
+                  (compiler-driver-target-cfg-from-backend target)
+                  (cfg_core.compiler-cfg-snapshot-to-env graph-cfgs)
+                  graph-roots
+                  false)
+                  [(Ok) unit]
+                  [(Err _)
+                    (compiler_load.compiler-load-session-state-tli-release!
+                      (& state))
+                    (compiler_load.compiler-load-session-state-set-dependency-tlci-force-source!
+                      (& state)
+                      true)])]
+              [(or (Err _) (InvalidSysroot _))
                 (compiler_load.compiler-load-session-state-tli-release!
                   (& state))
                 (compiler_load.compiler-load-session-state-set-dependency-tlci-force-source!

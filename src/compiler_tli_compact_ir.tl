@@ -2704,7 +2704,8 @@
                   (+ fn-count val-count di))
                 mi)))))
       ;; Precompute transitive module-import init reachability.
-      ;; `multi.startup-order` is already topological (imports before importers).
+      ;; Loop to a fixed point so cyclic SCCs share mutual init reachability
+      ;; regardless of `multi.startup-order`.
       (let
         [mod-trans : (__tl_dyn-array bool)
           (__tl_make-array bool (* mod-count init-count))]
@@ -2717,24 +2718,30 @@
         [cand-seen : i64_map.Map (i64_map.with-capacity 128)]
         [uncat-sids : i64_vec.Vec (i64_vec.new)]
         [uncat-idx-by-lid : i64_map.Map (i64_map.with-capacity 32)]
+        [changed : bool true]
         (for [i (iterator.range 0 (* mod-count init-count))]
           (set! (array-ref mod-trans i) false))
         (for [pos (iterator.range 0 multi.startup-order.len)]
           (let
             [mi : i64 (array-ref multi.startup-order.slots pos)]
-            [rec
-              (&
-                (array-ref
-                  (array-ref
-                    multi.bundles.slots
-                    (array-ref multi.gid-bundle.slots mi)).records
-                  (array-ref multi.gid-local.slots mi)))]
             [base : i64 (* mi init-count)]
             [istart : i64 (array-ref mod-init-start mi)]
             [ilen : i64 (array-ref mod-init-len mi)]
             (for [k (iterator.range 0 ilen)]
-              (set! (array-ref mod-trans (+ base istart k)) true))
+              (set! (array-ref mod-trans (+ base istart k)) true))))
+        (while changed
+          (set! changed false)
+          (for [pos (iterator.range 0 multi.startup-order.len)]
             (let
+              [mi : i64 (array-ref multi.startup-order.slots pos)]
+              [rec
+                (&
+                  (array-ref
+                    (array-ref
+                      multi.bundles.slots
+                      (array-ref multi.gid-bundle.slots mi)).records
+                    (array-ref multi.gid-local.slots mi)))]
+              [base : i64 (* mi init-count)]
               [imp-count : i64 (array-length rec.imports)]
               (for [ii (iterator.range 0 imp-count)]
                 (match (str_map.get
@@ -2745,8 +2752,11 @@
                       [dep-base : i64 (* dep-mi init-count)]
                       (for [k (iterator.range 0 init-count)]
                         (when
-                          (array-ref mod-trans (+ dep-base k))
-                          (set! (array-ref mod-trans (+ base k)) true))))]
+                          (and
+                            (array-ref mod-trans (+ dep-base k))
+                            (not (array-ref mod-trans (+ base k))))
+                          (set! (array-ref mod-trans (+ base k)) true)
+                          (set! changed true))))]
                   [(LookupMissing) unit])))))
         ;; Collect all referenced non-provided externs (both out-of-line and
         ;; body-available, since un-inlined bodies revert to externs). Also

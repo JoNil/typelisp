@@ -1,4 +1,5 @@
 (import stdlib.process)
+(import stdlib.string)
 
 ; The step owns its value, so taking its tail cannot leave a live value borrow.
 (define (main) : i64
