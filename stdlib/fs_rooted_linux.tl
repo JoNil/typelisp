@@ -1773,20 +1773,35 @@
 ;: Read a u32 field from an x86-64 `struct stat` buffer.
 (unsafe
   (define (linux-rooted-stat-u32 [statbuf : (MutPtr u8)] [offset : i64]) : u32
-    (unsafe
-      (ptr-read (ptr-cast (ptr-offset statbuf offset) : (Ptr u32))))))
+    (let
+      [value : u32 0]
+      (unsafe
+        (ptr-write!
+          (ptr-cast (ptr-addr-of value) : (MutPtr (Array u8 4)))
+          (ptr-read (ptr-cast (ptr-offset statbuf offset) : (Ptr (Array u8 4))))))
+      value)))
 
 ;: Read a u64 field from an x86-64 `struct stat` buffer.
 (unsafe
   (define (linux-rooted-stat-u64 [statbuf : (MutPtr u8)] [offset : i64]) : u64
-    (unsafe
-      (ptr-read (ptr-cast (ptr-offset statbuf offset) : (Ptr u64))))))
+    (let
+      [value : u64 0]
+      (unsafe
+        (ptr-write!
+          (ptr-cast (ptr-addr-of value) : (MutPtr (Array u8 8)))
+          (ptr-read (ptr-cast (ptr-offset statbuf offset) : (Ptr (Array u8 8))))))
+      value)))
 
 ;: Read an i64 field from an x86-64 `struct stat` buffer.
 (unsafe
   (define (linux-rooted-stat-i64 [statbuf : (MutPtr u8)] [offset : i64]) : i64
-    (unsafe
-      (ptr-read (ptr-cast (ptr-offset statbuf offset) : (Ptr i64))))))
+    (let
+      [value : i64 0]
+      (unsafe
+        (ptr-write!
+          (ptr-cast (ptr-addr-of value) : (MutPtr (Array u8 8)))
+          (ptr-read (ptr-cast (ptr-offset statbuf offset) : (Ptr (Array u8 8))))))
+      value)))
 
 ;: Verify the exact kind of an acquired fd without reopening a name.
 (unsafe
@@ -1798,10 +1813,10 @@
     (if cancelled
       LinuxRootedCancelled
       (let
-        [stat-bytes : (Array u8 160) (make-array u8 160)]
+        [stat-bytes : (Array u64 20) (make-array u64 20)]
         [statbuf : (MutPtr u8)
           (unsafe
-            (__tl_array-data stat-bytes))]
+            (ptr-cast (__tl_array-data stat-bytes) : (MutPtr u8)))]
         [raw : i64
           (unsafe
             (linux-rooted-raw-fstat fd statbuf))]
@@ -2713,8 +2728,9 @@
           (FsLinuxRootedFileMetadata LinuxRootedClosed -1 false)]
         [else
           (let
-            [stat-bytes : (Array u8 160) (make-array u8 160)]
-            [statbuf : (MutPtr u8) (__tl_array-data stat-bytes)]
+            [stat-bytes : (Array u64 20) (make-array u64 20)]
+            [statbuf : (MutPtr u8)
+              (ptr-cast (__tl_array-data stat-bytes) : (MutPtr u8))]
             [raw : i64 (linux-rooted-raw-fstat state.fd statbuf)]
             (if (< raw 0)
               (FsLinuxRootedFileMetadata
@@ -2831,10 +2847,10 @@
 (unsafe
   (define (linux-rooted-fd-source-snapshot [fd : i64]) : FsLinuxRootedSourceSnapshot
     (let
-      [stat-bytes : (Array u8 160) (make-array u8 160)]
+      [stat-bytes : (Array u64 20) (make-array u64 20)]
       [statbuf : (MutPtr u8)
         (unsafe
-          (__tl_array-data stat-bytes))]
+          (ptr-cast (__tl_array-data stat-bytes) : (MutPtr u8)))]
       [raw : i64
         (unsafe
           (linux-rooted-raw-fstat fd statbuf))]
@@ -4075,10 +4091,10 @@
 (unsafe
   (define (linux-rooted-verify-stage-mode [fd : i64] [permissions : i64]) : FsLinuxRootedResult
     (let
-      [stat-bytes : (Array u8 160) (make-array u8 160)]
+      [stat-bytes : (Array u64 20) (make-array u64 20)]
       [statbuf : (MutPtr u8)
         (unsafe
-          (__tl_array-data stat-bytes))]
+          (ptr-cast (__tl_array-data stat-bytes) : (MutPtr u8)))]
       [raw : i64
         (unsafe
           (linux-rooted-raw-fstat fd statbuf))]
@@ -4106,10 +4122,10 @@
     [fd : i64]
     [source : (& source FsLinuxRootedSourceSnapshot)]) : FsLinuxRootedResult
     (let
-      [stat-bytes : (Array u8 160) (make-array u8 160)]
+      [stat-bytes : (Array u64 20) (make-array u64 20)]
       [statbuf : (MutPtr u8)
         (unsafe
-          (__tl_array-data stat-bytes))]
+          (ptr-cast (__tl_array-data stat-bytes) : (MutPtr u8)))]
       [raw : i64
         (unsafe
           (linux-rooted-raw-fstat fd statbuf))]

@@ -7,6 +7,7 @@
   (code i64))
 
 (import (hashmap.hashmap i64 Opaque) as opaque-map)
+(import stdlib.string)
 
 (define (main) : i64
   (let

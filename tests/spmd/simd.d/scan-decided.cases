@@ -1,0 +1,196 @@
+# `spmd-scan` evaluates its value in every iteration (SPEC 5.15), also after the prefix of
+# an `any` or `all` is decided. Scalar and SSE2 code skipped it then, so an element past the
+# end trapped only in AVX2 and AVX-512. Each value here is decided at index 1 and reads past
+# 20 elements later. The last case reads inside its arrays and checks every prefix.
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+
+file scans.tl
+(module scans)
+(define (any-flag [o : (&mut (Slice bool))] [a : (& (Slice bool))] [n : i64]) (:cold) : unit
+  (spmd-scan any ([i : i64 0 n] [p : bool false])
+    (array-ref a i)
+    (set! (array-ref o i) p)))
+(define (all-flag [o : (&mut (Slice bool))] [a : (& (Slice bool))] [n : i64]) (:cold) : unit
+  (spmd-scan all ([i : i64 0 n] [p : bool true])
+    (array-ref a i)
+    (set! (array-ref o i) p)))
+(define (any-index [o : (&mut (Slice bool))] [a : (& (Slice bool))] [at : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (spmd-scan any ([i : i64 0 n] [p : bool false])
+    (array-ref a (array-ref at i))
+    (set! (array-ref o i) p)))
+(define (all-index [o : (&mut (Slice bool))] [a : (& (Slice bool))] [at : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (spmd-scan all ([i : i64 0 n] [p : bool true])
+    (array-ref a (array-ref at i))
+    (set! (array-ref o i) p)))
+(define (any-stores [o : (&mut (Slice bool))] [c : (&mut (Slice i64))] [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (spmd-scan any ([i : i64 0 n] [p : bool false])
+    (= (array-ref a i) 1)
+    (begin
+      (set! (array-ref c i) (+ i 3))
+      (when p (set! (array-ref o i) true)))))
+(define (all-stores [o : (&mut (Slice bool))] [c : (&mut (Slice i64))] [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (spmd-scan all ([i : i64 0 n] [p : bool true])
+    (!= (array-ref a i) 1)
+    (begin
+      (set! (array-ref c i) (+ i 3))
+      (when p (set! (array-ref o i) true)))))
+end-file
+
+file any_flag.tl
+(import scans)
+(define (main) : i64
+  (let [o (make-array bool 70)] [a (make-array bool 20)] [k : i64 0]
+    (while (< k 20) (set! (array-ref a k) false) (set! k (+ k 1)))
+    (set! (array-ref a 1) true)
+    (scans.any-flag (&mut o) (& a) 70)
+    7))
+end-file
+
+file all_flag.tl
+(import scans)
+(define (main) : i64
+  (let [o (make-array bool 70)] [a (make-array bool 20)] [k : i64 0]
+    (while (< k 20) (set! (array-ref a k) true) (set! k (+ k 1)))
+    (set! (array-ref a 1) false)
+    (scans.all-flag (&mut o) (& a) 70)
+    7))
+end-file
+
+file any_index.tl
+(import scans)
+(define (main) : i64
+  (let [o (make-array bool 70)] [a (make-array bool 20)] [at (make-array i64 70)] [k : i64 0]
+    (while (< k 20) (set! (array-ref a k) false) (set! k (+ k 1)))
+    (set! (array-ref a 1) true)
+    (set! k 0)
+    (while (< k 70) (set! (array-ref at k) (if (= k 25) 99 (% k 20))) (set! k (+ k 1)))
+    (scans.any-index (&mut o) (& a) (& at) 70)
+    7))
+end-file
+
+file all_index.tl
+(import scans)
+(define (main) : i64
+  (let [o (make-array bool 70)] [a (make-array bool 20)] [at (make-array i64 70)] [k : i64 0]
+    (while (< k 20) (set! (array-ref a k) true) (set! k (+ k 1)))
+    (set! (array-ref a 1) false)
+    (set! k 0)
+    (while (< k 70) (set! (array-ref at k) (if (= k 25) 99 (% k 20))) (set! k (+ k 1)))
+    (scans.all-index (&mut o) (& a) (& at) 70)
+    7))
+end-file
+
+file any_stores.tl
+(import scans)
+(define (main) : i64
+  (let [o (make-array bool 70)] [a (make-array i64 20)] [c (make-array i64 70)] [k : i64 0]
+    (set! (array-ref a 1) 1)
+    (scans.any-stores (&mut o) (&mut c) (& a) 70)
+    7))
+end-file
+
+file all_stores.tl
+(import scans)
+(define (main) : i64
+  (let [o (make-array bool 70)] [a (make-array i64 20)] [c (make-array i64 70)] [k : i64 0]
+    (set! (array-ref a 1) 1)
+    (scans.all-stores (&mut o) (&mut c) (& a) 70)
+    7))
+end-file
+
+file values.tl
+(import scans)
+;; The prefixes of N elements, where the one at S decides, or none does if S is N.
+(define (right? [n : i64] [s : i64]) (:cold) : bool
+  (let
+    [any-o (make-array bool 70)] [all-o (make-array bool 70)] [any-x (make-array bool 70)]
+    [all-x (make-array bool 70)] [any-s (make-array bool 70)] [all-s (make-array bool 70)]
+    [t (make-array bool 70)] [f (make-array bool 70)] [a (make-array i64 70)]
+    [c (make-array i64 70)] [d (make-array i64 70)] [at (make-array i64 70)] [k : i64 0]
+    (while (< k 70)
+      (set! (array-ref t k) (= k s))
+      (set! (array-ref f k) (!= k s))
+      (set! (array-ref a k) (if (= k s) 1 0))
+      (set! (array-ref at k) k)
+      (set! k (+ k 1)))
+    (scans.any-flag (&mut any-o) (& t) n)
+    (scans.all-flag (&mut all-o) (& f) n)
+    (scans.any-index (&mut any-x) (& t) (& at) n)
+    (scans.all-index (&mut all-x) (& f) (& at) n)
+    (scans.any-stores (&mut any-s) (&mut c) (& a) n)
+    (scans.all-stores (&mut all-s) (&mut d) (& a) n)
+    (set! k 0)
+    (while (< k 70)
+      (let
+        [any? : bool (and (< k n) (>= k s))] [all? : bool (and (< k n) (< k s))]
+        [stored : i64 (if (< k n) (+ k 3) 0)]
+        (when
+          (or
+            (!= (array-ref any-o k) any?) (!= (array-ref all-o k) all?)
+            (!= (array-ref any-x k) any?) (!= (array-ref all-x k) all?)
+            (!= (array-ref any-s k) any?) (!= (array-ref all-s k) all?)
+            (!= (array-ref c k) stored) (!= (array-ref d k) stored))
+          (return false)))
+      (set! k (+ k 1)))
+    true))
+(define (main) : i64
+  (let [n : i64 0]
+    (while (<= n 70)
+      (let [s : i64 0]
+        (while (<= s n)
+          (when (not (right? n s)) (return 1))
+          (set! s (+ s 5))))
+      (set! n (+ n 3)))
+    42))
+end-file
+
+case scan-decided-any-flag
+source {{work}}/any_flag.tl
+do link-run
+exit 134
+in stderr
+contains scans.tl:4:18: array index out of bounds: index=20 length=20
+
+case scan-decided-all-flag
+source {{work}}/all_flag.tl
+do link-run
+exit 134
+in stderr
+contains scans.tl:8:18: array index out of bounds: index=20 length=20
+
+case scan-decided-any-index
+source {{work}}/any_index.tl
+do link-run
+exit 134
+in stderr
+contains scans.tl:12:18: array index out of bounds: index=99 length=20
+
+case scan-decided-all-index
+source {{work}}/all_index.tl
+do link-run
+exit 134
+in stderr
+contains scans.tl:16:18: array index out of bounds: index=99 length=20
+
+case scan-decided-any-stores
+source {{work}}/any_stores.tl
+do link-run
+exit 134
+in stderr
+contains scans.tl:20:21: array index out of bounds: index=20 length=20
+
+case scan-decided-all-stores
+source {{work}}/all_stores.tl
+do link-run
+exit 134
+in stderr
+contains scans.tl:26:22: array index out of bounds: index=20 length=20
+
+case scan-decided-values
+source {{work}}/values.tl
+do link-run
+exit 42
+in stderr
+empty

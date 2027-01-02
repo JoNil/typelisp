@@ -1,4 +1,5 @@
 (import stdlib.process)
+(import stdlib.string)
 
 ; The optional-string accessor borrows the command's field storage.
 (define (main) : i64

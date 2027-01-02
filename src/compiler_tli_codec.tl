@@ -1536,14 +1536,15 @@
         (+= index 1))
       (while (< index end)
         (when (> (+ index 8) end) (set! index (- end 8)))
-        (when
-          (!=
-            (bit-and
-              (unsafe
-                (ptr-read (ptr-cast (ptr-offset base index) : (Ptr u64))))
-              tli-ascii-word-mask)
-            (cast 0 : u64))
-          (return false))
+        (let
+          [word : u64 0]
+          (unsafe
+            (ptr-write!
+              (ptr-cast (ptr-addr-of word) : (MutPtr (Array u8 8)))
+              (ptr-read (ptr-cast (ptr-offset base index) : (Ptr (Array u8 8))))))
+          (when
+            (!= (bit-and word tli-ascii-word-mask) (cast 0 : u64))
+            (return false)))
         (+= index 8)))
     true))
 
