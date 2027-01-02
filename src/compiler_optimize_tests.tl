@@ -101519,9 +101519,10 @@ i0.cont:
                 "-Os library module without main must retain exported sole-call helper"))]
           [(No)
             (test.assert-true false "lib_caller missing in -Os retained test")]))])
-  ;; 4) Sole-call multi-block absorption (`absorb-class = 1`) absorbs direct
-  ;;    tail calls at both `-Os` and `-O2`, while multi-caller tail calls stay
-  ;;    out of line (no duplication) and same-SCC mutual tail calls stay refused.
+  ;; 4) Sole-call multi-block absorption (`absorb-class = 1`) absorbs acyclic
+  ;;    multi-block direct tail calls at both `-Os` and `-O2`, while cyclic
+  ;;    tail callees, multi-caller tail calls (no duplication), and same-SCC
+  ;;    mutual tail calls stay out of line.
   (match (irt.program
     "function @main(x=%0:i64, y=%1:i64) -> i64 vars 4 {
      entry:
@@ -101607,8 +101608,8 @@ i0.cont:
                 (opt-count-tail-call-name-blocks
                   (ir.compiler-ir-block-list-view blocks)
                   "tail_loop")
-                0
-                "-Os multi-block sole-call absorption must inline cyclic tail-site"))]
+                1
+                "-Os multi-block sole-call absorption must keep cyclic tail-site out of line"))]
           [(No)
             (test.assert-true false "main missing in -Os cyclic tail-site test")])
         (match (opt-function-seq-find (& out-2) "main")
@@ -101619,8 +101620,8 @@ i0.cont:
                 (opt-count-tail-call-name-blocks
                   (ir.compiler-ir-block-list-view blocks)
                   "tail_loop")
-                0
-                "-O2 multi-block sole-call absorption must inline cyclic tail-site"))]
+                1
+                "-O2 multi-block sole-call absorption must keep cyclic tail-site out of line"))]
           [(No)
             (test.assert-true false "main missing in -O2 cyclic tail-site test")]))])
   ;; Multi-caller direct tail calls (`absorb-class != 1`) stay out of line.

@@ -111074,6 +111074,13 @@
                     site-ctx.facts.fuel.object-words))
                 frame-growth)]
             [callee-instrs : i64 (+ summary.instr-count staging.count)]
+            [tail-absorb-ok? : bool
+              (or
+                (not tail-site?)
+                (and
+                  (= absorb-class 1)
+                  summary.acyclic?
+                  (> summary.block-count 1)))]
             [_size : unit
               (when
                 (or
@@ -111083,7 +111090,7 @@
                     site-ctx.facts
                     site-ctx.caller-body))
                 (if (and
-                  (or (not tail-site?) (= absorb-class 1))
+                  tail-absorb-ok?
                   (not (array-ref census.retained callee-slot))
                   (or
                     (< staging.sret-index 0)
@@ -111300,7 +111307,7 @@
               (or
                 converted-tail-absorb?
                 (and
-                  (or (not tail-site?) (= absorb-class 1))
+                  tail-absorb-ok?
                   (not one-block-band-excluded?)
                   (not tail-only-callee?)
                   bounds-ok?
@@ -111348,13 +111355,10 @@
                   converted-tail-absorb?)
                 (or checked? band-inline?))]
             [hot-import? : bool
-              (and
-                (or (not tail-site?) (= absorb-class 1))
-                hot-loop-leaf?
-                (not legacy-cost-ok?))]
+              (and (not tail-site?) hot-loop-leaf? (not legacy-cost-ok?))]
             [chain-import? : bool
               (and
-                (or (not tail-site?) (= absorb-class 1))
+                tail-absorb-ok?
                 branch-chain?
                 (not legacy-cost-ok?)
                 (not hot-loop-leaf?))]
@@ -111362,7 +111366,7 @@
               (or
                 converted-tail-absorb?
                 (and
-                  (or (not tail-site?) (= absorb-class 1))
+                  tail-absorb-ok?
                   single-site-absorb?
                   (not legacy-cost-ok?)
                   (not hot-loop-leaf?)
@@ -111374,7 +111378,7 @@
                   converted-tail-absorb?
                   hot-loop-leaf?
                   (and
-                    (or (not tail-site?) (= absorb-class 1))
+                    (not tail-site?)
                     single-site-absorb?
                     (not summary.acyclic?))))]
             (if inline?
@@ -111682,13 +111686,20 @@
             (when
               (or
                 (not tail-site?)
-                (=
-                  (opt-inline-census-absorb-class
-                    facts.site.name
-                    cname
-                    (opt-inline-census-refcount-slot inputs.census slot)
-                    (opt-inline-census-address-taken-slot? inputs.census slot))
-                  1))
+                (let
+                  [s (& (array-ref inputs.census.summaries slot))]
+                  (and
+                    s.acyclic?
+                    (> s.block-count 1)
+                    (=
+                      (opt-inline-census-absorb-class
+                        facts.site.name
+                        cname
+                        (opt-inline-census-refcount-slot inputs.census slot)
+                        (opt-inline-census-address-taken-slot?
+                          inputs.census
+                          slot))
+                      1))))
               (set! (array-ref block-mb bi) true)
               (set! st.any-site-possible? true)
               (set! st.saw-large-skip-mb? true))
