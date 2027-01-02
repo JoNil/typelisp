@@ -35,7 +35,7 @@ program_lifetime_reserved_param_local_reject|check-fail|tests/safety/program_lif
 program_local_shadow_return_reject|check-fail|tests/safety/program_local_shadow_return_reject.tl|tests/safety/program_local_shadow_return_reject.tl:3:3|reference value would escape lexical scope
 program_local_other_return_reject|check-fail|tests/safety/program_local_other_return_reject.tl|tests/safety/program_local_other_return_reject.tl:9:11|does not outlive required lifetime `program`
 program_local_escape_store_reject|check-fail|tests/safety/program_local_escape_store_reject.tl|tests/safety/program_local_escape_store_reject.tl:3:3|source lifetime `program` does not outlive required lifetime `outer`
-program_local_field_store_reject|check-fail|tests/safety/program_local_field_store_reject.tl|tests/safety/program_local_field_store_reject.tl:8:3|cannot store reference into longer-lived struct field
+program_local_field_store_reject|check-fail|tests/safety/program_local_field_store_reject.tl|tests/safety/program_local_field_store_reject.tl:10:5|cannot store reference into longer-lived struct field
 program_local_reserved_binding_store_reject|check-fail|tests/safety/program_local_reserved_binding_store_reject.tl|tests/safety/program_local_reserved_binding_store_reject.tl:9:7|cannot store reference into longer-lived binding
 program_local_reserved_binding_store_return_reject|check-fail|tests/safety/program_local_reserved_binding_store_return_reject.tl|tests/safety/program_local_reserved_binding_store_return_reject.tl:9:7|cannot store reference into longer-lived binding
 program_lifetime_return_param_borrow_reject|check-fail|tests/safety/program_lifetime_return_param_borrow_reject.tl|-|source lifetime `n` does not outlive required lifetime `program`
