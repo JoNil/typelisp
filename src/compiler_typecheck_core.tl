@@ -79361,7 +79361,8 @@
           ;; Only bare length has an import-free builtin signature.
           (and (= helper cbi.compiler-builtin-id-length) (!= name helper))
           (= helper cbi.compiler-builtin-id-string-to-int)
-          (ctfe_support.ctfe-builtin-int-to-string-id? helper))
+          (ctfe_support.ctfe-builtin-int-to-string-id? helper)
+          (ctfe_support.ctfe-builtin-string-build-id? helper))
         (ctfe_support.ctfe-call-targets-checked? kinds))
       ;; Specialization reports the error before the body suggestion pass.
       (return (Err (tc-unbound-finalize-located-error message))))
@@ -80846,7 +80847,6 @@
                   (= arm 6)
                   (= arm 7)
                   (= arm 15)
-                  (= arm 16)
                   (and
                     (= arm 14)
                     (cbi.compiler-builtin-typecheck-string-eq-id? name-id)))
@@ -81053,7 +81053,7 @@
               (Ok
                 (tc-tag-active-region
                   env
-                  (cond [(= arm 16) (String)] [(= arity 2) (Bool)] [else (I64)]))))
+                  (cond [(= arity 2) (Bool)] [else (I64)]))))
             (tc-builtin-argument-error
               ctx
               func
