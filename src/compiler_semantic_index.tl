@@ -6043,6 +6043,90 @@
           records)))
     unit))
 
+(define (source-module-token-char? [c : char]) : bool
+  (not
+    (or
+      (source_text.source-text-space? c)
+      (= c '(')
+      (= c ')')
+      (= c '[')
+      (= c ']')
+      (= c '{')
+      (= c '}')
+      (= c ';')
+      (= c '"')
+      (= c '\''))))
+
+(define (source-skip-space-and-comments
+  [text : (& text str)]
+  [start : i64]
+  [n : i64])
+  (:cold) : i64
+  (let
+    [i : i64 (source_text.source-text-skip-space text start n)]
+    (while (and (< i n) (= (string.string-ref text i) ';'))
+      (set!
+        i
+        (source_text.source-text-skip-space
+          text
+          (source_text.source-text-skip-line text i n)
+          n)))
+    i))
+
+(define (source-declares-file-module? [text : (& text str)])
+  (:cold) : bool
+  (let
+    [n : i64 (string.string-length text)]
+    [i : i64 0]
+    [depth : i64 0]
+    (while (< i n)
+      (let
+        [c : char (string.string-ref text i)]
+        (cond
+          [(= c ';') (set! i (source_text.source-text-skip-line text i n))]
+          [(= c '\'')
+            (set! i (source_text.source-text-skip-char-literal text i n))]
+          [(= c '"') (set! i (source_text.source-text-skip-string text i n))]
+          [(= c '(')
+            (when
+              (= depth 0)
+              (let
+                [kw-start : i64 (source-skip-space-and-comments text (+ i 1) n)]
+                [kw-end : i64 kw-start]
+                (while (and
+                  (< kw-end n)
+                  (source-module-token-char? (string.string-ref text kw-end)))
+                  (+= kw-end 1))
+                (when
+                  (and
+                    (= (- kw-end kw-start) 6)
+                    (string.eq (string.substring text kw-start 6) "module"))
+                  (let
+                    [name-start : i64
+                      (source-skip-space-and-comments text kw-end n)]
+                    [name-end : i64 name-start]
+                    (while (and
+                      (< name-end n)
+                      (source-module-token-char?
+                        (string.string-ref text name-end)))
+                      (+= name-end 1))
+                    (let
+                      [after-name : i64
+                        (source-skip-space-and-comments text name-end n)]
+                      (when
+                        (and
+                          (> name-end name-start)
+                          (< after-name n)
+                          (= (string.string-ref text after-name) ')'))
+                        (return true)))))))
+            (+= depth 1)
+            (+= i 1)]
+          [(= c ')')
+            (when (> depth 0) (-= depth 1))
+            (+= i 1)]
+          [else (+= i 1)])))
+    false))
+
 (define (index-build-owned
   [ctx : tc.TcContext]
   [env : tc.TcTypeEnv]
@@ -6126,6 +6210,7 @@
             0)]
         [cached-path : String ""]
         [cached-embedded? : bool false]
+        [cached-file-module? : bool false]
         [cached-omissions : ces.CompilerEmbeddedStdlibTestRanges (Unscannable)]
         [form-search-start : i64 0]
         [module-id : i64 cbi.compiler-builtin-id-fix-empty]
@@ -6183,6 +6268,12 @@
                   (ces.compiler-embedded-stdlib-inline-test-ranges
                     (& state.source))
                   (Unscannable)))
+              (set!
+                cached-file-module?
+                (or
+                  cached-embedded?
+                  (string.eq state.source "")
+                  (source-declares-file-module? (& state.source))))
               (set! state.path (cdiag.compiler-diagnostic-shown-path (& path)))
               (set!
                 state.line-starts
@@ -6259,6 +6350,7 @@
                         (cond
                           [explicit? false]
                           [cached-embedded? false]
+                          [cached-file-module? false]
                           [(cload.compiler-load-stdlib-module-id? next-module)
                             false]
                           [(and
