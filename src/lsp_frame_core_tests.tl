@@ -6501,15 +6501,19 @@
     (arena.destroy-safe! transport)
     (lsp.lsp-frame-fresh-session-reset!)))
 
-(define (lsp-uri-path-is? [uri : String] [want : String]) : bool
-  (match (lsp.lsp-file-uri-to-path (& uri))
-    [(Ok path) (string.eq (& path) (& want))]
-    [(Err _) false]))
+(cfg
+  test
+  (define (lsp-uri-path-is? [uri : String] [want : String]) : bool
+    (match (lsp.lsp-file-uri-to-path (& uri))
+      [(Ok path) (string.eq (& path) (& want))]
+      [(Err _) false])))
 
-(define (lsp-uri-path-err? [uri : String]) : bool
-  (match (lsp.lsp-file-uri-to-path (& uri))
-    [(Ok _) false]
-    [(Err _) true]))
+(cfg
+  test
+  (define (lsp-uri-path-err? [uri : String]) : bool
+    (match (lsp.lsp-file-uri-to-path (& uri))
+      [(Ok _) false]
+      [(Err _) true])))
 
 (test
   lsp-file-uri-normalization
@@ -6527,103 +6531,115 @@
       (lsp-uri-path-err? "http:///tmp/a.tl"))
     (io.panic "lsp-file-uri-normalization failed")))
 
-(define (lsp-virtual-stdlib-reanchor-case-ok?
-  [virtual-path : String]
-  [caller-path : String]
-  [caller-uri : String]) : bool
-  (let
-    [caller-text : String "\n\n\n\n    (+= x 1)\n"]
-    ;; Prepend virtual label first (innermost), then caller label (outermost).
-    [diag : cdiag.CompilerDiagnostic
-      (cdiag.compiler-diagnostic-with-secondary
-        (&
-          (cdiag.compiler-diagnostic-with-secondary
-            (&
-              (cdiag.compiler-diagnostic-with-code
-                (&
-                  (cdiag.compiler-diagnostic-from-span
-                    (string.copy (& virtual-path))
-                    (token.SourceSpan 194 29 194 30)
-                    "cannot assign to borrowed place `x`"))
-                "E0207"))
-            (cdiag.CompilerDiagnosticSpan
-              (string.copy (& virtual-path))
-              4
-              20
-              4
-              21)
-            (CompilerDiagnosticSomeString "borrow remains live")))
-        (cdiag.CompilerDiagnosticSpan (string.copy (& caller-path)) 5 5 5 12)
-        (CompilerDiagnosticSomeString "in expansion of macro += invoked here"))]
-    [uri : String
-      (lsp.lsp-diagnostic-uri (& caller-uri) (& caller-path) (& diag))]
-    [rendered : String
-      (json.stringify
-        (lsp.lsp-compiler-diagnostic-versioned
-          (& caller-path)
-          (& caller-text)
-          1
-          0
-          diag))]
-    [virtual-only-diag : cdiag.CompilerDiagnostic
-      (cdiag.compiler-diagnostic-with-secondary
-        (&
-          (cdiag.compiler-diagnostic-with-code
-            (&
-              (cdiag.compiler-diagnostic-from-span
+(cfg
+  test
+  (define (lsp-virtual-stdlib-reanchor-case-ok?
+    [virtual-path : String]
+    [caller-path : String]
+    [caller-uri : String]) : bool
+    (let
+      [caller-text : String "\n\n\n\n    (+= x 1)\n"]
+      ;; Prepend virtual label first (innermost), then caller label (outermost).
+      [diag : cdiag.CompilerDiagnostic
+        (cdiag.compiler-diagnostic-with-secondary
+          (&
+            (cdiag.compiler-diagnostic-with-secondary
+              (&
+                (cdiag.compiler-diagnostic-with-code
+                  (&
+                    (cdiag.compiler-diagnostic-from-span
+                      (string.copy (& virtual-path))
+                      (token.SourceSpan 194 29 194 30)
+                      "cannot assign to borrowed place `x`"))
+                  "E0207"))
+              (cdiag.CompilerDiagnosticSpan
                 (string.copy (& virtual-path))
-                (token.SourceSpan 194 29 194 30)
-                "virtual only error"))
-            "E0207"))
-        (cdiag.CompilerDiagnosticSpan (string.copy (& virtual-path)) 4 20 4 21)
-        (CompilerDiagnosticSomeString "virtual secondary"))]
-    [virtual-only-uri : String
-      (lsp.lsp-diagnostic-uri
-        (& caller-uri)
-        (& caller-path)
-        (& virtual-only-diag))]
-    [virtual-only-rendered : String
-      (json.stringify
-        (lsp.lsp-compiler-diagnostic-versioned
+                4
+                20
+                4
+                21)
+              (CompilerDiagnosticSomeString "borrow remains live")))
+          (cdiag.CompilerDiagnosticSpan (string.copy (& caller-path)) 5 5 5 12)
+          (CompilerDiagnosticSomeString "in expansion of macro += invoked here"))]
+      [uri : String
+        (lsp.lsp-diagnostic-uri (& caller-uri) (& caller-path) (& diag))]
+      [rendered : String
+        (json.stringify
+          (lsp.lsp-compiler-diagnostic-versioned
+            (& caller-path)
+            (& caller-text)
+            1
+            0
+            diag))]
+      [virtual-only-diag : cdiag.CompilerDiagnostic
+        (cdiag.compiler-diagnostic-with-secondary
+          (&
+            (cdiag.compiler-diagnostic-with-code
+              (&
+                (cdiag.compiler-diagnostic-from-span
+                  (string.copy (& virtual-path))
+                  (token.SourceSpan 194 29 194 30)
+                  "virtual only error"))
+              "E0207"))
+          (cdiag.CompilerDiagnosticSpan
+            (string.copy (& virtual-path))
+            4
+            20
+            4
+            21)
+          (CompilerDiagnosticSomeString "virtual secondary"))]
+      [virtual-only-uri : String
+        (lsp.lsp-diagnostic-uri
+          (& caller-uri)
           (& caller-path)
-          (& caller-text)
-          1
-          0
-          virtual-only-diag))]
-    [user-primary-diag : cdiag.CompilerDiagnostic
-      (cdiag.compiler-diagnostic-with-secondary
-        (&
-          (cdiag.compiler-diagnostic-with-code
-            (&
-              (cdiag.compiler-diagnostic-from-span
-                (string.copy (& caller-path))
-                (token.SourceSpan 5 5 5 12)
-                "user primary error"))
-            "E0207"))
-        (cdiag.CompilerDiagnosticSpan (string.copy (& virtual-path)) 4 20 4 21)
-        (CompilerDiagnosticSomeString "virtual note"))]
-    [user-primary-rendered : String
-      (json.stringify
-        (lsp.lsp-compiler-diagnostic-versioned
-          (& caller-path)
-          (& caller-text)
-          1
-          0
-          user-primary-diag))]
-    (and
-      (string.eq (& uri) (& caller-uri))
-      (string.contains
-        (& rendered)
-        "\"start\":{\"line\":4,\"character\":4},\"end\":{\"line\":4,\"character\":11}")
-      (string.contains (& rendered) "in expansion of macro += invoked here")
-      (not (string.contains (& rendered) "core_macros.tl"))
-      (not (string.contains (& rendered) "borrow remains live"))
-      (string.eq (& virtual-only-uri) (& caller-uri))
-      (string.contains
-        (& virtual-only-rendered)
-        "\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}")
-      (not (string.contains (& virtual-only-rendered) "relatedInformation"))
-      (not (string.contains (& user-primary-rendered) "relatedInformation")))))
+          (& virtual-only-diag))]
+      [virtual-only-rendered : String
+        (json.stringify
+          (lsp.lsp-compiler-diagnostic-versioned
+            (& caller-path)
+            (& caller-text)
+            1
+            0
+            virtual-only-diag))]
+      [user-primary-diag : cdiag.CompilerDiagnostic
+        (cdiag.compiler-diagnostic-with-secondary
+          (&
+            (cdiag.compiler-diagnostic-with-code
+              (&
+                (cdiag.compiler-diagnostic-from-span
+                  (string.copy (& caller-path))
+                  (token.SourceSpan 5 5 5 12)
+                  "user primary error"))
+              "E0207"))
+          (cdiag.CompilerDiagnosticSpan
+            (string.copy (& virtual-path))
+            4
+            20
+            4
+            21)
+          (CompilerDiagnosticSomeString "virtual note"))]
+      [user-primary-rendered : String
+        (json.stringify
+          (lsp.lsp-compiler-diagnostic-versioned
+            (& caller-path)
+            (& caller-text)
+            1
+            0
+            user-primary-diag))]
+      (and
+        (string.eq (& uri) (& caller-uri))
+        (string.contains
+          (& rendered)
+          "\"start\":{\"line\":4,\"character\":4},\"end\":{\"line\":4,\"character\":11}")
+        (string.contains (& rendered) "in expansion of macro += invoked here")
+        (not (string.contains (& rendered) "core_macros.tl"))
+        (not (string.contains (& rendered) "borrow remains live"))
+        (string.eq (& virtual-only-uri) (& caller-uri))
+        (string.contains
+          (& virtual-only-rendered)
+          "\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}")
+        (not (string.contains (& virtual-only-rendered) "relatedInformation"))
+        (not (string.contains (& user-primary-rendered) "relatedInformation"))))))
 
 (test
   lsp-virtual-stdlib-diagnostics
