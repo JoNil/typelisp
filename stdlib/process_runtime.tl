@@ -149,7 +149,8 @@
   (ProcessRuntimeInvalidCommand String)
   (ProcessRuntimeSpawnFailed String)
   (ProcessRuntimeWaitFailed String)
-  (ProcessRuntimeUnsupported String))
+  (ProcessRuntimeUnsupported String)
+  (ProcessRuntimeImageChanged String))
 
 ;: Private runtime captured-output result.
 (defenum ResultProcessRuntimeOutput
@@ -933,7 +934,8 @@
         [(ProcessRuntimeInvalidCommand _) 0]
         [(ProcessRuntimeSpawnFailed _) 1]
         [(ProcessRuntimeWaitFailed _) 2]
-        [(ProcessRuntimeUnsupported _) 3])]))
+        [(ProcessRuntimeUnsupported _) 3]
+        [(ProcessRuntimeImageChanged _) 4])]))
 
 ;: Return an error message, or `fallback` when `result` is ok.
 (define (result-error-message-or
@@ -946,7 +948,8 @@
         [(ProcessRuntimeInvalidCommand message) message]
         [(ProcessRuntimeSpawnFailed message) message]
         [(ProcessRuntimeWaitFailed message) message]
-        [(ProcessRuntimeUnsupported message) message])]))
+        [(ProcessRuntimeUnsupported message) message]
+        [(ProcessRuntimeImageChanged message) message])]))
 
 ;: Destructure a runtime captured-output result in one pass.
 (define (result-output-info [result : ResultProcessRuntimeOutput]) : ProcessRuntimeOutputInfo
@@ -968,7 +971,9 @@
         [(ProcessRuntimeWaitFailed message)
           (ProcessRuntimeOutputInfo false 2 (- 0 1) "" "" message)]
         [(ProcessRuntimeUnsupported message)
-          (ProcessRuntimeOutputInfo false 3 (- 0 1) "" "" message)])]))
+          (ProcessRuntimeOutputInfo false 3 (- 0 1) "" "" message)]
+        [(ProcessRuntimeImageChanged message)
+          (ProcessRuntimeOutputInfo false 4 (- 0 1) "" "" message)])]))
 
 ;: Return true when a runtime child result is an `Ok`.
 (define (result-child-ok? [result : (& result ResultProcessRuntimeChild)]) : bool
@@ -987,7 +992,8 @@
         [(ProcessRuntimeInvalidCommand _) 0]
         [(ProcessRuntimeSpawnFailed _) 1]
         [(ProcessRuntimeWaitFailed _) 2]
-        [(ProcessRuntimeUnsupported _) 3])]))
+        [(ProcessRuntimeUnsupported _) 3]
+        [(ProcessRuntimeImageChanged _) 4])]))
 
 ;: Return a child-result error message, or `fallback` when `result` is ok.
 (define (child-result-error-message-or
@@ -1000,7 +1006,8 @@
         [(ProcessRuntimeInvalidCommand message) (string.copy message)]
         [(ProcessRuntimeSpawnFailed message) (string.copy message)]
         [(ProcessRuntimeWaitFailed message) (string.copy message)]
-        [(ProcessRuntimeUnsupported message) (string.copy message)])]))
+        [(ProcessRuntimeUnsupported message) (string.copy message)]
+        [(ProcessRuntimeImageChanged message) (string.copy message)])]))
 
 ;: Destructure a runtime child result in one pass.
 (define (result-child-info [result : ResultProcessRuntimeChild]) : ProcessRuntimeChildInfo
@@ -1022,7 +1029,9 @@
         [(ProcessRuntimeWaitFailed message)
           (ProcessRuntimeChildInfo false 2 (box 0) message)]
         [(ProcessRuntimeUnsupported message)
-          (ProcessRuntimeChildInfo false 3 (box 0) message)])]))
+          (ProcessRuntimeChildInfo false 3 (box 0) message)]
+        [(ProcessRuntimeImageChanged message)
+          (ProcessRuntimeChildInfo false 4 (box 0) message)])]))
 
 (import stdlib.str_cat)
 
@@ -6062,6 +6071,7 @@
     (operation String)
     (code i64)
     (spawn? bool)
+    (image-changed? bool)
     (cleanup String)
     (cleanup-code i64)))
 
@@ -6078,6 +6088,17 @@
       (set! failure.operation operation)
       (set! failure.code code)
       (set! failure.spawn? spawn?))))
+
+;: Record that a Windows sealed image path no longer names the pinned file.
+(cfg
+  windows
+  (define (windows-fail-image-changed [failure : (&mut ProcessWindowsFailure)]) : unit
+    (when
+      (= (__tl_string_length (& failure.operation)) 0)
+      (set! failure.operation "sealed image path changed")
+      (set! failure.code 0)
+      (set! failure.spawn? true)
+      (set! failure.image-changed? true))))
 
 ;: Record the Win32 status before any subsequent native operation.
 (cfg
@@ -6129,9 +6150,19 @@
               " failed ("
               (string.int->string failure.cleanup-code)
               ")"))]
-        (if failure.spawn?
-          (ProcessRuntimeSpawnFailed message)
-          (ProcessRuntimeWaitFailed message))))))
+        (cond
+          [failure.image-changed?
+            (ProcessRuntimeImageChanged
+              (if (= (__tl_string_length (& failure.cleanup)) 0)
+                "process: the sealed image path no longer names the pinned file"
+                (str_cat.str-cat
+                  "process: the sealed image path no longer names the pinned file; cleanup: "
+                  (string.copy (& failure.cleanup))
+                  " failed ("
+                  (string.int->string failure.cleanup-code)
+                  ")")))]
+          [failure.spawn? (ProcessRuntimeSpawnFailed message)]
+          [else (ProcessRuntimeWaitFailed message)])))))
 
 ;: Release an exclusively owned handle once, including after a failed close.
 (cfg
@@ -6771,6 +6802,13 @@
                     "UpdateProcThreadAttribute(job list)"
                     (windows-last-error)
                     true)]
+                [(and
+                    (> command.exec-image 0)
+                    (not
+                      (image-path-current?
+                        command.exec-image
+                        (command-executable command))))
+                  (windows-fail-image-changed failure)]
                 [(=
                     (if (cfg
                       process-windows-test-hooks
@@ -7087,7 +7125,7 @@
             [else
               (let
                 [failure : ProcessWindowsFailure
-                  (ProcessWindowsFailure "" 0 false "" 0)]
+                  (ProcessWindowsFailure "" 0 false false "" 0)]
                 (windows-fail
                   (&mut failure)
                   (if (= wait -1)
@@ -7846,7 +7884,7 @@
         (let
           [state : ProcessWindowsSpawn (ProcessWindowsSpawn 0 0 0 0 0 0 0)]
           [failure : ProcessWindowsFailure
-            (ProcessWindowsFailure "" 0 false "" 0)]
+            (ProcessWindowsFailure "" 0 false false "" 0)]
           [input : (& command ProcessRuntimeMaybeString)
             (command-stdin command)]
           (windows-spawn command capture? (&mut state) (&mut failure))
@@ -7878,7 +7916,7 @@
             (int->ptr context : (MutPtr ProcessWindowsStdin))]
           [writer : i64 (deref pump).writer]
           [failure : ProcessWindowsFailure
-            (ProcessWindowsFailure "" 0 false "" 0)]
+            (ProcessWindowsFailure "" 0 false false "" 0)]
           (windows-write-stdin
             writer
             (deref pump).process
@@ -7943,7 +7981,7 @@
                 state.stdin-write
                 state.process
                 size
-                (ProcessWindowsFailure "" 0 false "" 0)))
+                (ProcessWindowsFailure "" 0 false false "" 0)))
             (string.string-runtime-copy-bytes!
               (ptr-cast (ptr-offset pump 1) : (MutPtr u8))
               (addr->ptr (maybe-data-addr input))
@@ -8042,7 +8080,7 @@
         (let
           [state : ProcessWindowsSpawn (ProcessWindowsSpawn 0 0 0 0 0 0 0)]
           [failure : ProcessWindowsFailure
-            (ProcessWindowsFailure "" 0 false "" 0)]
+            (ProcessWindowsFailure "" 0 false false "" 0)]
           [stdin-context : i64 0]
           [job : i64 0]
           (if (or contained? command.kill-on-parent-exit)
@@ -8294,7 +8332,7 @@
       (unsafe
         (let
           [failure : ProcessWindowsFailure
-            (ProcessWindowsFailure "" 0 false "" 0)]
+            (ProcessWindowsFailure "" 0 false false "" 0)]
           [drain? : bool
             (or
               force?
@@ -8349,7 +8387,7 @@
               0
               0)]
           [failure : ProcessWindowsFailure
-            (ProcessWindowsFailure "" 0 false "" 0)]
+            (ProcessWindowsFailure "" 0 false false "" 0)]
           (windows-read-and-close (&mut state) status capture? (&mut failure)))))))
 
 ;: The stdin worker uses the process handle until its last callback access.
@@ -8372,7 +8410,7 @@
               0
               0)]
           [failure : ProcessWindowsFailure
-            (ProcessWindowsFailure "" 0 false "" 0)]
+            (ProcessWindowsFailure "" 0 false false "" 0)]
           (windows-join-stdin claim.stdin-context (&mut failure))
           (windows-finish (&mut state) capture? exited? (&mut failure)))))))
 
@@ -8397,7 +8435,7 @@
             [else
               (let
                 [failure : ProcessWindowsFailure
-                  (ProcessWindowsFailure "" 0 false "" 0)]
+                  (ProcessWindowsFailure "" 0 false false "" 0)]
                 [exited? : bool
                   (and
                     (not force?)
@@ -8779,7 +8817,7 @@
                   (process-runtime-child-release (& claim) authority false)
                   (let
                     [failure : ProcessWindowsFailure
-                      (ProcessWindowsFailure "" 0 false "" 0)]
+                      (ProcessWindowsFailure "" 0 false false "" 0)]
                     (windows-fail (&mut failure) "TerminateProcess" code false)
                     (return (output-error (windows-failure-error (& failure))))))
                 (match (windows-observe-child claim.pid -1)
@@ -8828,7 +8866,7 @@
               [stdout : i64 claim.stdout-handle]
               [stderr : i64 claim.stderr-handle]
               [failure : ProcessWindowsFailure
-                (ProcessWindowsFailure "" 0 false "" 0)]
+                (ProcessWindowsFailure "" 0 false false "" 0)]
               (windows-close-captures
                 (&mut stdout)
                 (&mut stderr)
@@ -9044,11 +9082,16 @@
   65536)
 
 ;: A sealed image handle (positive on success), or a failure kind and the
-;: negative native code that caused it.
+;: negative native code that caused it, plus the file identity read from the
+;: opened descriptor or handle.
 (defstruct ProcessRuntimeImage
   (handle i64)
   (failure i64)
-  (code i64))
+  (code i64)
+  (device u64)
+  (file-low u64)
+  (file-high u64)
+  (size i64))
 
 ;: Bytes read back from a sealed image, or a negative native code.
 (defenum ProcessRuntimeImageRead
@@ -9056,15 +9099,25 @@
   (ProcessRuntimeImageReadOk byte_buf.ByteBuf)
   (ProcessRuntimeImageReadErr i64))
 
-;: `fstat` mode and size of one Linux descriptor, or a negative status.
+;: `fstat` device, inode, mode and size of one Linux descriptor, or a negative
+;: status.
 (defstruct ProcessLinuxImageStat
   (status i64)
+  (device u64)
+  (inode u64)
   (mode i64)
   (size i64))
 
 ;: A failed sealed image result of `kind` with its native `code`.
 (define (image-failure [kind : i64] [code : i64]) : ProcessRuntimeImage
-  (ProcessRuntimeImage -1 kind code))
+  (ProcessRuntimeImage
+    -1
+    kind
+    code
+    (cast 0 : u64)
+    (cast 0 : u64)
+    (cast 0 : u64)
+    0))
 
 ;: Return whether the first two bytes of `buffer` are `#!`.
 (define (image-script-prefix? [buffer : (& (__tl_dyn-array u8))] [count : i64]) : bool
@@ -9129,23 +9182,26 @@
               (syscall 3 fd))]
           unit)))))
 
-;: Return the `fstat` mode and size of `fd`.
+;: Return the `fstat` device, inode, mode and size of `fd`.
 (unsafe
   ;; lint-allow: unused-variable -- Linux-only syscall parameter
   (define (linux-image-stat [fd : i64]) : ProcessLinuxImageStat
     (cfg
       windows
-      (ProcessLinuxImageStat -38 0 0)
+      (ProcessLinuxImageStat -38 (cast 0 : u64) (cast 0 : u64) 0 0)
       (unsafe
         (let
-          ;; Linux x86-64 `struct stat`: st_mode at byte 24, st_size at byte 48.
+          ;; Linux x86-64 `struct stat`: st_dev at byte 0, st_ino at byte 8,
+          ;; st_mode at byte 24, st_size at byte 48.
           [stat : (Array i64 18) (make-array i64 18)]
           [address : i64 (cast (ptr->int (ptr-addr-of stat)) : i64)]
           [status : i64 (syscall 5 fd address)]
           (if (< status 0)
-            (ProcessLinuxImageStat status 0 0)
+            (ProcessLinuxImageStat status (cast 0 : u64) (cast 0 : u64) 0 0)
             (ProcessLinuxImageStat
               0
+              (cast (array-ref stat 0) : u64)
+              (cast (array-ref stat 1) : u64)
               (bit-and (array-ref stat 3) 4294967295)
               (array-ref stat 6))))))))
 
@@ -9243,7 +9299,14 @@
                       (return (image-failure process-image-short-copy 0))]
                     [else (set! copied (+ copied count))]))])))
         (if (= copied size)
-          (ProcessRuntimeImage 0 process-image-ok 0)
+          (ProcessRuntimeImage
+            0
+            process-image-ok
+            0
+            (cast 0 : u64)
+            (cast 0 : u64)
+            (cast 0 : u64)
+            0)
           (image-failure process-image-short-copy 0))))))
 
 ;: Apply and verify the seals: write, grow, shrink and exec, then seal. A
@@ -9282,7 +9345,15 @@
               [(< seals 0) (image-failure process-image-seal-failed seals)]
               [(!= (bit-and seals required) required)
                 (image-failure process-image-seal-failed 0)]
-              [else (ProcessRuntimeImage 0 process-image-ok 0)])))))))
+              [else
+                (ProcessRuntimeImage
+                  0
+                  process-image-ok
+                  0
+                  (cast 0 : u64)
+                  (cast 0 : u64)
+                  (cast 0 : u64)
+                  0)])))))))
 
 ;: Copy the regular file at `path` into a sealed executable memfd.
 (unsafe
@@ -9365,7 +9436,14 @@
                           0)]
                       [else
                         (linux-image-close source)
-                        (ProcessRuntimeImage memfd process-image-ok 0)])))))))))))
+                        (ProcessRuntimeImage
+                          memfd
+                          process-image-ok
+                          0
+                          facts.device
+                          facts.inode
+                          (cast 0 : u64)
+                          facts.size)])))))))))))
 
 ;: Positional Windows read of up to `count` bytes at `offset` into `dest`.
 (cfg
@@ -9477,6 +9555,27 @@
             (set! same false))))
       same)))
 
+;: Query `FILE_ID_INFO` (volume serial and 128-bit file ID) of an open file.
+(cfg
+  windows
+  (unsafe
+    (extern (win-get-file-id-info
+      [file : i64]
+      [class : i32]
+      [buffer : (MutPtr u64)]
+      [bytes : u32]) : i32 (:symbol "GetFileInformationByHandleEx"))))
+
+;: Read the `FILE_ID_INFO` of `handle` into three words at `info`.
+(cfg
+  windows
+  (unsafe
+    (define (windows-file-id? [handle : i64] [info : (MutPtr u64)]) : bool
+      (unsafe
+        ;; FileIdInfo is class 18; FILE_ID_INFO is 24 bytes.
+        (!=
+          (win-get-file-id-info handle (cast 18 : i32) info (cast 24 : u32))
+          0)))))
+
 ;: Pin the file at `path` with a read handle that denies write and delete
 ;: sharing, so the pinned file cannot be rewritten or renamed while the
 ;: handle lives. Callers still check `image-path-current?`, which does not
@@ -9504,6 +9603,7 @@
             (return (image-failure process-image-io (windows-capture-error))))
           (let
             [size : i64 -1]
+            [file-id : (Array u64 3) (make-array u64 3)]
             [prefix : (__tl_dyn-array u8) (__tl_make-array u8 2)]
             [final : (__tl_dyn-array u16) (__tl_make-array u16 32768)]
             [final-count : i64
@@ -9527,11 +9627,24 @@
                 [(= (win-get-file-size-ex handle (ptr-addr-of size)) 0)
                   (image-failure process-image-io (windows-capture-error))]
                 [(> size max-bytes) (image-failure process-image-too-large 0)]
+                [(not
+                    (windows-file-id?
+                      handle
+                      (ptr-addr-of (array-ref file-id 0))))
+                  (image-failure process-image-io (windows-capture-error))]
                 [(image-script-prefix?
                     (& prefix)
                     (windows-image-read-at handle (__tl_array-data prefix) 2 0))
                   (image-failure process-image-script 0)]
-                [else (ProcessRuntimeImage handle process-image-ok 0)])]
+                [else
+                  (ProcessRuntimeImage
+                    handle
+                    process-image-ok
+                    0
+                    (array-ref file-id 0)
+                    (array-ref file-id 1)
+                    (array-ref file-id 2)
+                    size)])]
             (when
               (!= failure.failure process-image-ok)
               (let
@@ -9582,27 +9695,6 @@
                 (set! filled (+ filled result))
                 (when (>= filled count) (set! done true))])))
         (ProcessRuntimeImageReadOk (byte_buf.from-array-prefix buffer filled))))))
-
-;: Query `FILE_ID_INFO` (volume serial and 128-bit file ID) of an open file.
-(cfg
-  windows
-  (unsafe
-    (extern (win-get-file-id-info
-      [file : i64]
-      [class : i32]
-      [buffer : (MutPtr u64)]
-      [bytes : u32]) : i32 (:symbol "GetFileInformationByHandleEx"))))
-
-;: Read the `FILE_ID_INFO` of `handle` into three words at `info`.
-(cfg
-  windows
-  (unsafe
-    (define (windows-file-id? [handle : i64] [info : (MutPtr u64)]) : bool
-      (unsafe
-        ;; FileIdInfo is class 18; FILE_ID_INFO is 24 bytes.
-        (!=
-          (win-get-file-id-info handle (cast 18 : i32) info (cast 24 : u32))
-          0)))))
 
 ;: Whether `path` still names the file pinned by the sealed image `handle`.
 ;: Windows opens `path` afresh without following a final reparse point and

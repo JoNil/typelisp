@@ -1,4 +1,4 @@
-# typelisp run terminates its /tmp/typelisp-run-*/main child when the compiler
+# typelisp run terminates its $TMPDIR/typelisp-run-*/main child when the compiler
 # is terminated by SIGTERM or SIGKILL (#11935).
 do none
 target -
@@ -18,6 +18,8 @@ compiler=$1
 root=$2
 dir=$3
 source=$dir/main.tl
+RUN_TMP=${TMPDIR:-/tmp}
+RUN_TMP=${RUN_TMP%/}
 
 direct_child() {
     parent=$1
@@ -26,7 +28,7 @@ direct_child() {
         for pid in $(cat "$children" 2>/dev/null); do
             first=$({ tr '\0' '\n' < "/proc/$pid/cmdline"; } 2>/dev/null | head -n 1 || true)
             case "$first" in
-                /tmp/typelisp-run-*/main) printf '%s\n' "$pid"; return 0 ;;
+                "$RUN_TMP"/typelisp-run-*/main) printf '%s\n' "$pid"; return 0 ;;
             esac
         done
     done
@@ -53,7 +55,7 @@ check_signal() {
         attempt=$((attempt + 1))
     done
     if [ -z "$child" ]; then
-        echo "typelisp run did not launch /tmp/typelisp-run-*/main (SIG$signal)" >&2
+        echo "typelisp run did not launch $RUN_TMP/typelisp-run-*/main (SIG$signal)" >&2
         kill -KILL "$parent" 2>/dev/null || true
         wait "$parent" 2>/dev/null || true
         exit 1
@@ -78,14 +80,14 @@ check_signal() {
         [ -d "$proc" ] || continue
         first=$({ tr '\0' '\n' < "$proc/cmdline"; } 2>/dev/null | head -n 1 || true)
         case "$first" in
-            /tmp/typelisp-run-"$parent"-*/main)
+            "$RUN_TMP"/typelisp-run-"$parent"-*/main)
                 echo "leaked child ${proc#/proc/}: $first" >&2
                 kill -KILL "${proc#/proc/}" 2>/dev/null || true
                 exit 1
                 ;;
         esac
     done
-    rm -rf -- /tmp/typelisp-run-"$parent"-*
+    rm -rf -- "$RUN_TMP"/typelisp-run-"$parent"-*
 }
 
 check_signal TERM

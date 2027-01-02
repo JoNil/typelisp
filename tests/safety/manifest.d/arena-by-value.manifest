@@ -6,7 +6,7 @@ arena_by_value_declared_result_reject|check-fail|tests/safety/arena_by_value_dec
 arena_by_value_deep_store_reject|check-fail|tests/safety/arena_by_value_deep_store_reject.tl|tests/safety/arena_by_value_deep_store_reject.tl:14:18|error[E0205]: typecheck: cannot call `forward` here
 arena_by_value_fn_field_reject|check-fail|tests/safety/arena_by_value_fn_field_reject.tl|tests/safety/arena_by_value_fn_field_reject.tl:22:20|error[E0205]: typecheck: cannot call `<indirect call/lambda>` here
 arena_by_value_fn_param_reject|check-fail|tests/safety/arena_by_value_fn_param_reject.tl|tests/safety/arena_by_value_fn_param_reject.tl:29:10|error[E0205]: typecheck: cannot call `apply` here
-arena_by_value_format_store_reject|check-fail|tests/safety/arena_by_value_format_store_reject.tl|tests/safety/arena_by_value_format_store_reject.tl:8:19|error[E0205]: typecheck: cannot store region-tagged value into assignment
+arena_by_value_format_store_reject|check-fail|tests/safety/arena_by_value_format_store_reject.tl|tests/safety/arena_by_value_format_store_reject.tl:9:19|error[E0205]: typecheck: cannot store region-tagged value into assignment
 arena_by_value_global_store_reject|check-fail|tests/safety/arena_by_value_global_store_reject.tl|tests/safety/arena_by_value_global_store_reject.tl:13:18|error[E0205]: typecheck: cannot call `keep` here
 arena_by_value_mut_stash_reject|check-fail|tests/safety/arena_by_value_mut_stash_reject.tl|tests/safety/arena_by_value_mut_stash_reject.tl:14:26|error[E0205]: typecheck: cannot call `stash` here
 arena_by_value_mutual_store_reject|check-fail|tests/safety/arena_by_value_mutual_store_reject.tl|tests/safety/arena_by_value_mutual_store_reject.tl:17:18|error[E0205]: typecheck: cannot call `pong` here

@@ -3414,3 +3414,295 @@
           0)
         tli.tli-fn-arena-callback
         "flag of a function without a row"))))
+
+(define (tli-test-make-cycle-wire [chord? : bool] [self-loop? : bool]) : (__tl_dyn-array
+    u8)
+  (let
+    [z (make-array u8 32)]
+    [ext (tli-hydrate-fixture-module "ext" "__tl_mod_init_ext" 0)]
+    [a (tli-hydrate-fixture-module "a" "__tl_mod_init_a" 0)]
+    [b (tli-hydrate-fixture-module "b" "__tl_mod_init_b" 0)]
+    [c (tli-hydrate-fixture-module "c" "__tl_mod_init_c" 0)]
+    (set!
+      a.imports
+      (if self-loop?
+        (__tl_make-array (tli.TliImport "a" 0 "a" "" z))
+        (if chord?
+          (let
+            [imps : (__tl_dyn-array tli.TliImport)
+              (__tl_make-array tli.TliImport 2)]
+            (set! (array-ref imps 0) (tli.TliImport "b" 0 "b" "" z))
+            (set! (array-ref imps 1) (tli.TliImport "c" 0 "c" "" z))
+            imps)
+          (__tl_make-array (tli.TliImport "b" 0 "b" "" z)))))
+    (set! b.imports (__tl_make-array (tli.TliImport "c" 0 "c" "" z)))
+    (set!
+      c.imports
+      (let
+        [imps : (__tl_dyn-array tli.TliImport)
+          (__tl_make-array tli.TliImport 2)]
+        (set! (array-ref imps 0) (tli.TliImport "a" 0 "a" "" z))
+        (set! (array-ref imps 1) (tli.TliImport "ext" 0 "ext" "" z))
+        imps))
+    (let
+      [bundle : tli.TliBundle
+        (tli.TliBundle
+          0
+          "build"
+          "target"
+          (if self-loop?
+            (__tl_make-array a)
+            (__tl_make-array ext a b c))
+          (__tl_make-array tli.TliCompactGlobal 0)
+          (__tl_make-array tli.TliCompactBodyEntry 0))]
+      (match (extract.tli-extract-pin-imports! (&mut bundle))
+        [(Ok) unit]
+        [(Err msg) (io.panic msg)])
+      (codec.tli-encode-bundle (& bundle)))))
+
+(test
+  tli-hydrate-scc-cycles-and-rejection
+  (let
+    [cfg : (Array u8 32) (make-array u8 32)]
+    [z : (Array u8 32) (make-array u8 32)]
+    ;; 1. Single-catalog 3-node SCC with forward chord A -> C (C is state == 2
+    ;; when A inspects A -> C).
+    [wire-chord : (__tl_dyn-array u8) (tli-test-make-cycle-wire true false)]
+    [wire-self : (__tl_dyn-array u8) (tli-test-make-cycle-wire false true)]
+    [dep : tli.TliModuleRecord
+      (tli-hydrate-fixture-module "dep" "__tl_mod_init_dep" 0)]
+    [root : tli.TliModuleRecord
+      (tli-hydrate-fixture-module "root" "__tl_mod_init_root" 0)]
+    (with-arena
+      tli-job
+      (let
+        [cat : hydrate.TliCatalog (tli-hydrate-open (& wire-chord))]
+        (match (hydrate.tli-catalog-hydrate! (&mut cat) "a")
+          [(Ok _) unit]
+          [(Err f) (io.panic f.message)])
+        (test.assert-i64-eq
+          (hydrate.tli-catalog-ready-count (& cat))
+          4
+          "3-node SCC with chord plus ext hydrates each module once")
+        (test.assert-i64-eq
+          (array-length
+            (unsafe
+              (hydrate.tli-catalog-startup-symbols (& cat))))
+          4
+          "startup symbols contain each module init once")))
+    ;; 2. Single-catalog self-loop.
+    (with-arena
+      tli-job
+      (let
+        [cat : hydrate.TliCatalog (tli-hydrate-open (& wire-self))]
+        (match (hydrate.tli-catalog-hydrate! (&mut cat) "a")
+          [(Ok _) unit]
+          [(Err f) (io.panic f.message)])
+        (test.assert-i64-eq
+          (hydrate.tli-catalog-ready-count (& cat))
+          1
+          "self-loop hydrates once")))
+    ;; 3. Multi-catalog 3-node SCC with forward chord: startup-order deduped,
+    ;; projected-cursor advances cleanly.
+    (with-arena
+      tli-job
+      (let
+        [cat : hydrate.TliCatalog
+          (match (hydrate.tli-catalog-open-lazy
+            (& wire-chord)
+            "build"
+            "target"
+            (& cfg))
+            [(Ok c) c]
+            [(Err f) (io.panic f.message)])]
+        [multi : hydrate.TliMultiCatalog
+          (hydrate.tli-multi-catalog-new (arena.tl_arena_current))]
+        (match (hydrate.tli-multi-catalog-attach-bundle!
+          (&mut multi)
+          (arena.tl_arena_current)
+          false
+          "cyc"
+          "1.0.0"
+          "/cyc"
+          "/cyc/target/dev/libcyc.a"
+          (tlci.tlci-spmd-callables-empty)
+          cat.directory
+          (& cfg)
+          (sym_i64_env.sym-i64-empty))
+          [(Ok _) unit]
+          [(Err m) (io.panic m)])
+        (let
+          [gid-a : i64 (hydrate.tli-multi-catalog-find-module (& multi) "a")]
+          (match (hydrate.tli-multi-catalog-hydrate-gid!
+            (&mut multi)
+            gid-a
+            false)
+            [(Ok _) unit]
+            [(Err f) (io.panic f.message)])
+          (test.assert-i64-eq
+            multi.startup-order.len
+            4
+            "multi-catalog startup-order has each cyclic module once")
+          (test.assert-i64-eq
+            (array-length (hydrate.tli-multi-startup-archive-symbols (& multi)))
+            4
+            "multi-catalog archive startup symbols have each init once"))))
+    ;; 4. Forged acyclic zero-digest edge fails closed and rolls back state.
+    (set! root.imports (__tl_make-array (tli.TliImport "dep" 0 "dep" "" z)))
+    (let
+      [forged-mods : (__tl_dyn-array tli.TliModuleRecord)
+        (__tl_make-array tli.TliModuleRecord 2)]
+      [forged-bundle : tli.TliBundle
+        (begin
+          (set! (array-ref forged-mods 0) dep)
+          (set! (array-ref forged-mods 1) root)
+          (tli.TliBundle
+            0
+            "build"
+            "target"
+            forged-mods
+            (__tl_make-array tli.TliCompactGlobal 0)
+            (__tl_make-array tli.TliCompactBodyEntry 0)))]
+      [wire-forged : (__tl_dyn-array u8)
+        (codec.tli-encode-bundle (& forged-bundle))]
+      (with-arena
+        tli-job
+        (let
+          [cat : hydrate.TliCatalog (tli-hydrate-open (& wire-forged))]
+          (match (hydrate.tli-catalog-hydrate! (&mut cat) "root")
+            [(Ok _) (io.panic "forged acyclic zero digest must fail")]
+            [(Err f)
+              (test.assert-true
+                (match f.kind
+                  [(DigestMismatch) true]
+                  [_ false])
+                "forged acyclic zero digest reports DigestMismatch")])
+          (test.assert-i64-eq
+            (hydrate.tli-catalog-ready-count (& cat))
+            0
+            "failed zero-digest check exposes no ready modules")))
+      (with-arena
+        tli-job
+        (let
+          [cat : hydrate.TliCatalog
+            (match (hydrate.tli-catalog-open-lazy
+              (& wire-forged)
+              "build"
+              "target"
+              (& cfg))
+              [(Ok c) c]
+              [(Err f) (io.panic f.message)])]
+          [multi : hydrate.TliMultiCatalog
+            (hydrate.tli-multi-catalog-new (arena.tl_arena_current))]
+          (match (hydrate.tli-multi-catalog-attach-bundle!
+            (&mut multi)
+            (arena.tl_arena_current)
+            false
+            "bad"
+            "1.0.0"
+            "/bad"
+            "/bad/target/dev/libbad.a"
+            (tlci.tlci-spmd-callables-empty)
+            cat.directory
+            (& cfg)
+            (sym_i64_env.sym-i64-empty))
+            [(Ok _) unit]
+            [(Err m) (io.panic m)])
+          (let
+            [gid-root : i64
+              (hydrate.tli-multi-catalog-find-module (& multi) "root")]
+            (match (hydrate.tli-multi-catalog-hydrate-gid!
+              (&mut multi)
+              gid-root
+              false)
+              [(Ok _) (io.panic "multi-catalog forged zero digest must fail")]
+              [(Err f)
+                (test.assert-true
+                  (match f.kind
+                    [(DigestMismatch) true]
+                    [_ false])
+                  "multi-catalog forged zero digest reports DigestMismatch")])
+            (test.assert-i64-eq
+              multi.startup-order.len
+              0
+              "multi-catalog rolls back startup-order on zero-digest failure")))))
+    ;; 5. Cross-bundle zero-digest edge between two non-stdlib packages fails.
+    (with-arena
+      tli-job
+      (let
+        [wire-a : (__tl_dyn-array u8)
+          (tli-test-make-simple-bundle
+            "pa.lib"
+            "pa/src/lib.tl"
+            cfg
+            (__tl_make-array tli.TliImport 0)
+            true
+            "_tl_pa_helper")]
+        [wire-b : (__tl_dyn-array u8)
+          (tli-test-make-simple-bundle
+            "pb.lib"
+            "pb/src/lib.tl"
+            cfg
+            (__tl_make-array (tli.TliImport "pa.lib" 0 "a" "" z))
+            true
+            "_tl_pb_helper")]
+        [cat-a : hydrate.TliCatalog
+          (match (hydrate.tli-catalog-open-lazy
+            (& wire-a)
+            "build"
+            "target"
+            (& cfg))
+            [(Ok c) c]
+            [(Err f) (io.panic f.message)])]
+        [cat-b : hydrate.TliCatalog
+          (match (hydrate.tli-catalog-open-lazy
+            (& wire-b)
+            "build"
+            "target"
+            (& cfg))
+            [(Ok c) c]
+            [(Err f) (io.panic f.message)])]
+        [multi : hydrate.TliMultiCatalog
+          (hydrate.tli-multi-catalog-new (arena.tl_arena_current))]
+        (match (hydrate.tli-multi-catalog-attach-bundle!
+          (&mut multi)
+          (arena.tl_arena_current)
+          false
+          "pa"
+          "1.0.0"
+          "/pa"
+          "/pa/libpa.a"
+          (tlci.tlci-spmd-callables-empty)
+          cat-a.directory
+          (& cfg)
+          (sym_i64_env.sym-i64-empty))
+          [(Ok _) unit]
+          [(Err m) (io.panic m)])
+        (match (hydrate.tli-multi-catalog-attach-bundle!
+          (&mut multi)
+          (arena.tl_arena_current)
+          false
+          "pb"
+          "1.0.0"
+          "/pb"
+          "/pb/libpb.a"
+          (tlci.tlci-spmd-callables-empty)
+          cat-b.directory
+          (& cfg)
+          (sym_i64_env.sym-i64-empty))
+          [(Ok _) unit]
+          [(Err m) (io.panic m)])
+        (let
+          [gid-b : i64
+            (hydrate.tli-multi-catalog-find-module (& multi) "pb.lib")]
+          (match (hydrate.tli-multi-catalog-hydrate-gid!
+            (&mut multi)
+            gid-b
+            false)
+            [(Ok _) (io.panic "cross-bundle zero digest must fail closed")]
+            [(Err f)
+              (test.assert-true
+                (match f.kind
+                  [(DigestMismatch) true]
+                  [_ false])
+                "cross-bundle zero digest reports DigestMismatch")]))))))

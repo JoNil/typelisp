@@ -2,6 +2,7 @@
 (import stdlib.byte_buf)
 (import stdlib.fs_rooted_linux as rooted)
 (import stdlib.io)
+(import stdlib.string)
 
 (define (result-code [result : rooted.FsLinuxRootedResult]) : i64
   (match result

@@ -1,6 +1,7 @@
 (import stdlib.byte_buf)
 (import stdlib.net.ip as net_ip)
 (import stdlib.profile)
+(import stdlib.string)
 (import stdlib.test)
 
 (define (fail [message : String]) : unit

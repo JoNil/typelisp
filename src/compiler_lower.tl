@@ -26618,6 +26618,71 @@
     [(Var name) (Ok name)]
     [_ (Err "lower: resource cleanup must be a direct function name")]))
 
+(define (lower-resource-cleanup-lookup-id
+  [ctx : tc_core.TcContext]
+  [env : sym_i64_env.SymI64Env]
+  [cleanup-name-id : i64]) : i64
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc_core.tc-context-structural-session ctx)]
+    [key : i64 (lower-declaration-key ctx env cleanup-name-id)]
+    [lookup-id : i64
+      (cond
+        [(!= key cleanup-name-id) key]
+        [(tc_core.macro-hygiene-global-id? session cleanup-name-id)
+          (let
+            [source : i64
+              (tc_core.macro-hygiene-global-source-name-id-or
+                session
+                cleanup-name-id
+                cleanup-name-id)]
+            (cond
+              [(tc_core.tc-declaration-name-id? session cleanup-name-id)
+                cleanup-name-id]
+              [(or
+                  (tc_core.macro-hygiene-global-legacy-id?
+                    session
+                    cleanup-name-id)
+                  (>= (tc_core.tc-name-first-dot-id session source) 0))
+                source]
+              [else
+                (lower-hygiene-root-lookup-id
+                  ctx
+                  env
+                  cleanup-name-id
+                  (tc_core.tc-env-name-key-id session cleanup-name-id))]))]
+        [else cleanup-name-id])]
+    (lower-callable-lookup-id ctx cleanup-name-id lookup-id)))
+
+(define (lower-emit-indirect-cleanup-call
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [hidden-name-id : i64]
+  [cleanup-name-id : i64]
+  [fn-ty : ast.AstType]
+  [func-value : ir.CompilerIrValue]
+  [first-var : i64]) : ResultLowerState
+  (let
+    [arg-id : i64
+      (ast.ast-node-pool-context-expr-push
+        (tc_core.tc-context-pools scope.ctx)
+        (Var hidden-name-id))]
+    [args : ast.AstExprList
+      (ast.ast-expr-cons arg-id (& (ast.ast-expr-list-new)))]
+    [lowered
+      (try
+        (lower-indirect-call
+          scope
+          state
+          fn-ty
+          func-value
+          (LowerIndirectCallSite cleanup-name-id first-var)
+          args
+          (Unit)
+          -1))]
+    (match lowered
+      [(Expr call-state _ _) (Ok call-state)])))
+
 (define (lower-emit-cleanup-call
   [scope : LowerExprScope]
   [state : LowerState]
@@ -26640,62 +26705,87 @@
           (match (tc_core.tc-lookup-id scope.type-env cleanup-name-id)
             [(Ok fn-ty)
               (if (lower-function-type? (& fn-ty))
-                (let
-                  [arg-id : i64
-                    (ast.ast-node-pool-context-expr-push
-                      (tc_core.tc-context-pools scope.ctx)
-                      (Var hidden-name-id))]
-                  [args : ast.AstExprList
-                    (ast.ast-expr-cons arg-id (& (ast.ast-expr-list-new)))]
-                  [lowered
-                    (try
-                      (lower-indirect-call
-                        scope
-                        state
-                        fn-ty
-                        (Var cleanup-local-id)
-                        (LowerIndirectCallSite
-                          cleanup-name-id
-                          (lower-state-next-var state))
-                        args
-                        (Unit)
-                        -1))]
-                  (match lowered
-                    [(Expr call-state _ _) (Ok call-state)]))
+                (lower-emit-indirect-cleanup-call
+                  scope
+                  state
+                  hidden-name-id
+                  cleanup-name-id
+                  fn-ty
+                  (Var cleanup-local-id)
+                  (lower-state-next-var state))
                 (Err
                   (lower-err "lower: resource cleanup target is not a function")))]
             [(Err message) (Err (lower-err message))])
-          (match (lower-state-alloc-var state)
-            [(Alloc allocated var-id)
-              (let
-                [call-name : i64
-                  (lower-resolve-call-name-id
-                    allocated
-                    scope.env
-                    cleanup-name-id)]
-                [resource-ty : ast.AstType
-                  (match (tc_core.tc-lookup-id scope.type-env hidden-name-id)
-                    [(Ok ty) ty]
-                    [(Err message) (return (Err (lower-err message)))])]
-                (match (lower-internal-call-args
-                  scope.ctx
-                  (lower-state-mode allocated)
-                  allocated
-                  (ir.compiler-ir-value-seq1 (Var resource-id))
-                  (ast.ast-type-cons
-                    (& resource-ty)
-                    (& (ast.ast-type-list-new)))
-                  -1)
-                  [(Ok args-state args)
-                    (Ok
-                      (lower-state-emit
-                        args-state
-                        (ir.ir-call
-                          var-id
-                          call-name
-                          (ir.compiler-ir-call-args-from-seq (& args))
-                          (Unit))))]
-                  [(Err message) (Err message)]))])))
+          (let
+            [lookup-id : i64
+              (lower-resource-cleanup-lookup-id
+                scope.ctx
+                scope.env
+                cleanup-name-id)]
+            (if (lower-top-level-variable-id? scope.ctx lookup-id)
+              (match (lower-scope-lookup-type-id scope state lookup-id)
+                [(Ok fn-ty)
+                  (if (lower-function-type? (& fn-ty))
+                    (let
+                      [first-var : i64 (lower-state-next-var state)]
+                      [lowered-func
+                        (try
+                          (lower-nullary-variant-or-function-value
+                            (LowerExprScope
+                              scope.ctx
+                              (sym_i64_env.sym-i64-empty)
+                              scope.type-env)
+                            state
+                            cleanup-name-id
+                            lookup-id
+                            (deref (& fn-ty))))]
+                      (match lowered-func
+                        [(Expr func-state func-value _)
+                          (lower-emit-indirect-cleanup-call
+                            scope
+                            func-state
+                            hidden-name-id
+                            cleanup-name-id
+                            fn-ty
+                            func-value
+                            first-var)]))
+                    (Err
+                      (lower-err
+                        "lower: resource cleanup target is not a function")))]
+                [(Err message) (Err (lower-err message))])
+              (match (lower-state-alloc-var state)
+                [(Alloc allocated var-id)
+                  (let
+                    [call-name : i64
+                      (lower-resolve-call-name-id
+                        allocated
+                        scope.env
+                        cleanup-name-id)]
+                    [resource-ty : ast.AstType
+                      (match (tc_core.tc-lookup-id
+                        scope.type-env
+                        hidden-name-id)
+                        [(Ok ty) ty]
+                        [(Err message) (return (Err (lower-err message)))])]
+                    (match (lower-internal-call-args
+                      scope.ctx
+                      (lower-state-mode allocated)
+                      allocated
+                      (ir.compiler-ir-value-seq1 (Var resource-id))
+                      (ast.ast-type-cons
+                        (& resource-ty)
+                        (& (ast.ast-type-list-new)))
+                      -1)
+                      [(Ok args-state args)
+                        (Ok
+                          (lower-state-emit
+                            args-state
+                            (ir.ir-call
+                              var-id
+                              call-name
+                              (ir.compiler-ir-call-args-from-seq (& args))
+                              (Unit))))]
+                      [(Err message) (Err message)]))])))))
       (Err (lower-err "lower: missing resource cleanup binding")))))
 
 (define (lower-emit-cleanup-call-if-live
@@ -49288,6 +49378,33 @@
           (Ok (Expr init-state value init-ty))
           (lower-local-storage-value scope.ctx init-state value (& init-ty)))])))
 
+(define (lower-resource-cleanup-snapshot
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [bound-env : sym_i64_env.SymI64Env]
+  [bound-type-env : tc_core.TcTypeEnv]
+  [func-value : ir.CompilerIrValue]
+  [fn-ty : ast.AstType]) : ResultLowerResourceCleanupBinding
+  (match (lower-state-alloc-var state)
+    [(Alloc allocated cleanup-var-id)
+      (let
+        [hidden-cleanup-id : i64
+          (cis.intern-lower-private-identity-raw
+            (lower-cleanup-hidden-name-id allocated cleanup-var-id))]
+        [fn-ir-ty : ast.AstType
+          (lower-one-word-register-storage-type ctx (& fn-ty))]
+        (Ok
+          (Binding
+            (lower-state-emit
+              allocated
+              (Mov cleanup-var-id func-value fn-ir-ty))
+            (sym_i64_env.sym-i64-bind-id
+              bound-env
+              hidden-cleanup-id
+              cleanup-var-id)
+            (tc_core.tc-bind-id bound-type-env hidden-cleanup-id fn-ty)
+            hidden-cleanup-id)))]))
+
 (define (lower-resource-cleanup-binding
   [scope : LowerExprScope]
   [state : LowerState]
@@ -49301,39 +49418,58 @@
         scope.env
         cleanup-name-id
         (csym.compiler-symbols-missing-handle))]
-    (if (not (csym.compiler-symbols-handle-found? local-cleanup-id))
-      (Ok (Binding state bound-env bound-type-env cleanup-name-id))
+    (if (csym.compiler-symbols-handle-found? local-cleanup-id)
       (match (tc_core.tc-lookup-id scope.type-env cleanup-name-id)
         [(Ok fn-ty)
           (if (lower-function-type? (& fn-ty))
-            (match (lower-state-alloc-var state)
-              [(Alloc allocated cleanup-var-id)
-                (let
-                  [hidden-cleanup-id : i64
-                    (cis.intern-lower-private-identity-raw
-                      (lower-cleanup-hidden-name-id allocated cleanup-var-id))]
-                  [fn-ir-ty : ast.AstType
-                    (lower-one-word-register-storage-type scope.ctx fn-ty)]
-                  (Ok
-                    (Binding
-                      (lower-state-emit
-                        allocated
-                        (Mov cleanup-var-id (Var local-cleanup-id) fn-ir-ty))
-                      (sym_i64_env.sym-i64-bind-id
-                        bound-env
-                        hidden-cleanup-id
-                        cleanup-var-id)
-                      (tc_core.tc-bind-id
-                        bound-type-env
-                        hidden-cleanup-id
-                        fn-ty)
-                      hidden-cleanup-id)))])
+            (lower-resource-cleanup-snapshot
+              scope.ctx
+              state
+              bound-env
+              bound-type-env
+              (Var local-cleanup-id)
+              fn-ty)
             (Err
               (lower-err-at-id
                 scope.ctx
                 cleanup-id
                 "lower: call target is not a function")))]
-        [(Err message) (Err (lower-err-at-id scope.ctx cleanup-id message))]))))
+        [(Err message) (Err (lower-err-at-id scope.ctx cleanup-id message))])
+      (let
+        [lookup-id : i64
+          (lower-resource-cleanup-lookup-id scope.ctx scope.env cleanup-name-id)]
+        (if (lower-top-level-variable-id? scope.ctx lookup-id)
+          (match (lower-scope-lookup-type-id scope state lookup-id)
+            [(Ok fn-ty)
+              (if (lower-function-type? (& fn-ty))
+                (let
+                  [lowered-func
+                    (try
+                      (lower-nullary-variant-or-function-value
+                        (LowerExprScope
+                          scope.ctx
+                          (sym_i64_env.sym-i64-empty)
+                          scope.type-env)
+                        state
+                        cleanup-name-id
+                        lookup-id
+                        (deref (& fn-ty))))]
+                  (match lowered-func
+                    [(Expr func-state func-value _)
+                      (lower-resource-cleanup-snapshot
+                        scope.ctx
+                        func-state
+                        bound-env
+                        bound-type-env
+                        func-value
+                        fn-ty)]))
+                (Err
+                  (lower-err-at-id
+                    scope.ctx
+                    cleanup-id
+                    "lower: call target is not a function")))]
+            [(Err message) (Err (lower-err-at-id scope.ctx cleanup-id message))])
+          (Ok (Binding state bound-env bound-type-env cleanup-name-id)))))))
 
 (define (lower-resource-bindings-at
   [scope : LowerExprScope]

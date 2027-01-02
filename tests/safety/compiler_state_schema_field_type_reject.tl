@@ -3,6 +3,7 @@
 ;; type error rather than an unsafe access through a mismatched pointer type.
 (import compiler_state_schema as state_schema)
 (import stdlib.hash)
+(import stdlib.string)
 
 (defstruct Probe
   (address i64))
