@@ -352,6 +352,8 @@
   ;; Per template order: its declaration's index.
   (template-decls (__tl_dyn-array i64))
   (paths ast.AstDeclPathList)
+  ;; The normalized program's declarations, for cold call-site diagnostics.
+  (decls (Ptr ast.AstDeclList))
   (pools SpecOwnerContext)
   (scratch-ids ast.AstExprList))
 
@@ -3696,6 +3698,7 @@
           state
           (spec-template-env-data (SpecTemplateEnv templates.address)).module
           name
+          name-id
           alias)
           [(Ok values runtime-args)
             (let
@@ -3728,6 +3731,147 @@
     " argument"
     " arguments"))
 
+;; The nominal name an own global's written type names, or -1.
+(define (spec-global-type-struct-name-id [ty : (& ty ast.AstType)]) : i64
+  (match ty
+    [(or (Struct name) (StructArgs name _) (Var name) (VarArgs name _)) name]
+    [_ -1]))
+
+(define (spec-module-own-global-struct-name-id-in-decls
+  [decls : (& decls ast.AstDeclList)]
+  [target-module : i64]
+  [alias : i64]
+  [current : i64]) : i64
+  (let
+    [module : i64 current]
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-unwrapped-ref
+        (ast.ast-decl-list-ref-borrowed decls index))
+        [(Module next) (set! module next)]
+        [(ModuleBody nested body-box)
+          (let
+            [found : i64
+              (spec-module-own-global-struct-name-id-in-decls
+                (& (deref body-box))
+                target-module
+                alias
+                nested)]
+            (when (>= found 0) (return found)))]
+        [(Def _ name maybe-ty _)
+          (when
+            (and (= module target-module) (= name alias))
+            (match maybe-ty
+              [(Some ty)
+                (let
+                  [struct-name : i64 (spec-global-type-struct-name-id (& ty))]
+                  (when (>= struct-name 0) (return struct-name)))]
+              [(No) unit]))]
+        [_ unit]))
+    -1))
+
+(define (spec-module-own-global-struct-name-id
+  [decls : (& decls ast.AstDeclList)]
+  [module : i64]
+  [alias : i64]) : i64
+  (spec-module-own-global-struct-name-id-in-decls
+    decls
+    module
+    alias
+    cbi.compiler-builtin-id-fix-empty))
+
+(define (spec-field-list-has-name-id?
+  [fields : (& fields ast.AstFieldDefList)]
+  [field-id : i64]) : bool
+  (for [index (iterator.range 0 fields.len)]
+    (match (ast.ast-field-def-list-get
+      fields
+      index
+      (ast.ast-field-def-fallback))
+      [(Def name _ _ _)
+        (when (= (spec_ci.intern-syntax-id-value name) field-id) (return true))]))
+  false)
+
+(define (spec-module-struct-has-field-in-decls
+  [decls : (& decls ast.AstDeclList)]
+  [target-module : i64]
+  [struct-name : i64]
+  [field-id : i64]
+  [current : i64]) : bool
+  (let
+    [module : i64 current]
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-unwrapped-ref
+        (ast.ast-decl-list-ref-borrowed decls index))
+        [(Module next) (set! module next)]
+        [(ModuleBody nested body-box)
+          (when
+            (spec-module-struct-has-field-in-decls
+              (& (deref body-box))
+              target-module
+              struct-name
+              field-id
+              nested)
+            (return true))]
+        [(or (DefStruct _ name _ _ fields)
+             (DefStructLifetimes _ name _ _ _ fields))
+          (when
+            (and (= module target-module) (= name struct-name))
+            (when
+              (spec-field-list-has-name-id? (& fields) field-id)
+              (return true)))]
+        [_ unit]))
+    false))
+
+(define (spec-module-struct-has-field?
+  [decls : (& decls ast.AstDeclList)]
+  [module : i64]
+  [struct-name : i64]
+  [field-id : i64]) : bool
+  (spec-module-struct-has-field-in-decls
+    decls
+    module
+    struct-name
+    field-id
+    cbi.compiler-builtin-id-fix-empty))
+
+;; When a qualified template call fails arity, explain that an own global of
+;; the same name has the field the user may have meant; only the diagnostic
+;; carries this, name resolution is unchanged.
+(define (spec-arity-alias-collision-note
+  [state : (& state SpecState)]
+  [module : i64]
+  [alias : i64]
+  [item-name-id : i64]
+  [item-name : (& str)]
+  [diag : cdiag.CompilerDiagnostic])
+  (:cold) : cdiag.CompilerDiagnostic
+  (let
+    [decls : ast.AstDeclList
+      (unsafe
+        (ptr-read state.decls))]
+    [struct-name : i64
+      (spec-module-own-global-struct-name-id (& decls) module alias)]
+    (if (and
+      (>= struct-name 0)
+      (spec-module-struct-has-field? (& decls) module struct-name item-name-id))
+      (let
+        [alias-name : String
+          (spec_ci.intern-compat-state-str (spec-state-intern state) alias)]
+        [alias-copy : String (string.copy (& alias-name))]
+        (cdiag.compiler-diagnostic-with-note
+          diag
+          (str_cat.str-cat
+            "`"
+            alias-name
+            "` is the import alias here, not the own global `"
+            alias-copy
+            "`, which has a field `"
+            item-name
+            "`; rename the alias or the global to reach the field")))
+      diag)))
+
 (define (spec-rewrite-specialized-args-at
   [params : (& params ast.AstParamList)]
   [args : (& args ast.AstExprList)]
@@ -3737,6 +3881,7 @@
   [state : (&mut state SpecState)]
   [arg-module : i64]
   [fn-name : String]
+  [fn-name-id : i64]
   [alias : i64]) : ResultSpecArgs
   (cond
     [(and (>= index (ast.ast-param-list-len params)) (>= index args.len))
@@ -3765,16 +3910,26 @@
             ", got "
             (string.int->string args.len)
             (spec-arity-word args.len))]
+        [diag : cdiag.CompilerDiagnostic
+          (cdiag.compiler-diagnostic-emission
+            (SpecializationArgument)
+            (match (ast.ast-node-pool-context-expr-view-span
+              (& (spec-state-pools state))
+              id)
+              [(Some span)
+                (cdiag.compiler-diagnostic-from-ast-span "" span message)]
+              [(No) (cdiag.compiler-diagnostic-at-start "" message)]))]
         (Err
           (box
-            (cdiag.compiler-diagnostic-emission
-              (SpecializationArgument)
-              (match (ast.ast-node-pool-context-expr-view-span
-                (& (spec-state-pools state))
-                id)
-                [(Some span)
-                  (cdiag.compiler-diagnostic-from-ast-span "" span message)]
-                [(No) (cdiag.compiler-diagnostic-at-start "" message)])))))]
+            (if (>= alias 0)
+              (spec-arity-alias-collision-note
+                state
+                arg-module
+                alias
+                fn-name-id
+                (& fn-name)
+                diag)
+              diag))))]
     [else
       (let
         [arg-id : i64 (ast.ast-expr-list-get args index 0)]
@@ -3843,6 +3998,7 @@
                   state
                   arg-module
                   fn-name
+                  fn-name-id
                   alias)
                   [(Ok rest-values rest-runtime)
                     (Ok (spec-value-cons value rest-values) rest-runtime)]
@@ -3859,6 +4015,7 @@
                   state
                   arg-module
                   fn-name
+                  fn-name-id
                   alias)
                   [(Ok values rest-runtime)
                     (Ok
@@ -5424,6 +5581,11 @@
                         [(Err diag) (return (Err diag))])
                       (spec-template-decl-indexes decls-box)
                       (ast.clone-ast-decl-path-list (& normalized-paths))
+                      (unsafe
+                        (ptr-read
+                          (ptr-cast
+                            (ptr-addr-of decls-box)
+                            : (Ptr (Ptr ast.AstDeclList)))))
                       owner
                       (ast.ast-expr-list-with-capacity 16))]
                   (match (spec-rewrite-decls-with-paths-with-owner
