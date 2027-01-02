@@ -313,25 +313,31 @@
 (define (give-up! [g : (&mut Gangs)] [why : String]) : unit
   (when (= (string.string-length (& g.why)) 0) (set! g.why why)))
 
+;; Whether SSE2 leaves the loop to scalar code that is faster than the gang. A body that
+;; asks for its lane may have no scalar loop that gives the same.
+(define (scalar-first? [g : (& Gangs)]) : bool
+  (match (& g.loop.backend)
+    [(Sse2) (= g.loop.gang 0)]
+    [_ false]))
+
 ;; Whether the gangs fold integers of 64 bits on SSE2. Two lanes only pay there for values
 ;; that memory gives a register at a time. The index is free in the scalar loop, and an
 ;; EXTREME takes so long to compare that it leaves no time for work on one lane after
 ;; the other.
 (define (folds-pairs? [g : (& Gangs)] [extreme : bool]) : bool
-  (match (& g.loop.backend)
-    [(Sse2)
-      (match (& g.loop.fold)
-        [(Some fold)
-          (and
-            (lane-integer? (& fold.ty))
-            (= (lane-bytes (& fold.ty)) 8)
-            (or
-              (not extreme)
-              (match fold.op
-                [(or (Min) (Max)) true]
-                [_ false])))]
-        [(No) false])]
-    [_ false]))
+  (and
+    (scalar-first? g)
+    (match (& g.loop.fold)
+      [(Some fold)
+        (and
+          (lane-integer? (& fold.ty))
+          (= (lane-bytes (& fold.ty)) 8)
+          (or
+            (not extreme)
+            (match fold.op
+              [(or (Min) (Max)) true]
+              [_ false])))]
+      [(No) false])))
 
 (define (unsupported! [g : (&mut Gangs)] [why : String]) : Fact
   (give-up! g why)
@@ -1010,11 +1016,10 @@
         [each : i64 (scalars! g at from to)]
         (when (< (lane-bytes to) g.bytes) (return each))
         ;; Its scalar loop is faster than the way through memory.
-        (match (& g.loop.backend)
-          [(Sse2)
-            (give-up! g "lanes that change their width")
-            (return each)]
-          [_ unit])
+        (when
+          (scalar-first? g)
+          (give-up! g "lanes that change their width")
+          (return each))
         ;; The vector is loaded right after its lanes are stored one by one, which stalls.
         ;; A scalar loop folds wider lanes faster than that.
         (when
@@ -1057,13 +1062,10 @@
 
 ;; The mask of the whole gang from those of its COUNT parts from AT on.
 (define (join-masks! [g : (&mut Gangs)] [at : i64] [count : i64]) : ir.CompilerIrValue
-  (match (& g.loop.backend)
-    [(Sse2)
-      ;; Its scalar loop is faster than such a mask for small elements.
-      (when
-        (and (> count 1) (< g.bytes 4))
-        (give-up! g "a mask of lanes that are wider than the gang's"))]
-    [_ unit])
+  ;; The scalar loop is faster than such a mask for small elements.
+  (when
+    (and (> count 1) (< g.bytes 4) (scalar-first? g))
+    (give-up! g "a mask of lanes that are wider than the gang's"))
   (while (> count 1)
     (set! at (join! g at count (& (ast.AstType.Bool)) (& (ast.AstType.Bool))))
     (set! count (/ count 2)))
@@ -2798,12 +2800,9 @@
     [(Some _) (return (unsupported! g "a gather in a part of the lanes"))]
     [(No) unit])
   ;; The scalar loop of SSE2 is as fast for smaller elements.
-  (match (& g.loop.backend)
-    [(Sse2)
-      (when
-        (< (lane-bytes ty) 4)
-        (return (unsupported! g "a gather of small elements")))]
-    [_ unit])
+  (when
+    (and (< (lane-bytes ty) 4) (scalar-first? g))
+    (return (unsupported! g "a gather of small elements")))
   (when
     (folds-pairs? g true)
     (return
@@ -3032,12 +3031,9 @@
           (set! indexes.sum (find-sum g at))
           (when (>= indexes.sum 0) (set! g.scalar-tail true) (return indexes))))
       ;; The scalar loop of SSE2 is faster than two lanes that go through memory.
-      (match (& g.loop.backend)
-        [(Sse2)
-          (when
-            (= (lane-bytes from) 8)
-            (give-up! g "an index of 64 bits that the gang computes"))]
-        [_ unit])
+      (when
+        (and (= (lane-bytes from) 8) (scalar-first? g))
+        (give-up! g "an index of 64 bits that the gang computes"))
       (set! indexes.buffer (to-buffer! g at from)))
     (scalars_vec.push-ref! (&mut g.scalars) indexes)
     indexes))
@@ -3724,9 +3720,9 @@
     (match cond
       [(Uniform _) unit]
       [_
-        (match (& g.loop.backend)
-          [(Sse2) (give-up! g "a gather that a condition of each lane guards")]
-          [_ unit])])
+        (when
+          (scalar-first? g)
+          (give-up! g "a gather that a condition of each lane guards"))])
     ;; The scalar loop would do the gangs before this one in its group again. After a
     ;; check that fails it does so too, but then it ends in a trap.
     (when
