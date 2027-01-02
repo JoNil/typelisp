@@ -3916,6 +3916,14 @@
     old-id
     new-id))
 
+(define (tc-macro-call-site-checked-arg-entries-len
+  [state : TcMacroCallSiteState]) : i64
+  (if (or (= state.address 0) (not (tc-macro-call-site-state-enabled? state)))
+    0
+    (let
+      [data : TcMacroCallSiteStateData (tc-macro-call-site-state-data state)]
+      (effect_words.len (& data.expansion-checked-arg-entries)))))
+
 ;; Internal macro/typecheck pass boundaries reset file lookup carriers but must
 ;; not tear down caller-owned inlay or retained-let-fact generations active for
 ;; the whole request. The explicit compiler file reset releases both.
@@ -133295,6 +133303,57 @@
         (match copied
           [(Program decls-box) (__tl-box-place decls-box)])])))
 
+;; Persist discarded checked macro argument AST nodes recorded during one
+;; declaration generation into the pool's stable payload arena in place,
+;; sharing the survivor copy-out maps so nodes already surviving in the
+;; expanded declaration are skipped without re-allocation.
+(define (tc-macro-call-site-persist-checked-args-above!
+  [state : TcMacroCallSiteState]
+  [start-word : i64]
+  [pools : ast.AstNodePoolContext]
+  [shared-expr-base : i64]
+  [shared-type-base : i64]
+  [expr-map-address : u64]
+  [type-map-address : u64]) : unit
+  (when
+    (or (= state.address 0) (not (tc-macro-call-site-state-enabled? state)))
+    (return unit))
+  (let
+    [data : TcMacroCallSiteStateData (tc-macro-call-site-state-data state)]
+    [end-word : i64 (effect_words.len (& data.expansion-checked-arg-entries))]
+    [expr-len : i64 (ast.ast-node-pool-context-expr-len pools)]
+    (when
+      (> end-word start-word)
+      (let
+        [decls : ast.AstDeclList (ast.ast-decl-list-new)]
+        [word : i64 start-word]
+        (while (< word end-word)
+          (let
+            [arg-id : i64
+              (effect_words.get (& data.expansion-checked-arg-entries) word -1)]
+            (when
+              (and (>= arg-id shared-expr-base) (< arg-id expr-len))
+              (ast.ast-decl-list-push
+                (&mut decls)
+                (ast.AstDecl.Def
+                  (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
+                  0
+                  (No)
+                  arg-id))))
+          (+= word 2))
+        (when
+          (> (ast.ast-decl-list-len (& decls)) 0)
+          (let
+            [_persisted : ast.AstDeclList
+              (macro-decl-generation-persist-decls
+                pools
+                decls
+                shared-expr-base
+                shared-type-base
+                expr-map-address
+                type-map-address)]
+            unit))))))
+
 ;: Re-persist every memo entry this declaration's expansion recorded. Runs after
 ;: the survivor's copy-out, with the same maps, and leaves the pool's base arena
 ;: head published.
@@ -157201,6 +157260,10 @@
       decl-path)
     (let
       [macro-state : TcMacroState (tc-context-macro-state ctx)]
+      [macro-sites : TcMacroCallSiteState
+        (tc-context-macro-call-sites-or-null ctx)]
+      [entry-checked-arg-words : i64
+        (tc-macro-call-site-checked-arg-entries-len macro-sites)]
       [enclosing : i64 (arena.tl_arena_current)]
       [entry-expr-len : i64 (ast.ast-node-pool-len)]
       [_profile-entry-type-len : i64 (ast.ty-node-pool-len)]
@@ -157443,6 +157506,18 @@
                 (tc-macro-walk-set! state macro-decl-generation-batch-used 0)))
             unit)
           (macro-decl-generation-escape-reset! state))]
+      [_checked-arg-escapes : unit
+        (match (& escaped)
+          [(Ok _ _)
+            (tc-macro-call-site-persist-checked-args-above!
+              macro-sites
+              entry-checked-arg-words
+              pools
+              shared-expr-base
+              shared-type-base
+              expr-map-address
+              type-map-address)]
+          [(Err _) unit])]
       [_profile-copy-end-total : i64
         (cfg compile-profile (profile.alloc-total) 0)]
       [_profile-copy-end-live : i64

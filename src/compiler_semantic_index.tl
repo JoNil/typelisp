@@ -3778,6 +3778,20 @@
                     [decl : ast.AstDecl (handle-decl ctx handle)]
                     (match (decl-symbol decl)
                       [(Some decl-name-id kind)
+                        (when
+                          (and
+                            call-head?
+                            (match kind
+                              [(or (Value) (ExternValue)) true]
+                              [_ false])
+                            (not
+                              (match (tc.tc-lookup-visible-id ctx env lookup-id)
+                                [(Ok ty)
+                                  (match (tc.tc-resolve-type ctx ty)
+                                    [(or (Func _ _) (CFunc _ _)) true]
+                                    [_ false])]
+                                [(Err _) false])))
+                          (return unit))
                         (let
                           [decl-ctx : tc.TcContext
                             (tc.tc-context-with-module-id
@@ -6333,12 +6347,14 @@
 ;; otherwise the qualified-value walker owns the exact component origins.
 (define (dotted-local-candidate?
   [state : (& state CompilerSemanticWalkState)]
+  [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [source-name-id : i64])
   (:cold) : bool
   (let
+    [ctx : tc.TcContext (walk-context state)]
     [session : cis.InternStructuralSessionHandle
-      (tc.tc-context-structural-session (walk-context state))]
+      (tc.tc-context-structural-session ctx)]
     [written-id : i64 (tc.tc-dotted-name-source-id session source-name-id)]
     (if (or
       (< written-id 0)
@@ -6352,16 +6368,32 @@
             session
             source-name-id
             root-source-id)]
+        [local-root? : bool
+          (and
+            (>= recv-id 0)
+            (>=
+              (binding-lookup (& state.bindings.items) scope.head -1 recv-id)
+              0))]
         (if (or
           (< recv-id 0)
+          (and
+            (not local-root?)
+            (match (tc.tc-source-name-lookup-key-with-field-check-lookup
+              ctx
+              (walk-env state)
+              (tc.tc-hygiene-name-text-id source-name-id)
+              source-name-id
+              false)
+              [(Ok _ lookup-id)
+                (match (use-handle ctx source-name-id lookup-id)
+                  [(Some _) true]
+                  [(None) false])]
+              [(Err _) false]))
           (!=
-            (tc.tc-dotted-place-root-source-id
-              (walk-context state)
-              env
-              source-name-id)
+            (tc.tc-dotted-place-root-source-id ctx env source-name-id)
             root-source-id))
           false
-          (match (tc.tc-lookup-visible-id (walk-context state) env recv-id)
+          (match (tc.tc-lookup-visible-id ctx env recv-id)
             [(Err _) false]
             [(Ok recv-ty) (>= (struct-name-for-type state recv-ty) 0)]))))))
 
@@ -6373,7 +6405,7 @@
   [maybe-span : CompilerSemanticMaybeSpan]
   [last-access : CompilerSemanticAccess])
   (:cold) : bool
-  (if (not (dotted-local-candidate? state env source-name-id))
+  (if (not (dotted-local-candidate? state scope env source-name-id))
     false
     (match (dotted-use-span! state source-name-id maybe-span)
       [(None) false]
@@ -6556,8 +6588,7 @@
   (:cold) : unit
   (let
     [sites : tc.TcMacroCallSiteState
-      (tc.tc-job-state-macro-call-sites
-        (tc.tc-context-job-state (walk-context state)))]
+      (tc.tc-context-macro-call-sites-or-null (walk-context state))]
     [range-index : i64
       (tc.tc-macro-call-site-checked-arg-range-index sites expansion-id)]
     (when
