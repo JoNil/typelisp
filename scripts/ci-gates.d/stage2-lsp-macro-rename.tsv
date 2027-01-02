@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-lsp-macro-rename	64	all	stage2 LSP macro rename	bootstrap-compiler	stage2	2048	-	scripts/verify-codegen-cases.sh tests/cli/lsp-macro-rename.d	linux-2	windows-1	compiler,stdlib,corpus	Checks LSP rename on checked arguments discarded by macro expansion (#12440) and on symbols, types, fields, and macros inside quasiquoted macro bodies (#12443).

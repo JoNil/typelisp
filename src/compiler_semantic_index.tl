@@ -314,6 +314,18 @@
   (env tc.TcTypeEnv)
   (next-search i64))
 
+(defstruct CompilerSemanticTemplateScope
+  (head i64))
+
+(defstruct CompilerSemanticTemplateBinding
+  (name-id i64)
+  (maybe-ty ast.AstMaybeType)
+  (parent i64))
+
+(defstruct CompilerSemanticTemplateBindingVec
+  (items (__tl_dyn-array CompilerSemanticTemplateBinding))
+  (len i64))
+
 (defstruct CompilerSemanticWalkState
   (ctx tc.TcContext)
   (top-env tc.TcTypeEnv)
@@ -346,7 +358,8 @@
   ;; while allowing the semantic AST walk to interleave type, member, and
   ;; module references differently from the parser's capture code.
   (semantic-origin-run parse_core.CompilerParseMaybeSemanticOriginRun)
-  (semantic-origin-cursors (__tl_dyn-array i64)))
+  (semantic-origin-cursors (__tl_dyn-array i64))
+  (template-bindings CompilerSemanticTemplateBindingVec))
 
 ;; The checker context and environment are immutable capability records.
 (define (walk-context [state : (& CompilerSemanticWalkState)])
@@ -420,6 +433,185 @@
             (+= cursor 1)))
         (set! (array-ref state.semantic-origin-cursors tag) cursor)
         None)]))
+
+(define (ast-source-span-pos-le?
+  [line-a : i64]
+  [col-a : i64]
+  [line-b : i64]
+  [col-b : i64])
+  (:cold) : bool
+  (or (< line-a line-b) (and (= line-a line-b) (<= col-a col-b))))
+
+(define (ast-source-span-contains?
+  [inner : ast.AstSourceSpan]
+  [outer : ast.AstSourceSpan])
+  (:cold) : bool
+  (and
+    (ast-source-span-pos-le?
+      (ast.ast-source-span-start-line outer)
+      (ast.ast-source-span-start-col outer)
+      (ast.ast-source-span-start-line inner)
+      (ast.ast-source-span-start-col inner))
+    (ast-source-span-pos-le?
+      (ast.ast-source-span-end-line inner)
+      (ast.ast-source-span-end-col inner)
+      (ast.ast-source-span-end-line outer)
+      (ast.ast-source-span-end-col outer))))
+
+(define (ast-source-span-ends-within?
+  [inner : ast.AstSourceSpan]
+  [outer : ast.AstSourceSpan])
+  (:cold) : bool
+  (and
+    (=
+      (ast.ast-source-span-end-line inner)
+      (ast.ast-source-span-end-line outer))
+    (= (ast.ast-source-span-end-col inner) (ast.ast-source-span-end-col outer))
+    (or
+      (>
+        (ast.ast-source-span-start-line inner)
+        (ast.ast-source-span-start-line outer))
+      (and
+        (=
+          (ast.ast-source-span-start-line inner)
+          (ast.ast-source-span-start-line outer))
+        (>=
+          (ast.ast-source-span-start-col inner)
+          (ast.ast-source-span-start-col outer))))))
+
+(define (origin-take-value-name-matching-span!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [expected : ast.AstSourceSpan])
+  (:cold) : CompilerSemanticMaybeOrigin
+  (match state.semantic-origin-run
+    [(None) None]
+    [(Some run)
+      (let
+        [tag : i64
+          (parse_core.compiler-parse-semantic-origin-kind-tag ValueName)]
+        [cursor : i64 (array-ref state.semantic-origin-cursors tag)]
+        [count : i64
+          (parse_core.compiler-parse-semantic-origin-run-len (& run))]
+        (while (< cursor count)
+          (let
+            [origin : parse_core.CompilerParseSemanticOrigin
+              (parse_core.compiler-parse-semantic-origin-run-get
+                (& run)
+                cursor
+                (parse_core.compiler-parse-semantic-origin-fallback))]
+            (when
+              (and
+                (=
+                  (parse_core.compiler-parse-semantic-origin-kind-tag
+                    origin.kind)
+                  tag)
+                (ast-source-span-ends-within? origin.span expected))
+              (set! (array-ref state.semantic-origin-cursors tag) (+ cursor 1))
+              (return (Some origin)))
+            (+= cursor 1)))
+        None)]))
+
+(define (origin-take-struct-field-in-span!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [field-name-id : i64]
+  [enclosing : ast.AstSourceSpan])
+  (:cold) : CompilerSemanticMaybeOrigin
+  (match state.semantic-origin-run
+    [(None) None]
+    [(Some run)
+      (let
+        [tag : i64
+          (parse_core.compiler-parse-semantic-origin-kind-tag StructFieldUse)]
+        [cursor : i64 (array-ref state.semantic-origin-cursors tag)]
+        [count : i64
+          (parse_core.compiler-parse-semantic-origin-run-len (& run))]
+        (while (< cursor count)
+          (let
+            [origin : parse_core.CompilerParseSemanticOrigin
+              (parse_core.compiler-parse-semantic-origin-run-get
+                (& run)
+                cursor
+                (parse_core.compiler-parse-semantic-origin-fallback))]
+            (when
+              (and
+                (=
+                  (parse_core.compiler-parse-semantic-origin-kind-tag
+                    origin.kind)
+                  tag)
+                (= origin.written-name field-name-id)
+                (ast-source-span-contains? origin.span enclosing))
+              (set! (array-ref state.semantic-origin-cursors tag) (+ cursor 1))
+              (return (Some origin)))
+            (+= cursor 1)))
+        None)]))
+
+(define (origin-take-struct-field-by-name!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [field-name-id : i64])
+  (:cold) : CompilerSemanticMaybeOrigin
+  (match state.semantic-origin-run
+    [(None) None]
+    [(Some run)
+      (let
+        [tag : i64
+          (parse_core.compiler-parse-semantic-origin-kind-tag StructFieldUse)]
+        [cursor : i64 (array-ref state.semantic-origin-cursors tag)]
+        [count : i64
+          (parse_core.compiler-parse-semantic-origin-run-len (& run))]
+        (while (< cursor count)
+          (let
+            [origin : parse_core.CompilerParseSemanticOrigin
+              (parse_core.compiler-parse-semantic-origin-run-get
+                (& run)
+                cursor
+                (parse_core.compiler-parse-semantic-origin-fallback))]
+            (when
+              (and
+                (=
+                  (parse_core.compiler-parse-semantic-origin-kind-tag
+                    origin.kind)
+                  tag)
+                (= origin.written-name field-name-id))
+              (set! (array-ref state.semantic-origin-cursors tag) (+ cursor 1))
+              (return (Some origin)))
+            (+= cursor 1)))
+        None)]))
+
+(define (origin-consume-struct-fields-in-span!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [enclosing : ast.AstSourceSpan])
+  (:cold) : unit
+  (match state.semantic-origin-run
+    [(None) unit]
+    [(Some run)
+      (let
+        [tag : i64
+          (parse_core.compiler-parse-semantic-origin-kind-tag StructFieldUse)]
+        [cursor : i64 (array-ref state.semantic-origin-cursors tag)]
+        [count : i64
+          (parse_core.compiler-parse-semantic-origin-run-len (& run))]
+        [last-matched : i64 -1]
+        (while (< cursor count)
+          (let
+            [origin : parse_core.CompilerParseSemanticOrigin
+              (parse_core.compiler-parse-semantic-origin-run-get
+                (& run)
+                cursor
+                (parse_core.compiler-parse-semantic-origin-fallback))]
+            (when
+              (and
+                (=
+                  (parse_core.compiler-parse-semantic-origin-kind-tag
+                    origin.kind)
+                  tag)
+                (ast-source-span-contains? origin.span enclosing))
+              (set! last-matched cursor))
+            (+= cursor 1)))
+        (when
+          (>= last-matched 0)
+          (set!
+            (array-ref state.semantic-origin-cursors tag)
+            (+ last-matched 1))))]))
 
 (define (compiler-semantic-record-fallback)
   (:cold) : CompilerSemanticRecord
@@ -2730,6 +2922,56 @@
     start.utf16-start-col
     end.utf16-end-col))
 
+(define (last-dot-offset [text : (& text str)])
+  (:cold) : i64
+  (let
+    [i : i64 (- (string.string-length text) 1)]
+    (while (>= i 0)
+      (when (= (string.string-ref text i) '.') (return i))
+      (-= i 1))
+    -1))
+
+(define (span-last-dot-component
+  [state : (& state CompilerSemanticWalkState)]
+  [full-span : CompilerSemanticSpan]
+  [written : (& written str)])
+  (:cold) : CompilerSemanticSpan
+  (let
+    [dot : i64 (last-dot-offset written)]
+    (if (or (< dot 0) (< full-span.start-byte 0))
+      full-span
+      (let
+        [prefix-len : i64 (+ dot 1)]
+        [comp-start : i64 (+ full-span.start-byte prefix-len)]
+        (if (or (< comp-start 0) (> comp-start full-span.end-byte))
+          full-span
+          (dotted-component-span
+            state
+            full-span.source
+            comp-start
+            full-span.end-byte
+            prefix-len))))))
+
+(define (span-before-last-dot
+  [state : (& state CompilerSemanticWalkState)]
+  [full-span : CompilerSemanticSpan]
+  [written : (& written str)])
+  (:cold) : CompilerSemanticSpan
+  (let
+    [dot : i64 (last-dot-offset written)]
+    (if (or (< dot 1) (< full-span.start-byte 0))
+      (unlocated-span (& state.path) (ast.ast-source-span 1 1 1 1))
+      (let
+        [comp-end : i64 (+ full-span.start-byte dot)]
+        (if (> comp-end full-span.end-byte)
+          (unlocated-span (& state.path) (ast.ast-source-span 1 1 1 1))
+          (dotted-component-span
+            state
+            full-span.source
+            full-span.start-byte
+            comp-end
+            0))))))
+
 (define (value-use-span!
   [state : (&mut state CompilerSemanticWalkState)]
   [source-name-id : i64]
@@ -2756,8 +2998,16 @@
       (< (ci.intern-first-dot written-id) 0)
       (tc.macro-hygiene-global-id? session source-name-id))
       fallback
-      (match (origin-take! state ValueName)
-        [(None) fallback]
+      (match (if (>= fallback.start-byte 0)
+        (origin-take-value-name-matching-span! state fallback.source)
+        (origin-take! state ValueName))
+        [(None)
+          (if component-only
+            (span-last-dot-component
+              state
+              fallback
+              (& (ci.intern-str written-id)))
+            fallback)]
         [(Some origin)
           (let
             [final-span : CompilerSemanticSpan
@@ -3218,31 +3468,1770 @@
   (for [index (iterator.range 0 (ast.ast-expr-list-len (& items)))]
     (walk-node! state scope env (ast.ast-expr-list-get (& items) index 0))))
 
+(define (template-binding-push!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [scope : CompilerSemanticTemplateScope]
+  [name-id : i64]
+  [maybe-ty : ast.AstMaybeType])
+  (:cold) : CompilerSemanticTemplateScope
+  (let
+    [len : i64 state.template-bindings.len]
+    [cap : i64 (array-length state.template-bindings.items)]
+    (when
+      (>= len cap)
+      (let
+        [new-cap : i64
+          (if (< cap 8)
+            8
+            (* cap 2))]
+        [next : (__tl_dyn-array CompilerSemanticTemplateBinding)
+          (__tl_make-array CompilerSemanticTemplateBinding new-cap)]
+        (for [index (iterator.range 0 len)]
+          (set!
+            (array-ref next index)
+            (array-ref state.template-bindings.items index)))
+        (set! state.template-bindings.items next)))
+    (set!
+      (array-ref state.template-bindings.items len)
+      (CompilerSemanticTemplateBinding name-id maybe-ty scope.head))
+    (set! state.template-bindings.len (+ len 1))
+    (CompilerSemanticTemplateScope len)))
+
+(define (template-binding-lookup
+  [state : (& state CompilerSemanticWalkState)]
+  [scope : CompilerSemanticTemplateScope]
+  [name-id : i64])
+  (:cold) : i64
+  (let
+    [cursor : i64 scope.head]
+    (while (>= cursor 0)
+      (let
+        [entry : CompilerSemanticTemplateBinding
+          (array-ref state.template-bindings.items cursor)]
+        (when (= entry.name-id name-id) (return cursor))
+        (set! cursor entry.parent)))
+    -1))
+
+(define (record-type-name-use-at-resolved-span!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [name-id : i64]
+  [span : CompilerSemanticSpan])
+  (:cold) : bool
+  (if (< span.start-byte 0)
+    false
+    (let
+      [ctx : tc.TcContext (walk-context state)]
+      [handle : i64 (type-name-handle ctx name-id)]
+      (if (not (csym.compiler-symbols-handle-found? handle))
+        false
+        (let
+          [decl : ast.AstDecl (handle-decl ctx handle)]
+          [module-id : i64 (handle-module-id ctx handle)]
+          (match (decl-symbol decl)
+            [(None) false]
+            [(Some decl-name-id kind)
+              (match kind
+                [(or (Struct) (Enum))
+                  (let
+                    [written : String
+                      (tc.tc-env-key-name-text-for-session
+                        (tc.tc-context-structural-session ctx)
+                        name-id)]
+                    [comp-span : CompilerSemanticSpan
+                      (span-last-dot-component state span (& written))]
+                    [decl-ctx : tc.TcContext
+                      (if (= module-id cbi.compiler-builtin-id-fix-empty)
+                        (tc.tc-context-with-module-id
+                          ctx
+                          ""
+                          cbi.compiler-builtin-id-fix-empty)
+                        (tc.tc-context-with-module-id
+                          ctx
+                          (tc.macro-decl-module-display module-id)
+                          module-id))]
+                    [display-name : String
+                      (tc.tc-env-key-name-text-for-session
+                        (tc.tc-context-structural-session ctx)
+                        decl-name-id)]
+                    (compiler-semantic-record-vec-push!
+                      (&mut state.records)
+                      (walk-record
+                        state
+                        (CompilerSemanticSymbolId
+                          module-id
+                          (csym.compiler-symbol-handle-index handle)
+                          -1)
+                        Use
+                        Read
+                        kind
+                        (string.copy (& display-name))
+                        (decl-type
+                          decl-ctx
+                          (walk-env state)
+                          decl
+                          kind
+                          decl-name-id
+                          display-name)
+                        comp-span))
+                    true)]
+                [_ false])]))))))
+
+(define (record-type-name-use-at-span!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [name-id : i64]
+  [maybe-span : CompilerSemanticMaybeSpan])
+  (:cold) : bool
+  (match maybe-span
+    [(None) false]
+    [(Some origin)
+      (if (string.eq state.source "")
+        false
+        (record-type-name-use-at-resolved-span!
+          state
+          name-id
+          (compiler-semantic-use-span-from-origin
+            state.path
+            state.source
+            (& state.line-starts)
+            origin)))]))
+
+(define (walk-template-type-name!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [written-name-id : i64]
+  [lookup-name-id : i64]
+  [cursor : (&mut cursor i64)]
+  [search-limit : i64])
+  (:cold) : unit
+  (when (or state.generated (string.eq state.source "")) (return unit))
+  (let
+    [ctx : tc.TcContext (walk-context state)]
+    [written : String
+      (tc.tc-env-key-name-text-for-session
+        (tc.tc-context-structural-session ctx)
+        written-name-id)]
+    [span : CompilerSemanticSpan
+      (name-span-in-range
+        state.path
+        state.source
+        (& state.line-starts)
+        (& written)
+        (deref cursor)
+        search-limit)]
+    (when
+      (>= span.start-byte 0)
+      (set! (deref cursor) span.end-byte)
+      (unless
+        (record-type-name-use-at-resolved-span!
+          state
+          lookup-name-id
+          (span-copy span))
+        (let
+          [_ : bool
+            (record-type-name-use-at-resolved-span! state written-name-id span)]
+          unit)))))
+
+(define (walk-template-type!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [ty : (& ty ast.AstType)]
+  [cursor : (&mut cursor i64)]
+  [search-limit : i64])
+  (:cold) : unit
+  (match ty
+    [(Func args ret)
+      (walk-template-type-list!
+        state
+        (& (tc.tc-context-type-list (walk-context state) args))
+        cursor
+        search-limit)
+      (walk-template-type-id! state ret cursor search-limit)]
+    [(Tuple elems)
+      (walk-template-type-list!
+        state
+        (& (tc.tc-context-type-list (walk-context state) elems))
+        cursor
+        search-limit)]
+    [(or (Array elem _) (DynArray elem) (Box elem) (Region _ elem) (Ref _ elem)
+         (MutRef _ elem))
+      (walk-template-type-id! state elem cursor search-limit)]
+    [(or (Enum name-id) (EnumArgs name-id _) (Struct name-id)
+         (StructArgs name-id _))
+      (walk-template-type-name! state name-id name-id cursor search-limit)]
+    [(Var name-id)
+      (let
+        [resolved-id : i64
+          (match (tc.tc-resolve-type (walk-context state) (deref ty))
+            [(or (Enum rid) (Struct rid)) rid]
+            [_ name-id])]
+        (walk-template-type-name! state name-id resolved-id cursor search-limit))]
+    [(VarArgs name-id _)
+      (let
+        [resolved-id : i64
+          (match (tc.tc-resolve-type (walk-context state) (deref ty))
+            [(or (EnumArgs rid _) (StructArgs rid _)) rid]
+            [_ name-id])]
+        (walk-template-type-name! state name-id resolved-id cursor search-limit))]
+    [(or (Ptr elem) (MutPtr elem) (Slice elem) (CFunc elem _)
+         (Invalidate _ elem))
+      (walk-template-type-id! state elem cursor search-limit)]
+    [_ unit]))
+
+(define (walk-template-type-id!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [ty-id : i64]
+  [cursor : (&mut cursor i64)]
+  [search-limit : i64])
+  (:cold) : unit
+  (walk-template-type!
+    state
+    (& (tc.tc-context-type-get (walk-context state) ty-id))
+    cursor
+    search-limit))
+
+(define (walk-template-type-list!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [types : (& ast.AstTypeList)]
+  [cursor : (&mut cursor i64)]
+  [search-limit : i64])
+  (:cold) : unit
+  (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+    (walk-template-type!
+      state
+      (&
+        (tc.tc-context-type-get
+          (walk-context state)
+          (ast.ast-type-list-get types index (ast.ast-type-id-fallback))))
+      cursor
+      search-limit)))
+
+(define (record-template-variant-owner-type!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [written : (& written str)]
+  [full-span : CompilerSemanticSpan])
+  (:cold) : unit
+  (let
+    [dot : i64 (last-dot-offset written)]
+    (when
+      (> dot 0)
+      (let
+        [prefix : String (string.substring written 0 dot)]
+        [prefix-id : i64 (ci.intern-borrowed (& prefix))]
+        [prefix-span : CompilerSemanticSpan
+          (span-before-last-dot state full-span written)]
+        [_ : bool
+          (record-type-name-use-at-resolved-span! state prefix-id prefix-span)]
+        unit))))
+
+(define (record-template-name-use-at-span!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [name-id : i64]
+  [span : CompilerSemanticSpan]
+  [call-head? : bool]
+  [access : CompilerSemanticAccess])
+  (:cold) : unit
+  (when (or state.generated (< span.start-byte 0)) (return unit))
+  (let
+    [ctx : tc.TcContext (walk-context state)]
+    [env : tc.TcTypeEnv (walk-env state)]
+    [macro-handle : i64
+      (if call-head?
+        (use-macro-handle ctx name-id)
+        (csym.compiler-symbols-missing-handle))]
+    (when
+      (csym.compiler-symbols-handle-found? macro-handle)
+      (let
+        [module-id : i64 (handle-module-id ctx macro-handle)]
+        [_ (record-item-use! state module-id name-id macro-handle span)]
+        (return unit)))
+    (let
+      [written : String (tc.tc-hygiene-name-text-id name-id)]
+      (match (tc.tc-source-name-lookup-key-with-field-check-lookup
+        ctx
+        env
+        (string.copy (& written))
+        name-id
+        false)
+        [(Ok _ lookup-id)
+          (match (use-handle ctx name-id lookup-id)
+            [(Some handle)
+              (let
+                [module-id : i64 (handle-module-id ctx handle)]
+                [handle-kind : i64 (csym.compiler-symbol-handle-kind handle)]
+                [component-only : bool
+                  (or
+                    (= handle-kind (csym.compiler-symbol-kind-defstruct))
+                    (= handle-kind (csym.compiler-symbol-kind-defenum))
+                    (= handle-kind (csym.compiler-symbol-kind-enum-variant)))]
+                [use-span : CompilerSemanticSpan
+                  (if component-only
+                    (span-last-dot-component state (span-copy span) (& written))
+                    (span-copy span))]
+                (when
+                  (and
+                    (= handle-kind (csym.compiler-symbol-kind-defstruct))
+                    (not (member-visible? ctx handle -1)))
+                  (return unit))
+                (if (= handle-kind (csym.compiler-symbol-kind-enum-variant))
+                  (begin
+                    (record-template-variant-owner-type! state (& written) span)
+                    (record-variant-use! state lookup-id handle use-span access))
+                  (let
+                    [decl : ast.AstDecl (handle-decl ctx handle)]
+                    (match (decl-symbol decl)
+                      [(Some decl-name-id kind)
+                        (let
+                          [decl-ctx : tc.TcContext
+                            (tc.tc-context-with-module-id
+                              ctx
+                              (tc.macro-decl-module-display module-id)
+                              module-id)]
+                          [display-name : String
+                            (tc.tc-env-key-name-text-for-session
+                              (tc.tc-context-structural-session ctx)
+                              decl-name-id)]
+                          [type-text : String
+                            (match (tc.tc-lookup-visible-id ctx env lookup-id)
+                              [(Ok ty) (tc.tc-type-render ty)]
+                              [(Err _)
+                                (decl-type
+                                  decl-ctx
+                                  env
+                                  decl
+                                  kind
+                                  decl-name-id
+                                  display-name)])]
+                          (compiler-semantic-record-vec-push!
+                            (&mut state.records)
+                            (walk-record
+                              state
+                              (CompilerSemanticSymbolId
+                                module-id
+                                (csym.compiler-symbol-handle-index handle)
+                                -1)
+                              Use
+                              access
+                              kind
+                              (string.copy (& display-name))
+                              (string.copy (& type-text))
+                              use-span)))]
+                      [(None) unit]))))]
+            [(None) unit])]
+        [(Err _)
+          (let
+            [_ : bool
+              (record-type-name-use-at-resolved-span! state name-id span)]
+            unit)]))))
+
+(define (record-template-name-use!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [name-id : i64]
+  [maybe-span : CompilerSemanticMaybeSpan]
+  [call-head? : bool]
+  [access : CompilerSemanticAccess])
+  (:cold) : unit
+  (match maybe-span
+    [(None) unit]
+    [(Some origin)
+      (when
+        (not (string.eq state.source ""))
+        (record-template-name-use-at-span!
+          state
+          name-id
+          (compiler-semantic-use-span-from-origin
+            state.path
+            state.source
+            (& state.line-starts)
+            origin)
+          call-head?
+          access))]))
+
+(define (template-var-type
+  [state : (& state CompilerSemanticWalkState)]
+  [template-scope : CompilerSemanticTemplateScope]
+  [name-id : i64])
+  (:cold) : ast.AstMaybeType
+  (let
+    [local-index : i64 (template-binding-lookup state template-scope name-id)]
+    (if (>= local-index 0)
+      (array-ref state.template-bindings.items local-index).maybe-ty
+      (match (tc.tc-lookup-visible-id
+        (walk-context state)
+        (walk-env state)
+        name-id)
+        [(Ok ty) (Some ty)]
+        [(Err _) No]))))
+
+(define (template-expr-struct-name
+  [state : (& state CompilerSemanticWalkState)]
+  [macro-env : tc.TcTypeEnv]
+  [template-scope : CompilerSemanticTemplateScope]
+  [target-id : i64])
+  (:cold) : i64
+  (if (< target-id 0)
+    -1
+    (let
+      [spanned : i64 (ast.ast-expr-span-wrapper-inner target-id)]
+      (if (>= spanned 0)
+        (template-expr-struct-name state macro-env template-scope spanned)
+        (match (ast.ast-node-get target-id)
+          [(MacroExpansion inner-id _ _)
+            (template-expr-struct-name state macro-env template-scope inner-id)]
+          [(Unquote inner-id)
+            (match (tc.tc-expr-id (walk-context state) macro-env inner-id)
+              [(Ok ty) (struct-name-for-type state (& ty))]
+              [(Err _) -1])]
+          [(Var name-id)
+            (match (template-var-type state template-scope name-id)
+              [(Some ty) (struct-name-for-type state (& ty))]
+              [(No) -1])]
+          [(Ann _ ty-id)
+            (struct-name-for-type
+              state
+              (& (tc.tc-context-type-get (walk-context state) ty-id)))]
+          [(StructGet inner-target inner-field)
+            (let
+              [parent-struct : i64
+                (template-expr-struct-name
+                  state
+                  macro-env
+                  template-scope
+                  inner-target)]
+              (if (< parent-struct 0)
+                -1
+                (match (tc.tc-struct-field-type-id
+                  (walk-context state)
+                  parent-struct
+                  inner-field)
+                  [(Ok field-ty) (struct-name-for-type state (& field-ty))]
+                  [(Err _) -1])))]
+          [_ -1])))))
+
+(define (record-template-dotted-field-use!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [template-scope : CompilerSemanticTemplateScope]
+  [source-name-id : i64]
+  [maybe-span : CompilerSemanticMaybeSpan]
+  [last-access : CompilerSemanticAccess])
+  (:cold) : bool
+  (if (or state.generated (string.eq state.source ""))
+    false
+    (let
+      [session : cis.InternStructuralSessionHandle
+        (tc.tc-context-structural-session (walk-context state))]
+      [written-id : i64 (tc.tc-dotted-name-source-id session source-name-id)]
+      (if (or
+        (< written-id 0)
+        (>= written-id (ci.intern-capacity))
+        (< (ci.intern-first-dot written-id) 0))
+        false
+        (match maybe-span
+          [(None) false]
+          [(Some origin)
+            (let
+              [root-source-id : i64 (ci.intern-leading-dot-id written-id)]
+              [remaining-id : i64 (ci.intern-dotted-tail-id written-id)]
+              [depth : i64 (dotted-field-count remaining-id)]
+              (if (or (< root-source-id 0) (< remaining-id 0) (< depth 1))
+                false
+                (match (template-var-type state template-scope root-source-id)
+                  [(No) false]
+                  [(Some first-ty)
+                    (if (< (struct-name-for-type state (& first-ty)) 0)
+                      false
+                      (let
+                        [fields : (__tl_dyn-array i64)
+                          (__tl_make-array i64 depth)]
+                        [next-remaining : i64 remaining-id]
+                        [recv-text : String (ci.intern-str root-source-id)]
+                        [expected-len : i64 (string.string-length recv-text)]
+                        (for [fill (iterator.range 0 depth)]
+                          (let
+                            [tail-id : i64
+                              (ci.intern-dotted-tail-id next-remaining)]
+                            [field : i64
+                              (if (>= tail-id 0)
+                                (ci.intern-leading-dot-id next-remaining)
+                                next-remaining)]
+                            (set! (array-ref fields fill) field)
+                            (set!
+                              expected-len
+                              (+
+                                expected-len
+                                1
+                                (string.string-length (ci.intern-str field))))
+                            (set! next-remaining tail-id)))
+                        (let
+                          [full-span : CompilerSemanticSpan
+                            (compiler-semantic-use-span-from-origin
+                              state.path
+                              state.source
+                              (& state.line-starts)
+                              origin)]
+                          [start : i64 full-span.start-byte]
+                          [end : i64 full-span.end-byte]
+                          [token-origin : ast.AstSourceSpan full-span.source]
+                          (if (or
+                            (< start 0)
+                            (!= expected-len (- end start))
+                            (not
+                              (string.eq
+                                (&
+                                  (string.substring
+                                    state.source
+                                    start
+                                    (- end start)))
+                                (& (ci.intern-str written-id)))))
+                            false
+                            (begin
+                              (when
+                                (<
+                                  (template-binding-lookup
+                                    state
+                                    template-scope
+                                    root-source-id)
+                                  0)
+                                (record-template-name-use-at-span!
+                                  state
+                                  root-source-id
+                                  (dotted-component-span
+                                    state
+                                    token-origin
+                                    start
+                                    (+ start (string.string-length recv-text))
+                                    0)
+                                  false
+                                  Read))
+                              (let
+                                [current-ty : ast.AstType first-ty]
+                                [field-index : i64 0]
+                                [cursor : i64
+                                  (+ start (string.string-length recv-text))]
+                                [stop : bool false]
+                                (while (and (not stop) (< field-index depth))
+                                  (let
+                                    [field-id : i64
+                                      (array-ref fields field-index)]
+                                    [field-text : String
+                                      (tc.tc-env-key-name-text-for-session
+                                        (tc.tc-context-structural-session
+                                          (walk-context state))
+                                        field-id)]
+                                    [struct-name-id : i64
+                                      (struct-name-for-type state current-ty)]
+                                    [field-start : i64 (+ cursor 1)]
+                                    [field-end : i64
+                                      (+
+                                        field-start
+                                        (string.string-length field-text))]
+                                    (if (< struct-name-id 0)
+                                      (set! stop true)
+                                      (begin
+                                        (when
+                                          (not
+                                            (record-field-use!
+                                              state
+                                              struct-name-id
+                                              field-id
+                                              (FieldSpan
+                                                (dotted-component-span
+                                                  state
+                                                  token-origin
+                                                  field-start
+                                                  field-end
+                                                  (- field-start start)))
+                                              (if (= field-index (- depth 1))
+                                                last-access
+                                                Read)))
+                                          (set! stop true))
+                                        (if (and
+                                          (not stop)
+                                          (< field-index (- depth 1)))
+                                          (match (tc.tc-struct-field-type-id
+                                            (walk-context state)
+                                            struct-name-id
+                                            field-id)
+                                            [(Ok next-ty)
+                                              (set! current-ty next-ty)]
+                                            [(Err _) (set! stop true)])
+                                          unit)
+                                        (set! cursor field-end)
+                                        (+= field-index 1))))))
+                              true)))))])))])))))
+
+(define (record-template-struct-field-use!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [macro-env : tc.TcTypeEnv]
+  [template-scope : CompilerSemanticTemplateScope]
+  [target-id : i64]
+  [field-name-id : i64]
+  [maybe-span : CompilerSemanticMaybeSpan]
+  [access : CompilerSemanticAccess])
+  (:cold) : unit
+  (when
+    (or
+      state.generated
+      (string.eq state.source "")
+      (ast.ast-tuple-set-field-id? field-name-id))
+    (return unit))
+  (let
+    [struct-name-id : i64
+      (template-expr-struct-name state macro-env template-scope target-id)]
+    (when
+      (>= struct-name-id 0)
+      (let
+        [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
+        [form-end : i64
+          (maybe-span-offset
+            state
+            maybe-span
+            (string.string-length state.source)
+            true)]
+        [search-start : i64 (expr-offset state target-id form-start true)]
+        [field-text : String
+          (tc.tc-env-key-name-text-for-session
+            (tc.tc-context-structural-session (walk-context state))
+            field-name-id)]
+        [span : CompilerSemanticSpan
+          (name-span-in-range
+            state.path
+            state.source
+            (& state.line-starts)
+            (& field-text)
+            search-start
+            form-end)]
+        (when
+          (>= span.start-byte 0)
+          (let
+            [_ : bool
+              (record-field-use!
+                state
+                struct-name-id
+                field-name-id
+                (FieldSpan span)
+                access)]
+            unit))))))
+
+(define (record-template-variant-pattern!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [name-id : i64]
+  [cursor : (&mut cursor i64)]
+  [search-limit : i64])
+  (:cold) : bool
+  (if (or state.generated (string.eq state.source ""))
+    false
+    (let
+      [ctx : tc.TcContext (walk-context state)]
+      [written : String (tc.tc-hygiene-name-text-id name-id)]
+      [variant-handle : i64
+        (match (tc.tc-dotted-alias-variant-handle ctx name-id)
+          [(Some h) h]
+          [(None)
+            (match (tc.tc-source-name-lookup-key-with-field-check-lookup
+              ctx
+              (walk-env state)
+              (string.copy (& written))
+              name-id
+              false)
+              [(Ok _ lookup-id)
+                (match (use-handle ctx name-id lookup-id)
+                  [(Some h)
+                    (if (=
+                      (csym.compiler-symbol-handle-kind h)
+                      (csym.compiler-symbol-kind-enum-variant))
+                      h
+                      (csym.compiler-symbols-missing-handle))]
+                  [(None) (csym.compiler-symbols-missing-handle)])]
+              [(Err _) (csym.compiler-symbols-missing-handle)])])]
+      (if (not (csym.compiler-symbols-handle-found? variant-handle))
+        false
+        (let
+          [span : CompilerSemanticSpan
+            (name-span-in-range
+              state.path
+              state.source
+              (& state.line-starts)
+              (& written)
+              (deref cursor)
+              search-limit)]
+          (if (< span.start-byte 0)
+            false
+            (begin
+              (set! (deref cursor) span.end-byte)
+              (record-template-variant-owner-type!
+                state
+                (& written)
+                (span-copy span))
+              (record-variant-use!
+                state
+                name-id
+                variant-handle
+                (span-last-dot-component state span (& written))
+                Read)
+              true)))))))
+
+(define (walk-template-pattern-list!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [template-scope : CompilerSemanticTemplateScope]
+  [patterns : ast.AstPatternList]
+  [cursor : (&mut cursor i64)]
+  [search-limit : i64])
+  (:cold) : CompilerSemanticTemplateScope
+  (let
+    [next-scope : CompilerSemanticTemplateScope template-scope]
+    (for [index (iterator.range 0 (ast.ast-pattern-list-len (& patterns)))]
+      (set!
+        next-scope
+        (walk-template-pattern!
+          state
+          next-scope
+          (ast.ast-pattern-list-get
+            (& patterns)
+            index
+            (ast.ast-pattern-fallback))
+          cursor
+          search-limit)))
+    next-scope))
+
+(define (walk-template-pattern!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [template-scope : CompilerSemanticTemplateScope]
+  [pattern : ast.AstPattern]
+  [cursor : (&mut cursor i64)]
+  [search-limit : i64])
+  (:cold) : CompilerSemanticTemplateScope
+  (match pattern
+    [(Var name maybe-ty)
+      (match (& maybe-ty)
+        [(Some ty)
+          (let
+            [name-text : String
+              (tc.tc-env-key-name-text-for-session
+                (tc.tc-context-structural-session (walk-context state))
+                name)]
+            [name-span : CompilerSemanticSpan
+              (name-span-in-range
+                state.path
+                state.source
+                (& state.line-starts)
+                (& name-text)
+                (deref cursor)
+                search-limit)]
+            (when
+              (>= name-span.end-byte 0)
+              (set! (deref cursor) name-span.end-byte))
+            (walk-template-type! state ty cursor search-limit)
+            (template-binding-push! state template-scope name maybe-ty))]
+        [(No)
+          (if (and
+            (ci.intern-renderable-id? name)
+            (>= (ci.intern-first-dot name) 0)
+            (record-template-variant-pattern! state name cursor search-limit))
+            template-scope
+            (template-binding-push! state template-scope name No))])]
+    [(Binding name) (template-binding-push! state template-scope name No)]
+    [(Variant name items)
+      (let
+        [_ : bool
+          (record-template-variant-pattern! state name cursor search-limit)]
+        (walk-template-pattern-list!
+          state
+          template-scope
+          (deref items)
+          cursor
+          search-limit))]
+    [(or (Tuple items) (Array items) (Slice items _) (Fields items)
+         (Field _ items) (Or items))
+      (walk-template-pattern-list!
+        state
+        template-scope
+        (deref items)
+        cursor
+        search-limit)]
+    [_ template-scope]))
+
+(define (walk-quasiquote-expr-list!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [macro-scope : CompilerSemanticBindingSnapshot]
+  [macro-env : tc.TcTypeEnv]
+  [template-scope : CompilerSemanticTemplateScope]
+  [qq-depth : i64]
+  [items : ast.AstExprList])
+  (:cold) : unit
+  (for [index (iterator.range 0 (ast.ast-expr-list-len (& items)))]
+    (walk-quasiquote-node-at!
+      state
+      macro-scope
+      macro-env
+      template-scope
+      qq-depth
+      (ast.ast-expr-list-get (& items) index 0)
+      None
+      false)))
+
+(define (walk-quasiquote-child!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [macro-scope : CompilerSemanticBindingSnapshot]
+  [macro-env : tc.TcTypeEnv]
+  [template-scope : CompilerSemanticTemplateScope]
+  [qq-depth : i64]
+  [_form-start : i64]
+  [_form-end : i64]
+  [node-id : i64])
+  (:cold) : unit
+  (walk-quasiquote-node-at!
+    state
+    macro-scope
+    macro-env
+    template-scope
+    qq-depth
+    node-id
+    None
+    false))
+
+(define (walk-quasiquote-child-type-id!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [_macro-scope : CompilerSemanticBindingSnapshot]
+  [_macro-env : tc.TcTypeEnv]
+  [_template-scope : CompilerSemanticTemplateScope]
+  [_qq-depth : i64]
+  [form-start : i64]
+  [form-end : i64]
+  [ty-id : i64])
+  (:cold) : unit
+  (let
+    [cursor : i64 (form-head-end state.source form-start)]
+    (walk-template-type-id! state ty-id (&mut cursor) form-end)))
+
+(define (walk-quasiquote-child-type!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [_macro-scope : CompilerSemanticBindingSnapshot]
+  [_macro-env : tc.TcTypeEnv]
+  [_template-scope : CompilerSemanticTemplateScope]
+  [_qq-depth : i64]
+  [form-start : i64]
+  [form-end : i64]
+  [ty : ast.AstType])
+  (:cold) : unit
+  (let
+    [cursor : i64 (form-head-end state.source form-start)]
+    (walk-template-type! state (& ty) (&mut cursor) form-end)))
+
+(define (walk-quasiquote-node-at!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [macro-scope : CompilerSemanticBindingSnapshot]
+  [macro-env : tc.TcTypeEnv]
+  [template-scope : CompilerSemanticTemplateScope]
+  [qq-depth : i64]
+  [node-id : i64]
+  [maybe-span : CompilerSemanticMaybeSpan]
+  [call-head? : bool])
+  (:cold) : unit
+  (when (< node-id 0) (return unit))
+  (let
+    [spanned : i64 (ast.ast-expr-span-wrapper-inner node-id)]
+    [ctx : tc.TcContext (walk-context state)]
+    [maybe-span : CompilerSemanticMaybeSpan
+      (match (ast.ast-node-pool-context-expr-direct-span
+        (tc.tc-context-pools-ref (& ctx))
+        node-id)
+        [(Some span) (Some span)]
+        [(No) maybe-span])]
+    (if (>= spanned 0)
+      (walk-quasiquote-node-at!
+        state
+        macro-scope
+        macro-env
+        template-scope
+        qq-depth
+        spanned
+        maybe-span
+        call-head?)
+      (match (ast.ast-node-get node-id)
+        [(MacroExpansion inner-id _ _)
+          (walk-quasiquote-node-at!
+            state
+            macro-scope
+            macro-env
+            template-scope
+            qq-depth
+            inner-id
+            maybe-span
+            call-head?)]
+        [(or (Unquote inner) (UnquoteSplicing inner))
+          (if (<= qq-depth 1)
+            (walk-node! state macro-scope macro-env inner)
+            (walk-quasiquote-node-at!
+              state
+              macro-scope
+              macro-env
+              template-scope
+              (- qq-depth 1)
+              inner
+              None
+              false))]
+        [(Quasiquote inner)
+          (walk-quasiquote-node-at!
+            state
+            macro-scope
+            macro-env
+            template-scope
+            (+ qq-depth 1)
+            inner
+            None
+            false)]
+        [(or (Quote _) (Replace _ _) (ForOwnedState _) (ForOwnedStep _)) unit]
+        [(Call callee args)
+          (walk-quasiquote-node-at!
+            state
+            macro-scope
+            macro-env
+            template-scope
+            qq-depth
+            callee
+            None
+            true)
+          (walk-quasiquote-expr-list!
+            state
+            macro-scope
+            macro-env
+            template-scope
+            qq-depth
+            args)]
+        [(Var name-id)
+          (when
+            (< (template-binding-lookup state template-scope name-id) 0)
+            (unless
+              (record-template-dotted-field-use!
+                state
+                template-scope
+                name-id
+                maybe-span
+                Read)
+              (record-template-name-use!
+                state
+                name-id
+                maybe-span
+                call-head?
+                Read)))]
+        [(Set name-id value-id)
+          (let
+            [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
+            [value-start : i64
+              (expr-offset
+                state
+                value-id
+                (string.string-length state.source)
+                false)]
+            [name-text : String
+              (tc.tc-env-key-name-text-for-session
+                (tc.tc-context-structural-session (walk-context state))
+                name-id)]
+            [preferred-span : CompilerSemanticSpan
+              (name-span-in-range
+                state.path
+                state.source
+                (& state.line-starts)
+                (& name-text)
+                (form-head-end state.source form-start)
+                value-start)]
+            [target-span : CompilerSemanticSpan
+              (if (>= preferred-span.start-byte 0)
+                preferred-span
+                (name-span-in-range
+                  state.path
+                  state.source
+                  (& state.line-starts)
+                  (& name-text)
+                  form-start
+                  value-start))]
+            (when
+              (< (template-binding-lookup state template-scope name-id) 0)
+              (let
+                [target-maybe : CompilerSemanticMaybeSpan
+                  (if (>= target-span.start-byte 0)
+                    (Some target-span.source)
+                    None)]
+                (unless
+                  (record-template-dotted-field-use!
+                    state
+                    template-scope
+                    name-id
+                    target-maybe
+                    Write)
+                  (record-template-name-use-at-span!
+                    state
+                    name-id
+                    target-span
+                    false
+                    Write))))
+            (walk-quasiquote-node-at!
+              state
+              macro-scope
+              macro-env
+              template-scope
+              qq-depth
+              value-id
+              None
+              false))]
+        [(Let payload)
+          (match (__tl-box-place payload)
+            [(Let bindings body-id)
+              (let
+                [next-scope : CompilerSemanticTemplateScope template-scope]
+                [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
+                [cursor : i64 (form-head-end state.source form-start)]
+                [body-start : i64
+                  (expr-offset
+                    state
+                    body-id
+                    (string.string-length state.source)
+                    false)]
+                (for [index
+                  (iterator.range 0 (ast.ast-let-binding-list-len (& bindings)))]
+                  (match (ast.ast-let-binding-list-get
+                    (& bindings)
+                    index
+                    (ast.ast-let-binding-fallback))
+                    [(Binding name maybe-ty init-id)
+                      (let
+                        [init-start : i64
+                          (expr-offset state init-id body-start false)]
+                        [name-text : String
+                          (tc.tc-env-key-name-text-for-session
+                            (tc.tc-context-structural-session
+                              (walk-context state))
+                            name)]
+                        [name-span : CompilerSemanticSpan
+                          (name-span-in-range
+                            state.path
+                            state.source
+                            (& state.line-starts)
+                            (& name-text)
+                            cursor
+                            init-start)]
+                        [ty-cursor : i64
+                          (if (>= name-span.end-byte 0)
+                            name-span.end-byte
+                            cursor)]
+                        (match (& maybe-ty)
+                          [(Some ty)
+                            (walk-template-type!
+                              state
+                              ty
+                              (&mut ty-cursor)
+                              init-start)]
+                          [(No) unit])
+                        (walk-quasiquote-node-at!
+                          state
+                          macro-scope
+                          macro-env
+                          next-scope
+                          qq-depth
+                          init-id
+                          None
+                          false)
+                        (set!
+                          next-scope
+                          (template-binding-push!
+                            state
+                            next-scope
+                            name
+                            maybe-ty))
+                        (set!
+                          cursor
+                          (expr-visibility-end-offset state init-id ty-cursor)))]))
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  next-scope
+                  qq-depth
+                  body-id
+                  None
+                  false))])]
+        [(Lambda payload)
+          (match (__tl-box-place payload)
+            [(Lambda params maybe-ret body-id)
+              (let
+                [next-scope : CompilerSemanticTemplateScope template-scope]
+                [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
+                [cursor : i64 (form-head-end state.source form-start)]
+                [body-start : i64
+                  (expr-offset
+                    state
+                    body-id
+                    (string.string-length state.source)
+                    false)]
+                (for [index
+                  (iterator.range 0 (ast.ast-param-list-len (& params)))]
+                  (match (ast.ast-param-list-get
+                    (& params)
+                    index
+                    (ast.ast-param-fallback))
+                    [(Param pname pty _)
+                      (let
+                        [name-text : String
+                          (tc.tc-env-key-name-text-for-session
+                            (tc.tc-context-structural-session
+                              (walk-context state))
+                            pname)]
+                        [name-span : CompilerSemanticSpan
+                          (name-span-in-range
+                            state.path
+                            state.source
+                            (& state.line-starts)
+                            (& name-text)
+                            cursor
+                            body-start)]
+                        (when
+                          (>= name-span.end-byte 0)
+                          (set! cursor name-span.end-byte))
+                        (walk-template-type!
+                          state
+                          (& pty)
+                          (&mut cursor)
+                          body-start)
+                        (set!
+                          next-scope
+                          (template-binding-push!
+                            state
+                            next-scope
+                            pname
+                            (Some pty)))
+                        (set!
+                          cursor
+                          (binding-clause-end state.source cursor body-start)))]))
+                (match (& maybe-ret)
+                  [(Some ret)
+                    (walk-template-type! state ret (&mut cursor) body-start)]
+                  [(No) unit])
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  next-scope
+                  qq-depth
+                  body-id
+                  None
+                  false))])]
+        [(Match payload)
+          (match (__tl-box-place payload)
+            [(Match scrutinee arms)
+              (walk-quasiquote-node-at!
+                state
+                macro-scope
+                macro-env
+                template-scope
+                qq-depth
+                scrutinee
+                None
+                false)
+              (let
+                [cursor : i64
+                  (expr-visibility-end-offset
+                    state
+                    scrutinee
+                    (maybe-span-offset state maybe-span 0 false))]
+                (for [index
+                  (iterator.range 0 (ast.ast-match-arm-list-len (& arms)))]
+                  (match (ast.ast-match-arm-list-get
+                    (& arms)
+                    index
+                    (ast.ast-match-arm-fallback))
+                    [(Arm pattern body-id)
+                      (let
+                        [source-body : i64
+                          (match-body-source-expr-id (& ctx) body-id)]
+                        [body-start : i64
+                          (expr-offset
+                            state
+                            source-body
+                            (string.string-length state.source)
+                            false)]
+                        [arm-scope : CompilerSemanticTemplateScope
+                          (walk-template-pattern!
+                            state
+                            template-scope
+                            pattern
+                            (&mut cursor)
+                            body-start)]
+                        (walk-quasiquote-node-at!
+                          state
+                          macro-scope
+                          macro-env
+                          arm-scope
+                          qq-depth
+                          body-id
+                          None
+                          false)
+                        (set!
+                          cursor
+                          (expr-visibility-end-offset
+                            state
+                            source-body
+                            body-start)))])))])]
+        [(Foreach payload)
+          (match (__tl-box-place payload)
+            [(Foreach name index-ty start-id end-id body-id)
+              (let
+                [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
+                [cursor : i64 (form-head-end state.source form-start)]
+                [first-start : i64
+                  (expr-offset
+                    state
+                    start-id
+                    (string.string-length state.source)
+                    false)]
+                (walk-template-type!
+                  state
+                  (& index-ty)
+                  (&mut cursor)
+                  first-start)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  start-id
+                  None
+                  false)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  end-id
+                  None
+                  false)
+                (let
+                  [body-scope : CompilerSemanticTemplateScope
+                    (template-binding-push!
+                      state
+                      template-scope
+                      name
+                      (Some index-ty))]
+                  (walk-quasiquote-node-at!
+                    state
+                    macro-scope
+                    macro-env
+                    body-scope
+                    qq-depth
+                    body-id
+                    None
+                    false)))]
+            [(Foreach2
+                outer
+                outer-ty
+                outer-start
+                outer-end
+                inner
+                inner-ty
+                inner-start
+                inner-end
+                body-id)
+              (let
+                [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
+                [cursor : i64 (form-head-end state.source form-start)]
+                [outer-start-pos : i64
+                  (expr-offset
+                    state
+                    outer-start
+                    (string.string-length state.source)
+                    false)]
+                [inner-start-pos : i64
+                  (expr-offset
+                    state
+                    inner-start
+                    (string.string-length state.source)
+                    false)]
+                (walk-template-type!
+                  state
+                  (& outer-ty)
+                  (&mut cursor)
+                  outer-start-pos)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  outer-start
+                  None
+                  false)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  outer-end
+                  None
+                  false)
+                (set! cursor (expr-offset state outer-end outer-start-pos true))
+                (walk-template-type!
+                  state
+                  (& inner-ty)
+                  (&mut cursor)
+                  inner-start-pos)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  inner-start
+                  None
+                  false)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  inner-end
+                  None
+                  false)
+                (let
+                  [outer-scope : CompilerSemanticTemplateScope
+                    (template-binding-push!
+                      state
+                      template-scope
+                      outer
+                      (Some outer-ty))]
+                  [inner-scope : CompilerSemanticTemplateScope
+                    (template-binding-push!
+                      state
+                      outer-scope
+                      inner
+                      (Some inner-ty))]
+                  (walk-quasiquote-node-at!
+                    state
+                    macro-scope
+                    macro-env
+                    inner-scope
+                    qq-depth
+                    body-id
+                    None
+                    false)))])]
+        [(ForeachActive lane body-id)
+          (let
+            [body-scope : CompilerSemanticTemplateScope
+              (template-binding-push! state template-scope lane No)]
+            (walk-quasiquote-node-at!
+              state
+              macro-scope
+              macro-env
+              body-scope
+              qq-depth
+              body-id
+              None
+              false))]
+        [(SpmdReduce payload)
+          (match (__tl-box-place payload)
+            [(Reduce _ index index-ty start-id end-id init-id value-id)
+              (let
+                [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
+                [cursor : i64 (form-head-end state.source form-start)]
+                [first-start : i64
+                  (expr-offset
+                    state
+                    start-id
+                    (string.string-length state.source)
+                    false)]
+                (walk-template-type!
+                  state
+                  (& index-ty)
+                  (&mut cursor)
+                  first-start)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  start-id
+                  None
+                  false)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  end-id
+                  None
+                  false)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  init-id
+                  None
+                  false)
+                (let
+                  [body-scope : CompilerSemanticTemplateScope
+                    (template-binding-push!
+                      state
+                      template-scope
+                      index
+                      (Some index-ty))]
+                  (walk-quasiquote-node-at!
+                    state
+                    macro-scope
+                    macro-env
+                    body-scope
+                    qq-depth
+                    value-id
+                    None
+                    false)))])]
+        [(SpmdScan payload)
+          (match (__tl-box-place payload)
+            [(Scan
+                _
+                index
+                index-ty
+                start-id
+                end-id
+                prefix
+                prefix-ty
+                init-id
+                value-id
+                body-id)
+              (let
+                [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
+                [cursor : i64 (form-head-end state.source form-start)]
+                [first-start : i64
+                  (expr-offset
+                    state
+                    start-id
+                    (string.string-length state.source)
+                    false)]
+                [init-start : i64
+                  (expr-offset
+                    state
+                    init-id
+                    (string.string-length state.source)
+                    false)]
+                (walk-template-type!
+                  state
+                  (& index-ty)
+                  (&mut cursor)
+                  first-start)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  start-id
+                  None
+                  false)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  end-id
+                  None
+                  false)
+                (set! cursor (expr-offset state end-id first-start true))
+                (walk-template-type!
+                  state
+                  (& prefix-ty)
+                  (&mut cursor)
+                  init-start)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  init-id
+                  None
+                  false)
+                (let
+                  [idx-scope : CompilerSemanticTemplateScope
+                    (template-binding-push!
+                      state
+                      template-scope
+                      index
+                      (Some index-ty))]
+                  [body-scope : CompilerSemanticTemplateScope
+                    (template-binding-push!
+                      state
+                      idx-scope
+                      prefix
+                      (Some prefix-ty))]
+                  (walk-quasiquote-node-at!
+                    state
+                    macro-scope
+                    macro-env
+                    idx-scope
+                    qq-depth
+                    value-id
+                    None
+                    false)
+                  (walk-quasiquote-node-at!
+                    state
+                    macro-scope
+                    macro-env
+                    body-scope
+                    qq-depth
+                    body-id
+                    None
+                    false)))])]
+        [(SpmdCompact payload)
+          (match (__tl-box-place payload)
+            [(Compact
+                index
+                index-ty
+                start-id
+                end-id
+                slot
+                slot-ty
+                init-id
+                keep-id
+                body-id)
+              (let
+                [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
+                [cursor : i64 (form-head-end state.source form-start)]
+                [first-start : i64
+                  (expr-offset
+                    state
+                    start-id
+                    (string.string-length state.source)
+                    false)]
+                [init-start : i64
+                  (expr-offset
+                    state
+                    init-id
+                    (string.string-length state.source)
+                    false)]
+                (walk-template-type!
+                  state
+                  (& index-ty)
+                  (&mut cursor)
+                  first-start)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  start-id
+                  None
+                  false)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  end-id
+                  None
+                  false)
+                (set! cursor (expr-offset state end-id first-start true))
+                (walk-template-type! state (& slot-ty) (&mut cursor) init-start)
+                (walk-quasiquote-node-at!
+                  state
+                  macro-scope
+                  macro-env
+                  template-scope
+                  qq-depth
+                  init-id
+                  None
+                  false)
+                (let
+                  [idx-scope : CompilerSemanticTemplateScope
+                    (template-binding-push!
+                      state
+                      template-scope
+                      index
+                      (Some index-ty))]
+                  [body-scope : CompilerSemanticTemplateScope
+                    (template-binding-push! state idx-scope slot (Some slot-ty))]
+                  (walk-quasiquote-node-at!
+                    state
+                    macro-scope
+                    macro-env
+                    idx-scope
+                    qq-depth
+                    keep-id
+                    None
+                    false)
+                  (walk-quasiquote-node-at!
+                    state
+                    macro-scope
+                    macro-env
+                    body-scope
+                    qq-depth
+                    body-id
+                    None
+                    false)))])]
+        [(WithResource payload)
+          (match (__tl-box-place payload)
+            [(WithResource bindings body)
+              (let
+                [next-scope : CompilerSemanticTemplateScope template-scope]
+                (for [index
+                  (iterator.range
+                    0
+                    (ast.ast-resource-binding-list-len (& bindings)))]
+                  (match (ast.ast-resource-binding-list-get
+                    (& bindings)
+                    index
+                    (ast.ast-resource-binding-fallback))
+                    [(Binding name init cleanup _)
+                      (walk-quasiquote-node-at!
+                        state
+                        macro-scope
+                        macro-env
+                        next-scope
+                        qq-depth
+                        cleanup
+                        None
+                        false)
+                      (walk-quasiquote-node-at!
+                        state
+                        macro-scope
+                        macro-env
+                        next-scope
+                        qq-depth
+                        init
+                        None
+                        false)
+                      (set!
+                        next-scope
+                        (template-binding-push! state next-scope name No))]))
+                (walk-quasiquote-expr-list!
+                  state
+                  macro-scope
+                  macro-env
+                  next-scope
+                  qq-depth
+                  body))])]
+        [(StructGet target field)
+          (walk-quasiquote-node-at!
+            state
+            macro-scope
+            macro-env
+            template-scope
+            qq-depth
+            target
+            None
+            false)
+          (record-template-struct-field-use!
+            state
+            macro-env
+            template-scope
+            target
+            field
+            maybe-span
+            Read)]
+        [(StructSet target field value)
+          (walk-quasiquote-node-at!
+            state
+            macro-scope
+            macro-env
+            template-scope
+            qq-depth
+            target
+            None
+            false)
+          (record-template-struct-field-use!
+            state
+            macro-env
+            template-scope
+            target
+            field
+            maybe-span
+            Write)
+          (walk-quasiquote-node-at!
+            state
+            macro-scope
+            macro-env
+            template-scope
+            qq-depth
+            value
+            None
+            false)]
+        [(or (Ann inner ty-id) (Cast inner ty-id) (PtrCast inner ty-id)
+             (IntToPtr inner ty-id))
+          (walk-quasiquote-node-at!
+            state
+            macro-scope
+            macro-env
+            template-scope
+            qq-depth
+            inner
+            None
+            false)
+          (let
+            [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
+            [form-end : i64
+              (maybe-span-offset
+                state
+                maybe-span
+                (string.string-length state.source)
+                true)]
+            [cursor : i64 (expr-offset state inner form-start true)]
+            (walk-template-type-id! state ty-id (&mut cursor) form-end))]
+        [(or (PtrNull ty-id) (TypeLiteral ty-id))
+          (let
+            [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
+            [form-end : i64
+              (maybe-span-offset
+                state
+                maybe-span
+                (string.string-length state.source)
+                true)]
+            [cursor : i64 (form-head-end state.source form-start)]
+            (walk-template-type-id! state ty-id (&mut cursor) form-end))]
+        [_
+          (let
+            [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
+            [form-end : i64
+              (maybe-span-offset
+                state
+                maybe-span
+                (string.string-length state.source)
+                true)]
+            (ast.ast-expr-for-each-child
+              (ast.ast-node-get node-id)
+              walk-quasiquote-child!
+              walk-quasiquote-child-type-id!
+              walk-quasiquote-child-type!
+              ast.ast-child-unit
+              state
+              macro-scope
+              macro-env
+              template-scope
+              qq-depth
+              form-start
+              form-end))]))))
+
 (define (walk-quasiquote-node!
   [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [node-id : i64])
   (:cold) : unit
-  (match (ast.ast-node-get node-id)
-    [(or (Unquote inner) (UnquoteSplicing inner))
-      (walk-node! state scope env inner)]
-    ;; CTFE preserves a nested quasiquote wholesale. Its unquotes belong to
-    ;; the future quasiquote evaluation rather than the surrounding macro.
-    [(or (Quote _) (Quasiquote _) (Replace _ _) (ForOwnedState _)
-         (ForOwnedStep _))
-      unit]
-    ;; Template syntax: only expression children can hold an unquote.
-    [_
-      (ast.ast-expr-for-each-child
-        (ast.ast-node-get node-id)
-        walk-quasiquote-node!
-        ast.ast-child-unit
-        ast.ast-child-unit
-        ast.ast-child-unit
-        state
-        scope
-        env)]))
+  (let
+    [saved-len : i64 state.template-bindings.len]
+    (walk-quasiquote-node-at!
+      state
+      scope
+      env
+      (CompilerSemanticTemplateScope -1)
+      1
+      node-id
+      None
+      false)
+    (set! state.template-bindings.len saved-len)))
 
 (define (walk-let!
   [state : (&mut state CompilerSemanticWalkState)]
@@ -3667,22 +5656,53 @@
   [env : tc.TcTypeEnv]
   [target-id : i64]
   [field-name-id : i64]
+  [maybe-span : CompilerSemanticMaybeSpan]
   [access : CompilerSemanticAccess])
   (:cold) : unit
   (if (ast.ast-tuple-set-field-id? field-name-id)
     unit
-    (match (origin-take! state StructFieldUse)
-      [(None) unit]
-      [(Some origin)
-        (match (tc.tc-expr-id (walk-context state) env target-id)
-          [(Ok receiver-ty)
-            (record-field-use-for-type!
+    (let
+      [enclosing-span : CompilerSemanticMaybeSpan
+        (match maybe-span
+          [(None) None]
+          [(Some raw)
+            (if (and
+              (not (string.eq state.source ""))
+              (=
+                (ast.ast-source-span-start-line raw)
+                (ast.ast-source-span-end-line raw))
+              (<=
+                (ast.ast-source-span-end-col raw)
+                (+ (ast.ast-source-span-start-col raw) 1)))
+              (Some
+                (compiler-semantic-use-span-from-origin
+                  state.path
+                  state.source
+                  (& state.line-starts)
+                  raw).source)
+              maybe-span)])]
+      [matched-origin : CompilerSemanticMaybeOrigin
+        (match enclosing-span
+          [(Some enclosing)
+            (match (origin-take-struct-field-in-span!
               state
-              (tc.tc-resolve-type (walk-context state) receiver-ty)
               field-name-id
-              origin
-              access)]
-          [(Err _) unit])])))
+              enclosing)
+              [(Some origin) (Some origin)]
+              [(None) (origin-take-struct-field-by-name! state field-name-id)])]
+          [(None) (origin-take! state StructFieldUse)])]
+      (match matched-origin
+        [(None) unit]
+        [(Some origin)
+          (match (tc.tc-expr-id (walk-context state) env target-id)
+            [(Ok receiver-ty)
+              (record-field-use-for-type!
+                state
+                (tc.tc-resolve-type (walk-context state) receiver-ty)
+                field-name-id
+                origin
+                access)]
+            [(Err _) unit])]))))
 
 (define (record-variant-pattern-use!
   [state : (&mut state CompilerSemanticWalkState)]
@@ -4289,9 +6309,23 @@
       (>= written-id (ci.intern-capacity))
       (< (ci.intern-first-dot written-id) 0))
       None
-      (match (origin-take! state StructFieldUse)
-        [(Some origin) (Some origin.span)]
-        [(None) fallback]))))
+      (match fallback
+        [(Some raw)
+          (let
+            [expanded : ast.AstSourceSpan
+              (if (string.eq state.source "")
+                raw
+                (compiler-semantic-use-span-from-origin
+                  state.path
+                  state.source
+                  (& state.line-starts)
+                  raw).source)]
+            (origin-consume-struct-fields-in-span! state expanded)
+            (Some expanded))]
+        [(None)
+          (match (origin-take! state StructFieldUse)
+            [(Some origin) (Some origin.span)]
+            [(None) None])]))))
 
 ;; Dotted syntax is ambiguous until checked resolution: the parser records a
 ;; field candidate for both `value.field` and `module.value`. Only consume that
@@ -4393,7 +6427,11 @@
                 (if (or
                   (< depth 1)
                   (< recv-id 0)
-                  (!= expected-len (- end start)))
+                  (!= expected-len (- end start))
+                  (not
+                    (string.eq
+                      (& (string.substring state.source start (- end start)))
+                      (& (ci.intern-str written-id)))))
                   false
                   (begin
                     (record-name-use-span!
@@ -4468,6 +6506,81 @@
                                   (+= field-index 1))))))])
                     true))))))])))
 
+(define (walk-macro-type-arg-expr!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [node-id : i64]
+  [maybe-span : CompilerSemanticMaybeSpan])
+  (:cold) : unit
+  (when
+    (or
+      (< node-id 0)
+      (>= node-id (array-length state.visited-expr-ids))
+      (!= (array-ref state.visited-expr-ids node-id) 0))
+    (return unit))
+  (set! (array-ref state.visited-expr-ids node-id) 1)
+  (let
+    [spanned : i64 (ast.ast-expr-span-wrapper-inner node-id)]
+    [ctx : tc.TcContext (walk-context state)]
+    [maybe-span : CompilerSemanticMaybeSpan
+      (match (ast.ast-node-pool-context-expr-direct-span
+        (tc.tc-context-pools-ref (& ctx))
+        node-id)
+        [(Some span) (Some span)]
+        [(No) maybe-span])]
+    (if (>= spanned 0)
+      (walk-macro-type-arg-expr! state spanned maybe-span)
+      (match (ast.ast-node-get node-id)
+        [(MacroExpansion inner-id _ _)
+          (walk-macro-type-arg-expr! state inner-id maybe-span)]
+        [(Var name-id)
+          (let
+            [_ : bool (record-type-name-use-at-span! state name-id maybe-span)]
+            unit)]
+        [(Call callee args)
+          (walk-macro-type-arg-expr! state callee None)
+          (for [index (iterator.range 0 (ast.ast-expr-list-len (& args)))]
+            (walk-macro-type-arg-expr!
+              state
+              (ast.ast-expr-list-get (& args) index 0)
+              None))]
+        [(TypeLiteral ty-id) (walk-type-id! state ty-id)]
+        [(or (Borrow _ _ inner) (Ann inner _) (Cast inner _))
+          (walk-macro-type-arg-expr! state inner maybe-span)]
+        [_ unit]))))
+
+(define (walk-macro-checked-args!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [scope : CompilerSemanticBindingSnapshot]
+  [env : tc.TcTypeEnv]
+  [expansion-id : i64])
+  (:cold) : unit
+  (let
+    [sites : tc.TcMacroCallSiteState
+      (tc.tc-job-state-macro-call-sites
+        (tc.tc-context-job-state (walk-context state)))]
+    [range-index : i64
+      (tc.tc-macro-call-site-checked-arg-range-index sites expansion-id)]
+    (when
+      (>= range-index 0)
+      (let
+        [count : i64
+          (tc.tc-macro-call-site-checked-arg-range-len sites range-index)]
+        (for [index (iterator.range 0 count)]
+          (let
+            [arg-id : i64
+              (tc.tc-macro-call-site-checked-arg-entry-id
+                sites
+                range-index
+                index)]
+            [arg-kind : i64
+              (tc.tc-macro-call-site-checked-arg-entry-kind
+                sites
+                range-index
+                index)]
+            (if (= arg-kind tc.tc-macro-checked-arg-kind-type)
+              (walk-macro-type-arg-expr! state arg-id None)
+              (walk-node! state scope env arg-id))))))))
+
 (define (walk-node!
   [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
@@ -4507,7 +6620,8 @@
       (walk-node-with-span! state scope env spanned maybe-span call-head?)
       (match (ast.ast-node-get node-id)
         [(MacroExpansion inner-id _ _)
-          (walk-node-with-span! state scope env inner-id maybe-span false)]
+          (walk-node-with-span! state scope env inner-id maybe-span false)
+          (walk-macro-checked-args! state scope env node-id)]
         [(Call callee args)
           ;; Expanded calls already have the checker's macro call sites.
           (walk-node-with-span!
@@ -4635,10 +6749,10 @@
                 maybe-span)])]
         [(StructGet target field)
           (walk-node! state scope env target)
-          (record-struct-field-use! state env target field Read)]
+          (record-struct-field-use! state env target field maybe-span Read)]
         [(StructSet target field value)
           (walk-node! state scope env target)
-          (record-struct-field-use! state env target field Write)
+          (record-struct-field-use! state env target field maybe-span Write)
           (walk-node! state scope env value)]
         [(WithResource payload)
           (match (__tl-box-place payload)
@@ -5913,7 +8027,10 @@
             0
             false
             None
-            (__tl_make-array i64 13))]
+            (__tl_make-array i64 13)
+            (CompilerSemanticTemplateBindingVec
+              (__tl_make-array CompilerSemanticTemplateBinding 0)
+              0))]
         [cached-path : String ""]
         [cached-embedded? : bool false]
         [cached-omissions : ces.CompilerEmbeddedStdlibTestRanges (Unscannable)]

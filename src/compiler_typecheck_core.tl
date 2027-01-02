@@ -228,7 +228,15 @@
   ;; written in (the macro's definition file, or the caller's file inside a
   ;; spliced caller operand); -1 outside such a walk. A macro call found there
   ;; is invoked from that file, not from the active declaration's.
-  (expansion-path-id i64))
+  (expansion-path-id i64)
+  ;; Checked macro arguments keyed by resulting `MacroExpansion` node id,
+  ;; populated only while `enabled` is true (LSP/semantic index).
+  ;; `expansion-checked-arg-spans`: expansion-id -> range-index.
+  ;; `expansion-checked-arg-ranges`: 2-word [start-entry, count].
+  ;; `expansion-checked-arg-entries`: 2-word [arg-expr-id, kind] (0=expr, 1=type).
+  (expansion-checked-arg-spans tc_i64_i64_map.Map)
+  (expansion-checked-arg-ranges effect_words.Vec)
+  (expansion-checked-arg-entries effect_words.Vec))
 
 (defstruct TcMacroCallSiteState
   (address i64))
@@ -1011,7 +1019,10 @@
         (effect_words.new)
         (effect_words.new)
         (effect_words.new)
-        -1))
+        -1
+        (tc-empty-index-map)
+        (effect_words.new)
+        (effect_words.new)))
     (TcMacroCallSiteState
       (cast
         (unsafe
@@ -3700,6 +3711,9 @@
     (set! data.scope-nodes.len 0)
     (set! data.scope-decls.len 0)
     (set! data.scope-imports.len 0)
+    (tc-cache-map-clear! (&mut data.expansion-checked-arg-spans))
+    (set! data.expansion-checked-arg-ranges.len 0)
+    (set! data.expansion-checked-arg-entries.len 0)
     (tc-macro-call-site-state-data-set! state data)))
 
 (define (tc-macro-call-site-text [id : i64]) : String
@@ -3782,6 +3796,114 @@
   [index : i64]) : String
   (tc-macro-call-site-text
     (tc-macro-call-site-field-for-state state index 11 -1)))
+
+(define tc-macro-checked-arg-kind-expr : i64
+  0)
+(define tc-macro-checked-arg-kind-type : i64
+  1)
+
+(define (tc-macro-call-site-checked-arg-range-index
+  [state : TcMacroCallSiteState]
+  [expansion-id : i64]) : i64
+  (if (or (< expansion-id 0) (not (tc-macro-call-site-state-enabled? state)))
+    -1
+    (let
+      [data : TcMacroCallSiteStateData (tc-macro-call-site-state-data state)]
+      (if (= data.expansion-checked-arg-ranges.len 0)
+        -1
+        (match (tc_i64_i64_map.get
+          (& data.expansion-checked-arg-spans)
+          expansion-id)
+          [(LookupFound range-index) range-index]
+          [(LookupMissing) -1])))))
+
+(define (tc-macro-call-site-checked-arg-range-len
+  [state : TcMacroCallSiteState]
+  [range-index : i64]) : i64
+  (if (< range-index 0)
+    0
+    (let
+      [data : TcMacroCallSiteStateData (tc-macro-call-site-state-data state)]
+      (effect_words.get
+        (& data.expansion-checked-arg-ranges)
+        (+ (* range-index 2) 1)
+        0))))
+
+(define (tc-macro-call-site-checked-arg-entry-id
+  [state : TcMacroCallSiteState]
+  [range-index : i64]
+  [offset : i64]) : i64
+  (if (or (< range-index 0) (< offset 0))
+    -1
+    (let
+      [data : TcMacroCallSiteStateData (tc-macro-call-site-state-data state)]
+      [start : i64
+        (effect_words.get
+          (& data.expansion-checked-arg-ranges)
+          (* range-index 2)
+          -1)]
+      (if (< start 0)
+        -1
+        (effect_words.get
+          (& data.expansion-checked-arg-entries)
+          (* (+ start offset) 2)
+          -1)))))
+
+(define (tc-macro-call-site-checked-arg-entry-kind
+  [state : TcMacroCallSiteState]
+  [range-index : i64]
+  [offset : i64]) : i64
+  (if (or (< range-index 0) (< offset 0))
+    tc-macro-checked-arg-kind-expr
+    (let
+      [data : TcMacroCallSiteStateData (tc-macro-call-site-state-data state)]
+      [start : i64
+        (effect_words.get
+          (& data.expansion-checked-arg-ranges)
+          (* range-index 2)
+          -1)]
+      (if (< start 0)
+        tc-macro-checked-arg-kind-expr
+        (effect_words.get
+          (& data.expansion-checked-arg-entries)
+          (+ (* (+ start offset) 2) 1)
+          tc-macro-checked-arg-kind-expr)))))
+
+(define (tc-macro-call-site-alias-checked-args-for-state!
+  [state : TcMacroCallSiteState]
+  [old-id : i64]
+  [new-id : i64]) : unit
+  (when
+    (or
+      (< old-id 0)
+      (< new-id 0)
+      (= old-id new-id)
+      (not (tc-macro-call-site-state-enabled? state)))
+    (return unit))
+  (let
+    [range-index : i64
+      (tc-macro-call-site-checked-arg-range-index state old-id)]
+    (when
+      (>= range-index 0)
+      (let
+        [data : TcMacroCallSiteStateData (tc-macro-call-site-state-data state)]
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle data.fixed-storage-arena))
+          (tc_i64_i64_map.insert-ref!
+            (&mut data.expansion-checked-arg-spans)
+            new-id
+            range-index)
+          (tc-macro-call-site-state-data-set! state data))))))
+
+(define (tc-macro-call-site-alias-checked-args!
+  [ctx : TcContext]
+  [old-id : i64]
+  [new-id : i64]) : unit
+  (tc-macro-call-site-alias-checked-args-for-state!
+    (tc-job-state-macro-call-sites (tc-context-job-state ctx))
+    old-id
+    new-id))
 
 ;; Internal macro/typecheck pass boundaries reset file lookup carriers but must
 ;; not tear down caller-owned inlay or retained-let-fact generations active for
@@ -139360,6 +139482,7 @@
 (define (macro-hygiene-settle-operand-walk
   [expr-bases : i64]
   [env : MacroHygieneEnv]
+  [sites : TcMacroCallSiteState]
   [id : i64]
   [has-tp? : bool]
   [pending : (&mut bool)]) : i64
@@ -139370,13 +139493,16 @@
           (macro-hygiene-settle-marker
             expr-bases
             env
+            sites
             inner
             origin
             macro-name
             pending)]
         (if (< rebuilt 0)
           id
-          rebuilt))]
+          (begin
+            (tc-macro-call-site-alias-checked-args-for-state! sites id rebuilt)
+            rebuilt)))]
     [(Var name)
       (let
         [settled : i64 (macro-hygiene-settle-tracked-name env name pending)]
@@ -139390,6 +139516,7 @@
           (macro-hygiene-settle-operand-walk
             expr-bases
             env
+            sites
             value
             has-tp?
             pending)]
@@ -139413,6 +139540,7 @@
               (macro-hygiene-settle-operand-walk
                 expr-bases
                 env
+                sites
                 child
                 has-tp?
                 pending)]
@@ -139466,6 +139594,7 @@
 (define (macro-hygiene-settle-marker
   [expr-bases : i64]
   [env : MacroHygieneEnv]
+  [sites : TcMacroCallSiteState]
   [inner-box : i64]
   [origin : i64]
   [macro-name : i64]
@@ -139482,6 +139611,7 @@
           (macro-hygiene-settle-operand-walk
             expr-bases
             env
+            sites
             inner-box
             has-tp?
             (&mut pending?))]
@@ -141715,20 +141845,31 @@
         [(MacroExpansion inner-box origin depth)
           (let
             [inner : i64 inner-box]
-            [macro-name : i64 depth]
+            [macro-name-sym : i64 depth]
+            [sites : TcMacroCallSiteState
+              (tc-job-state-macro-call-sites
+                (tc-context-job-state macro-name.use-context))]
             [pending? : bool false]
             [rebuilt
               (macro-hygiene-settle-marker
                 expr-bases
                 env
+                sites
                 inner
                 origin
-                macro-name
+                macro-name-sym
                 (&mut pending?))]
             (when pending? (macro-hygiene-note-pending! env.state))
-            (if (< rebuilt 0)
-              (ast.ast-node-pool-context-expr-push env.pools expr)
-              rebuilt))]
+            (let
+              [out : i64
+                (if (< rebuilt 0)
+                  (ast.ast-node-pool-context-expr-push env.pools expr)
+                  rebuilt)]
+              (tc-macro-call-site-alias-checked-args-for-state!
+                sites
+                expr-id
+                out)
+              out))]
         [(Var name)
           (macro-hygiene-commit
             env
@@ -149855,11 +149996,13 @@
                   (tc-macro-unsafe-leave! ctx save)
                   (let
                     [ninner (try res)]
-                    (Ok
+                    [rebuilt : i64
                       (ast.ast-expr-macro-expansion
                         ninner
                         (ast.ast-rebuilt-syntax-origin prov inner ninner)
-                        name))))])]
+                        name)]
+                    (tc-macro-call-site-alias-checked-args! ctx expr-id rebuilt)
+                    (Ok rebuilt)))])]
           [(BracketClause items)
             (Ok
               (ast.ast-expr-spanned-like-with-pools
@@ -150026,6 +150169,134 @@
                   body-ty)
                 (Expr)))])])))
 
+(define (tc-macro-call-site-record-checked-args!
+  [ctx : TcContext]
+  [expansion-id : i64]
+  [fallback-module : (& str)]
+  [fallback-module-id : i64]
+  [params : (& params ast.AstMacroParamList)]
+  [expanded-args : (& expanded-args ast.AstExprList)]) : unit
+  (let
+    [state : TcMacroCallSiteState
+      (tc-job-state-macro-call-sites (tc-context-job-state ctx))]
+    (when
+      (or
+        (< expansion-id 0)
+        (= expanded-args.len 0)
+        (not (tc-macro-call-site-state-enabled? state)))
+      (return unit))
+    (let
+      [param-count : i64 (ast.ast-macro-param-list-len params)]
+      [entries : (__tl_dyn-array i64)
+        (__tl_make-array i64 (* expanded-args.len 2))]
+      [entry-count : i64 0]
+      [pi : i64 0]
+      [ai : i64 0]
+      (while (and (< pi param-count) (< ai expanded-args.len))
+        (match (ast.ast-macro-param-list-get
+          params
+          pi
+          (ast.ast-macro-param-fallback))
+          [(Param _ pty variadic _)
+            (if variadic
+              (if (< (+ pi 1) param-count)
+                (while (and
+                  (< ai expanded-args.len)
+                  (match (ast.ast-expr-segment-bases-get-unspanned
+                    (tc-context-expr-bases ctx)
+                    (ast.ast-expr-list-get expanded-args ai 0))
+                    [(BracketClause _) true]
+                    [_ false]))
+                  (+= ai 1))
+                (begin
+                  (unless
+                    (or
+                      (tc-macro-type-param-kind? (& pty))
+                      (tc-macro-module-param-kind? (& pty)))
+                    (let
+                      [resolved : ast.AstType
+                        (macro-resolve-signature-type-id
+                          ctx
+                          fallback-module
+                          fallback-module-id
+                          pty)]
+                      (unless
+                        (or
+                          (tc-macro-expr-clause-type? (& resolved))
+                          (tc-macro-expr-binding-clause-type? (& resolved))
+                          (tc-type-eq-ref (& resolved) (& (Expr))))
+                        (while (< ai expanded-args.len)
+                          (set!
+                            (array-ref entries (* entry-count 2))
+                            (ast.ast-expr-list-get expanded-args ai 0))
+                          (set!
+                            (array-ref entries (+ (* entry-count 2) 1))
+                            tc-macro-checked-arg-kind-expr)
+                          (+= entry-count 1)
+                          (+= ai 1)))))
+                  (set! ai expanded-args.len)))
+              (let
+                [arg-id : i64 (ast.ast-expr-list-get expanded-args ai 0)]
+                (cond
+                  [(tc-macro-type-param-kind? (& pty))
+                    (set! (array-ref entries (* entry-count 2)) arg-id)
+                    (set!
+                      (array-ref entries (+ (* entry-count 2) 1))
+                      tc-macro-checked-arg-kind-type)
+                    (+= entry-count 1)]
+                  [(tc-macro-module-param-kind? (& pty)) unit]
+                  [else
+                    (let
+                      [resolved : ast.AstType
+                        (macro-resolve-signature-type-id
+                          ctx
+                          fallback-module
+                          fallback-module-id
+                          pty)]
+                      (unless
+                        (or
+                          (tc-macro-expr-clause-type? (& resolved))
+                          (tc-macro-expr-binding-clause-type? (& resolved))
+                          (tc-type-eq-ref (& resolved) (& (Expr))))
+                        (set! (array-ref entries (* entry-count 2)) arg-id)
+                        (set!
+                          (array-ref entries (+ (* entry-count 2) 1))
+                          tc-macro-checked-arg-kind-expr)
+                        (+= entry-count 1)))])
+                (+= ai 1)))])
+        (+= pi 1))
+      (when
+        (> entry-count 0)
+        (let
+          [data : TcMacroCallSiteStateData
+            (tc-macro-call-site-state-data state)]
+          (in-arena
+            (unsafe
+              (arena.from-raw-handle data.fixed-storage-arena))
+            (let
+              [start-entry : i64
+                (/ (effect_words.len (& data.expansion-checked-arg-entries)) 2)]
+              [range-index : i64
+                (/ (effect_words.len (& data.expansion-checked-arg-ranges)) 2)]
+              (for [index (iterator.range 0 entry-count)]
+                (effect_words.push-ref!
+                  (&mut data.expansion-checked-arg-entries)
+                  (array-ref entries (* index 2)))
+                (effect_words.push-ref!
+                  (&mut data.expansion-checked-arg-entries)
+                  (array-ref entries (+ (* index 2) 1))))
+              (effect_words.push-ref!
+                (&mut data.expansion-checked-arg-ranges)
+                start-entry)
+              (effect_words.push-ref!
+                (&mut data.expansion-checked-arg-ranges)
+                entry-count)
+              (tc_i64_i64_map.insert-ref!
+                (&mut data.expansion-checked-arg-spans)
+                expansion-id
+                range-index)
+              (tc-macro-call-site-state-data-set! state data))))))))
+
 (define (macro-eval-transformer
   [ctx : TcContext]
   [type-env : TcTypeEnv]
@@ -150042,7 +150313,8 @@
   [depth : i64]
   [call-id : i64]
   [call-expr : (& ast.AstExpr)]
-  [fetched? : (&mut bool)]) : ResultMacroValue
+  [fetched? : (&mut bool)]
+  [out-expanded-args : (&mut ast.AstExprList)]) : ResultMacroValue
   ;; Expand ordinary operands first so a macro call passed as an argument (e.g.
   ;; a nested `str_cat.str-cat`) is reduced before it is typechecked. A
   ;; binding-prefix transformer is different: only its clause initializers are
@@ -150076,6 +150348,10 @@
     [_restore : unit
       (tc-macro-walk-set! state macro-expression-operand-depth operand-depth)]
     [expanded-args (try expanded-result)]
+    (when
+      (tc-macro-call-site-state-enabled?
+        (tc-job-state-macro-call-sites (tc-context-job-state ctx)))
+      (set! (deref out-expanded-args) expanded-args))
     (when
       (macro-expr-list-fetched?
         (tc-context-pools-ref (& ctx))
@@ -150811,6 +151087,7 @@
     [outer-observed (tc-macro-walk-field state macro-expression-observed)]
     [_start (tc-macro-walk-set! state macro-expression-observed false)]
     [arg-fetched? false]
+    [recorded-args : ast.AstExprList (ast.ast-expr-list-empty-shared)]
     [private-bridge? (macro-private-place-bridge-name? macro-name)]
     [result : ResultMacroExpr
       (cond
@@ -150857,7 +151134,8 @@
               depth
               call-id
               call-expr
-              (&mut arg-fetched?))
+              (&mut arg-fetched?)
+              (&mut recorded-args))
               [(Err diag)
                 (match (macro-check-deferred-bool-operands
                   ctx
@@ -150939,15 +151217,24 @@
             expanded
             (let
               [display-id (ci.intern-borrowed macro-name)]
-              (ast.ast-expr-macro-expansion
-                expanded
-                (ast.ast-checked-syntax-origin
-                  (macro-invocation-path-id ctx)
-                  (if arg-fetched?
-                    -1
-                    (macro-definition-path-id ctx display-id))
-                  pending?)
-                display-id))))]
+              [expansion-id : i64
+                (ast.ast-expr-macro-expansion
+                  expanded
+                  (ast.ast-checked-syntax-origin
+                    (macro-invocation-path-id ctx)
+                    (if arg-fetched?
+                      -1
+                      (macro-definition-path-id ctx display-id))
+                    pending?)
+                  display-id)]
+              (tc-macro-call-site-record-checked-args!
+                ctx
+                expansion-id
+                (& definition-module)
+                definition-module-id
+                (& params)
+                (& recorded-args))
+              expansion-id)))]
       [(Err diag)
         (Err
           (box
@@ -152022,11 +152309,17 @@
                     [(Ok ninner)
                       (if (= ninner inner-box)
                         (Ok expr-id)
-                        (Ok
-                          (ast.ast-expr-macro-expansion
-                            ninner
-                            (ast.ast-unchecked-syntax-origin prov)
-                            name)))]
+                        (let
+                          [rebuilt : i64
+                            (ast.ast-expr-macro-expansion
+                              ninner
+                              (ast.ast-unchecked-syntax-origin prov)
+                              name)]
+                          (tc-macro-call-site-alias-checked-args!
+                            ctx
+                            expr-id
+                            rebuilt)
+                          (Ok rebuilt)))]
                     [(Err error) (Err error)]))]))]
         [(CloneOut form-box _)
           (macro-reapply-clone-out
@@ -153860,11 +154153,17 @@
                 (tc-macro-call-site-state-set-expansion-path-id! state saved)
                 (match result
                   [(Ok ninner)
-                    (Ok
-                      (ast.ast-expr-macro-expansion
-                        ninner
-                        (ast.ast-rebuilt-syntax-origin prov inner-box ninner)
-                        name))]
+                    (let
+                      [rebuilt : i64
+                        (ast.ast-expr-macro-expansion
+                          ninner
+                          (ast.ast-rebuilt-syntax-origin prov inner-box ninner)
+                          name)]
+                      (tc-macro-call-site-alias-checked-args!
+                        ctx
+                        expr-id
+                        rebuilt)
+                      (Ok rebuilt))]
                   [(Err error) (Err error)]))]))]
       [(Call func-box args)
         (let
