@@ -339,7 +339,7 @@
 
 (cfg
   windows
-  (define (run-checks [dir : (& str)]) : unit
+  (define (run-checks [dir : (& str)] [check-handles? : bool]) : unit
     (let
       [raw-copy : String (fs.path-join dir "tool.exe")]
       [moved : String (fs.path-join dir "tool-moved.exe")]
@@ -403,11 +403,13 @@
               (& bounded)
               "bounded")
             (process.cleanup-process-sealed-image image)])
-        (test.assert-i64-eq
-          (unsafe
-            (handle-count))
-          baseline
-          "no handle leak")
+        (when
+          check-handles?
+          (test.assert-i64-eq
+            (unsafe
+              (handle-count))
+            baseline
+            "no handle leak"))
         (test.assert-true
           (process.error-image-changed?
             (process.error-from-runtime-kind 4 "changed"))
@@ -427,13 +429,13 @@
           (match (fs.try-create-temp-dir "process-descriptor-spawn")
             [(OkIoString path) path]
             [(ErrIoString _) (io.panic "temp dir")])]
-        ;; Warm up lazy runtime handles before taking baseline inside run-checks.
-        (run-checks (& dir))
+        ;; Warm up lazy Win32 launch/process handles before measuring handle counts.
+        (run-checks (& dir) false)
         (let
           [baseline : i64
             (unsafe
               (handle-count))]
-          (run-checks (& dir))
+          (run-checks (& dir) true)
           (test.assert-i64-eq
             (unsafe
               (handle-count))
