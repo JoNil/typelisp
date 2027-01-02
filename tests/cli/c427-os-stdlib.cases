@@ -340,21 +340,46 @@ step channel-run
 exec "{{dir}}/target/dev/threads{{exe}}"
 exit 42
 
-# The -Os archive's Linux runtime member holds the compact allocator. The
-# other archive keeps the vector clear.
+# The -Os archive's Linux runtime member holds the compact allocator, which
+# clears with `rep stos` and nothing else. The other archive keeps the vector
+# clear. Each line gives: `tl_alloc_zeroed` goes straight to the compact clear,
+# which ends in `rep stos`; a vector store in `tl_alloc_zeroed` itself; one
+# anywhere it can reach. Both archives hold the compact clear, so only the
+# direct step tells them apart.
 case c427-archive-runtime
 hosts linux
 cwd .
+file shape.awk
+# The function or section a header or a relocation names.
+function name(s) { gsub(/^<|>:$|[-+]0x[0-9a-f]+$/, "", s); sub(/^\.text\./, "", s); return s }
+function reach(f, i) {
+    if (f in seen) return
+    seen[f] = 1
+    if (f in vector) any = 1
+    for (i = 1; i <= count[f]; i++) reach(to[f, i])
+}
+/file format/ { on = /^tl_runtime\.o:/; next }
+!on { next }
+/^[0-9a-f]+ <.*>:$/ { f = name($2); next }
+/R_X86_64_(PC32|PLT32)/ { to[f, ++count[f]] = name($3); step[f, name($3)] = 1 }
+/movups/ { vector[f] = 1 }
+/rep stos/ { string[f] = 1 }
+END {
+    reach("tl_alloc_zeroed")
+    compact = (("tl_alloc_zeroed", ".L_rt_clear_dirty") in step) && ((".L_rt_clear_dirty", "tl_mem_fill8") in step) && ("tl_mem_fill8" in string)
+    print archive, compact, ("tl_alloc_zeroed" in vector) + 0, any + 0
+}
+end-file
 file shape.sh
 for archive in libstdlib-s.a libstdlib.a; do
-    objdump -d --no-show-raw-insn "$(dirname "$1")/lib/x86_64-unknown-linux-gnu/$archive" |
-        awk -v archive="$archive" '/^[0-9a-f]+ <tl_alloc_zeroed>:/ { on = 1; next } /^$/ { on = 0 } on && /rep stos/ { size++ } on && /movups/ { speed++ } END { print archive, (size > 0), (speed > 0) }'
+    objdump -dr --no-show-raw-insn "$(dirname "$1")/lib/x86_64-unknown-linux-gnu/$archive" |
+        awk -v archive="$archive" -f shape.awk
 done
 end-file
 step shape
 exec sh shape.sh "{{compiler}}"
-stdout contains libstdlib-s.a 1 0
-stdout contains libstdlib.a 0 1
+stdout contains libstdlib-s.a 1 0 0
+stdout contains libstdlib.a 0 1 1
 
 # A C program links an -Os library with the -Os archive. The library's
 # constructor allocates before `main`.

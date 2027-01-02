@@ -1246,14 +1246,8 @@
       (asm-has? asm needle))
     (compiler-backend-string-contains-inline-alloc-size? asm size)))
 
-;; `tl_alloc` calls of the program: the slow path of the Linux runtime's
-;; `tl_alloc_zeroed` has one of its own.
 (define (compiler-backend-tl-alloc-call-count [asm : (& asm str)]) : i64
-  (-
-    (test_support.compiler-backend-string-count asm "    call tl_alloc\n")
-    (test_support.compiler-backend-string-count
-      asm
-      ".L_tl_alloc_zeroed_slow:\n    pushq %rdx\n    call tl_alloc\n")))
+  (test_support.compiler-backend-string-count asm "    call tl_alloc\n"))
 
 (define (compiler-backend-alloc-call-count [asm : (& asm str)]) : i64
   (+
@@ -3746,7 +3740,11 @@
           "    movq %rsi, _tl_g4(%rip)\n")
         ;; Only the seventh value needs a callee-saved register.
         (asm-has? a1 "    movl $6, %r15d\n" "    movq %r15, _tl_g6(%rip)\n")
-        (= (test_support.compiler-backend-string-count a1 "    pushq ") 1))]
+        (=
+          (test_support.compiler-backend-string-count
+            (compiler-backend-asm-function-body a1 "main")
+            "    pushq ")
+          1))]
     (and
       (match a1-result
         [(Ok _) true]
@@ -11761,13 +11759,14 @@ entry:
   [target : be_state.CompilerBackendTarget]
   [asm : (& asm str)]) : bool
   (and
-    ;; Every bump entry and tl_alloc_tail have one CAS on each target. Linux
-    ;; tl_alloc/tl_alloc_aligned share one more and one spinlock.
+    ;; Every Win64 bump entry and tl_alloc_tail have one CAS. On Linux the bump
+    ;; entries share one in the slow path, beside one spinlock, the two ends of
+    ;; the spare arena's slot and tl_alloc_tail.
     (=
       (test_support.compiler-backend-string-count asm "    lock ")
       (if (be_facts.compiler-backend-target-windows? target)
         15
-        12))
+        5))
     (if (be_facts.compiler-backend-target-windows? target)
       (and
         ;; tl_array_zero, tl_alloc_zeroed's bump and tl_alloc_tail each read
@@ -11786,9 +11785,9 @@ entry:
           (test_support.compiler-backend-string-count
             asm
             "%fs:tl_current_arena@tpoff")
-          ;; tl_alloc_zeroed reads it for its bump and again after its slow path,
-          ;; tl_alloc twice, and tl_alloc_tail once.
-          24)
+          ;; tl_alloc_zeroed reads it for its bump, for a large request and
+          ;; again after its slow path; tl_alloc twice, and tl_alloc_tail once.
+          27)
         (= (test_support.compiler-backend-string-count asm "%gs:0x28") 0)))))
 
 (define (compiler-backend-test-runtime-functions-for-target
@@ -11802,8 +11801,6 @@ entry:
       (be_data.compiler-backend-runtime-functions-for-target
         target
         features
-        false
-        false
         false
         true)
       (if (be_facts.compiler-backend-target-windows? target)
@@ -11848,38 +11845,38 @@ entry:
         "tl_arena_make_atomic:\n"
         "tl_linux_clone:\n")
       (and
-        (=
-          (+
-            (test_support.compiler-backend-string-count
-              asm
-              "    movq $9, %rax\n    syscall\n")
-            (test_support.compiler-backend-string-count
-              asm
-              "    movl $9, %eax\n    syscall\n"))
-          4)
+        ;; Thread blocks and arenas each have one mmap.
         (=
           (test_support.compiler-backend-string-count
             asm
-            "    movq $11, %rax\n    syscall\n")
-          5)
-        (= (test_support.compiler-backend-string-count asm "    syscall\n") 16)
+            "    movl $9, %eax\n    syscall\n")
+          2)
+        (=
+          (test_support.compiler-backend-string-count
+            asm
+            "    movl $11, %eax\n    syscall\n")
+          1)
+        (= (test_support.compiler-backend-string-count asm "    syscall\n") 9)
         (=
           (+
             (test_support.compiler-backend-string-count
               asm
-              "    movq $231, %rax\n    movq $134, %rdi\n    syscall\n")
+              "    movl $134, %edi\n    movl $231, %eax\n    syscall\n")
             (test_support.compiler-backend-string-count
               asm
               "    movl $231, %eax\n    movl $134, %edi\n    syscall\n"))
-          3))
+          2))
+      ;; The mapping asks for no huge pages when it could hold one, and passes no
+      ;; address hint.
       (=
         (test_support.compiler-backend-string-count
           asm
-          ".L_tl_arena_map_chunk:\n")
+          "    xorl %edi, %edi\n    movl $3, %edx\n    movl $34, %r10d\n    movq $-1, %r8\n    xorl %r9d, %r9d\n    movl $9, %eax\n    syscall\n")
         1)
       (asm-has?
         asm
-        "    testq $-0x200000, %rsi\n    jz .L_tl_arena_map_done\n    movq %rax, %rdi\n    movl $15, %edx\n    movl $28, %eax\n    syscall\n    movq %rdi, %rax\n")
+        "    cmpq $2097152, "
+        "    movl $15, %edx\n    movl $28, %eax\n    syscall\n")
       (asm-has?
         asm
         "    movl $158, %eax\n    syscall\n"
@@ -12023,16 +12020,17 @@ entry:
     (and
       (asm-has?
         asm
-        "    movq 56(%r8), %r9\n    movq %r9, 0(%rax)\n    movq %r8, 40(%rax)\n"
-        "    movq %rax, 56(%r8)\n    andb $-3, 48(%r8)\n"
-        "    movq 56(%r12), %rbx\n    movq 32(%r12), %r12\n"
-        "    movq %rbx, 16(%r8)\n    movq %r8, 56(%r12)\n")
-      (asm-lacks?
-        asm
-        "    movq %r9, %fs:tl_current_arena@tpoff\n    movq %r9, %rax\n")
-      (asm-has?
-        asm
-        "    movq 40(%r8), %r10\n    movq 56(%r10), %r8\n    movq 32(%r10), %rbx\n"))))
+        ;; A new segment links to the one before it and names the root, the root
+        ;; gets it as its current one, and the thread keeps the root.
+        "    movq 56(%r15), %rax\n    movq %rax, (%rsi)\n    movq %r15, 40(%rsi)\n"
+        "    leaq 56(%r15), %rdi\n    xchgq %rsi, (%rdi)\n    leaq 48(%r15), %rdi\n"
+        "    xchgq %rsi, (%rdi)\n    movq %r15, %fs:tl_current_arena@tpoff\n"
+        ;; A reset finds the segment in the chain and makes it the current one.
+        "    movq %fs:tl_current_arena@tpoff, %r12\n    movq 56(%r12), %r15\n"
+        "    movq %r13, 16(%r14)\n    movq %r14, 56(%r12)\n"
+        ;; Destroying any handle starts at its root's two chains.
+        "    movq 40(%rdi), %rdx\n    movq 32(%rdx), %rax\n")
+      (asm-has? asm "    movq 56(%rdx), %rdi\n"))))
 
 (define (compiler-backend-runtime-arena-root-current-windows-ok?) : bool
   (let
@@ -12057,12 +12055,16 @@ entry:
         (be_state.CompilerBackendTarget.Linux))]
     (asm-has?
       asm
-      "tl_arena_make:\n    movq $0x40000, %rsi\n"
-      "tl_arena_make_small:\n    movq $0x40000, %rsi\n.L_tl_arena_make_sized:\n"
-      "tl_arena_make_atomic:\n    movq $0x40000, %rsi\n"
-      "    movq %rax, 40(%rax)\n    movq %rax, 56(%rax)\n"
-      "    leaq (%rax,%rsi), %rcx\n    movq %rcx, 8(%rax)\n    movq %rcx, 24(%rax)\n"
-      "    movq %rcx, 8(%rax)\n    movq $-1, 24(%rax)\n")))
+      ;; The ordinary and the small arena take the kept spare or map 256 KiB, and
+      ;; an atomic arena always maps.
+      "tl_arena_make:\n    subq $8, %rsp\n    leaq .L_tl_arena_spare(%rip), %rdi\n"
+      "tl_arena_make_small:\n    jmp tl_arena_make\n"
+      "tl_arena_make_atomic:\n    movl $1, %edi\n    jmp .L_rt_arena_map\n"
+      "    movl $262144, %edi\n    call .L_rt_map_pages\n"
+      ;; The header: its own root and current segment, and a limit that is its end
+      ;; or, in a shared arena, -1.
+      "    movq %rdi, 40(%rdi)\n    movq %rsi, 48(%rdi)\n    movq %rdi, 56(%rdi)\n    leaq 64(%rdi), %rax\n    movq %rax, 16(%rdi)\n    leaq 262144(%rdi), %rax\n    movq %rax, 8(%rdi)\n    testq %rsi, %rsi\n"
+      "    movq $-1, %rax\n")))
 
 (define (compiler-backend-runtime-small-arena-windows-ok?) : bool
   (let
@@ -12382,13 +12384,18 @@ entry:
             (asm-has? asm ".L_tl_arena_poison_enabled:\n")
             (asm-has? asm "tl_arena_poison_enable:\n")
             (asm-has? asm "    movq $1, .L_tl_arena_poison_enabled(%rip)\n")
-            (asm-has? asm ".L_tl_region_reset_drop_newer_retire:\n")
-            (asm-has? asm ".L_tl_region_reset_restore_set:\n")
-            (asm-has? asm ".L_tl_region_reset_all_unmap:\n")
-            (asm-has? asm "    movb $0xA5, %al\n")
+            ;; Every place that drops or rewinds memory asks whether to poison.
             (>=
-              (test_support.compiler-backend-string-count asm "    rep stosb\n")
-              4))]
+              (test_support.compiler-backend-string-count
+                asm
+                ".L_tl_arena_poison_enabled(%rip)\n")
+              4)
+            (asm-has? asm ".L_rt_poison_bang:\n" "    movb $165, (%rdi)\n")
+            (>=
+              (test_support.compiler-backend-string-count
+                asm
+                "    call .L_rt_poison_bang\n")
+              2))]
         [no-externs : bool
           (asm-lacks?
             asm
@@ -14841,7 +14848,8 @@ entry:
     (mir_text.emit-source (compiler-backend-box-source))
     (has
       "    call .L_tl_alloc8\n"
-      ".L_tl_alloc8:\n    movq %fs:tl_current_arena@tpoff, %r8\n    movq 56(%r8), %r9\n    movq 16(%r9), %rax\n.L_tl_alloc8_retry:\n    leaq 8(%rax), %rcx\n    cmpq 24(%r9), %rcx\n    jg .L_tl_alloc8_shared\n    movq %rcx, 16(%r9)\n    ret\n")
+      ".L_tl_alloc8:\n    movq %fs:tl_current_arena@tpoff, %rax\n    movq 56(%rax), %rdx\n    movq 16(%rdx), %rax\n    leaq 8(%rax), %rsi\n    cmpq %rsi, 24(%rdx)\n    jl "
+      "    movq %rsi, 16(%rdx)\n    ret\n")
     (lacks "    movq %rax, %rcx\n    addq $8, %rcx\n")))
 
 (define (compiler-backend-loop-alloc-program) : ir.CompilerIrProgram
@@ -17705,23 +17713,18 @@ entry:
       "    leaq .L_tl_null_arena(%rip), %rsi\n    movq %rsi, %fs:tl_current_arena@tpoff\n    ret\n"
       "tl_thread_init:\n"
       "tl_arena_make_atomic:\n"
-      "    movq %fs:tl_current_arena@tpoff, %r8\n"
-      ".L_tl_arena_map_chunk:\n    movq 8(%rdi), %rcx\n    testq %rcx, %rcx\n    jnz .L_tl_arena_map_grow\n    cmpq $0x4000000, %rsi\n    ja .L_tl_arena_map_round\n    movl $0x4000000, %esi\n"
-      ".L_tl_arena_map_grow:\n    movl $0x4000000, %eax\n    subq %rdi, %rcx\n    cmpq $0x2000000, %rcx\n    jae .L_tl_arena_map_len\n    leaq (%rcx,%rcx), %rax\n"
-      ".L_tl_arena_map_len:\n    cmpq %rax, %rsi\n    cmovbq %rax, %rsi\n    jbe .L_tl_arena_mmap\n.L_tl_arena_map_round:\n    addq $4095, %rsi\n    jc .L_tl_alloc_abort\n    andq $-4096, %rsi\n    jmp .L_tl_arena_mmap\n"
-      "    leaq 64(%r11), %rsi\n    addq %rdi, %rsi\n"
-      "    popq %rdx\n    movq %fs:tl_current_arena@tpoff, %r8\n    leaq (%rax,%rsi), %rcx\n"
-      "    movq %r9, 0(%rax)\n"
-      "    movq %r8, 40(%rax)\n"
-      "    movq %rax, 56(%r8)\n"
-      "    movq %rax, 40(%rax)\n"
-      "    movq $1, 48(%rax)\n"
-      "    leaq 64(%rax), %rcx\n"
-      "    movq %r8, %fs:tl_current_arena@tpoff\n")
-    (lacks
-      ".section .tdata"
-      "    movq %rax, %fs:tl_current_arena@tpoff\n"
-      ".L_tl_alloc_size_ready:\n")))
+      "    movq %fs:tl_current_arena@tpoff, %rax\n"
+      ;; A new segment doubles the last one up to 64 MiB, or is as large as the
+      ;; request, in pages.
+      "    movl $67108864, "
+      "    cmpq $33554432, "
+      "    andq $-4096, "
+      "    call .L_rt_map_pages\n"
+      "    movq $-1, %rax\n"
+      ;; A lock holder releases the lock after the segment is in place.
+      ;; The thread's arena stays the root, not the segment.
+      "    andq $-3, %rsi\n    xchgq %rsi, (%rdi)\n    movq %r15, %fs:tl_current_arena@tpoff\n")
+    (lacks ".section .tdata")))
 
 (define (compiler-backend-alloc-runtime-shape-ok?) : bool
   (match (mir_text.emit-source (compiler-backend-runtime-helper-source))
@@ -17730,18 +17733,19 @@ entry:
         (and
           (asm-has? asm "    addq $7, %rdi\n")
           (asm-has? asm "    andq $-8, %rdi\n")
-          (asm-has? asm "    leaq (%rax,%rdi), %rcx\n")
-          (asm-has? asm "    movq %rcx, 16(%r9)\n")
+          (asm-has? asm "    leaq (%rax,%rdi,1), %rsi\n")
+          (asm-has? asm "    movq %rsi, 16(%rdx)\n")
           (asm-has? asm "    movl $9, %eax\n")
-          (asm-has? asm "    movl $0x22, %r10d\n")
-          (asm-has? asm "    jc .L_tl_alloc_abort\n")
-          (asm-has? asm "    js .L_tl_alloc_abort\n"))
+          (asm-has? asm "    movl $34, %r10d\n")
+          ;; A request the segment can't hold leaves for the slow path, where one
+          ;; of 2^46 bytes or more aborts.
+          (asm-has? asm "    jmp .L_rt_alloc_slow\n")
+          (asm-has? asm "    shrq $46, %rdi\n"))
         (and
-          (asm-has? asm "    lock cmpxchgq %rcx, 16(%r9)\n")
-          (asm-has? asm "    lock cmpxchgq %r10, 16(%r9)\n")
-          (asm-has? asm "    lock cmpxchgq %rsi, 48(%r8)\n")
-          (asm-has? asm "    movq %rax, 56(%r8)\n"))
-        (asm-has? asm ".L_tl_alloc_abort:\n" "    jmp tl_oom_abort\n"))]
+          (asm-has? asm "    lock cmpxchgq %rdx, (%rdi)\n")
+          (asm-has? asm "    movl $1, %esi\n    movl $3, %edx\n")
+          (asm-has? asm "    leaq 56(%r15), %rdi\n    xchgq %rsi, (%rdi)\n"))
+        (asm-has? asm "    call tl_oom_abort\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-user-helper-name-program) : ir.CompilerIrProgram
@@ -17913,31 +17917,6 @@ entry:
     externs))
 
 ;; --- Shared-object code model (#8257) ---------------------------------------
-(define (compiler-backend-shared-object-text [text : String]) : String
-  (match (be_data.compiler-backend-shared-object-runtime (& text))
-    [(Ok rewritten) rewritten]
-    [(Err message) (str_cat.str-cat "ERR " message)]))
-
-;; The rewrite of the runtime text refuses an access it has no register for.
-(define (compiler-backend-shared-object-text-ok?) : bool
-  (and
-    (string.eq
-      (compiler-backend-shared-object-text
-        "    .globl tl_alloc\ntl_alloc:\n    movq %fs:tl_word@tpoff, %rax\n    .string \"movq %fs:tl_word@tpoff, \"\n    ret\n")
-      "    .globl tl_alloc\n    .hidden tl_alloc\ntl_alloc:\n    movq tl_word@gottpoff(%rip), %rax\n    movq %fs:(%rax), %rax\n    .string \"movq %fs:tl_word@tpoff, \"\n    ret\n")
-    (string.eq
-      (compiler-backend-shared-object-text
-        "tl_mystery:\n    movq %rdi, %fs:tl_current_arena@tpoff\n")
-      "ERR backend: no shared-object scratch register for TLS store `movq %rdi, %fs:tl_current_arena@tpoff` in tl_mystery")
-    (string.eq
-      (compiler-backend-shared-object-text
-        "tl_alloc:\n    movq %rax, %fs:tl_current_arena@tpoff\n")
-      "ERR backend: no shared-object scratch register for TLS store `movq %rax, %fs:tl_current_arena@tpoff` in tl_alloc")
-    (string.eq
-      (compiler-backend-shared-object-text
-        "tl_alloc:\n    cmpq $0, %fs:tl_current_arena@tpoff\n")
-      "ERR backend: no shared-object form for TLS access `cmpq $0, %fs:tl_current_arena@tpoff` in tl_alloc")))
-
 ;; How a finished unit of one function, which makes `access` to the import
 ;; `ext_value`, and of one read-only table prints for a shared object.
 (define (compiler-backend-shared-object-unit-text [access : mir_obj.MirInstr]) : String
@@ -18031,7 +18010,7 @@ entry:
           (cast mir_obj.mir-op-sys : u8)
           (cast 8 : u8)
           (cast 6 : u8)
-          (cast mir_obj.mir-no-reg : u8)
+          (cast 0 : u8)
           (cast mir_obj.mir-rip-reg : u8)
           (cast 0 : u8)
           (cast 0 : u8)
@@ -18145,7 +18124,7 @@ entry:
         (be_state.CompilerBackendTarget.Linux))
       (has
         "tl_shared_object_init:\n    subq $8, %rsp\n    call "
-        "    .globl tl_alloc\n    .hidden tl_alloc\n"
+        ".globl tl_alloc\n.hidden tl_alloc\n"
         ".globl main\n.hidden main\n"
         "tl_current_arena@gottpoff(%rip)"
         ".section .data.rel.ro,\"aw\",@progbits\n")
@@ -18164,12 +18143,8 @@ entry:
       (be_state.compiler-backend-target-policy-new
         (be_state.CompilerBackendTarget.Linux)).shared-object)))
 
-;; Every TLS store that the text of the Linux runtime makes, under the shared-object code
-;; model, for one feature set. compiler-backend-shared-object-tls-scratch names
-;; each helper's scratch register by hand: each pin below is a store with the
-;; instructions that show its register dead there (overwritten, or the helper
-;; returns unit). A changed store site breaks a pin or the store count; re-check
-;; the scratch table before updating them.
+;; The Linux runtime under the shared-object code model, for one feature set. No
+;; access keeps its executable form, and each goes through the register that the line before it loads from the GOT.
 (define (compiler-backend-shared-object-runtime-ok?
   [arena-debug : bool]
   [profile : bool]
@@ -18186,34 +18161,42 @@ entry:
         false
         backtrace
         63)]
-    [rewritten : String
-      (compiler-backend-shared-object-text
-        (be_data.compiler-backend-runtime-functions-for-target
-          (be_state.CompilerBackendTarget.Linux)
-          features
-          false
-          false
-          false
-          false))]
+    [typed : String
+      (test_support.compiler-backend-test-linux-mir-runtime-for
+        (& features)
+        true)]
     (and
       (asm-has?
-        rewritten
-        "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %r8, %fs:(%rax)\n    movq %rcx, %rax\n"
-        "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n    ret\n.L_tl_arena_set_null:"
-        "    leaq .L_tl_global_aggregate_arena(%rip), %rbx\n    movq tl_current_arena@gottpoff(%rip), %r11\n    movq %rbx, %fs:(%r11)\n    call tl_alloc\n"
-        "    call tl_alloc\n    movq tl_current_arena@gottpoff(%rip), %r11\n    movq %r13, %fs:(%r11)\n    addq $40, %rsp\n"
-        "    movq tl_current_arena@gottpoff(%rip), %rbx\n    movq %r9, %fs:(%rbx)\n    xorq %rbx, %rbx\n")
-      (or
-        (not profile)
-        (asm-has?
-          rewritten
-          "    movq tl_profile_alloc_live_bytes@gottpoff(%rip), %rax\n    subq %r11, %fs:(%rax)\n"))
-      (=
-        (test_support.compiler-backend-string-count rewritten ", %fs:(")
-        (if profile
-          78
-          5))
-      (asm-lacks? rewritten "@tpoff" "ERR"))))
+        typed
+        "tl_arena_set:\n"
+        "tl_current_arena@gottpoff(%rip)"
+        ", %fs:(")
+      (or (not profile) (asm-has? typed "tl_profile_alloc_peak_bytes@gottpoff"))
+      (asm-lacks? typed "@tpoff")
+      (compiler-backend-shared-object-tls-pairs-ok? (& typed)))))
+
+(define (compiler-backend-shared-object-tls-pairs-ok? [asm : (& str)]) : bool
+  (let
+    [line : i64 0]
+    [before : String ""]
+    (while (< line (string.string-length asm))
+      (let
+        [end : i64 (string.index-of-byte asm line 10)]
+        [text : String (string.substring asm line (- end line))]
+        [at : i64
+          (backend.compiler-backend-string-find-from (& text) "%fs:(" 0)]
+        (when
+          (>= at 0)
+          (let
+            [close : i64 (string.index-of-byte (& text) at 41)]
+            [load : String
+              (str_cat.str-cat
+                "@gottpoff(%rip), "
+                (string.substring (& text) (+ at 5) (- close (+ at 5))))]
+            (unless (string.contains (& before) (& load)) (return false))))
+        (set! before text)
+        (set! line (+ end 1))))
+    true))
 
 (test
   backend-shared-object-thread-init-global
@@ -18860,7 +18843,6 @@ entry:
   backend-shared-object-code-model
   (unless
     (and
-      (compiler-backend-shared-object-text-ok?)
       (compiler-backend-shared-object-unit-ok?)
       (compiler-backend-unencodable-unit-ok?)
       (compiler-backend-shared-object-program-ok?)
@@ -22168,7 +22150,7 @@ entry:
               (ci.intern-compat-state-capture-active))]
           (be_state.compiler-backend-state-set-opt-level! state 2)
           (be_state.compiler-backend-state-set-closed-link! state true)
-          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+          (match (test_support.emit-program-mir-object
             state
             (ast.ast-node-pool-context-capture-active)
             prog

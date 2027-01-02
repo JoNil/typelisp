@@ -1,3 +1,4 @@
+(cfg compile-profile (import compiler_profile_counters as counters))
 (import cli_event_core as events)
 (import cli_option_core as cli_option)
 
@@ -220,7 +221,7 @@
   compile-profile
   (define (compiler-check-profile-finish [phase : String])
     (:cold) : unit
-    (io.print-error
+    (counters.print-row!
       (str_cat.str-cat
         "compile-profile|check."
         phase

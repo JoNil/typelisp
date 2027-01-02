@@ -686,7 +686,8 @@
 ;; per iteration). Deliberately not `tl_array_zero` (no virgin-arena skip).
 (define (commit-fill8!
   [sink : mo.MirDataSinkHandle]
-  [target : (& HelperTarget)]) : unit
+  [target : (& HelperTarget)]
+  [optional? : bool]) : unit
   (let
     [b (new-function)]
     [done ".Ltl_mem_fill8_done"]
@@ -700,6 +701,7 @@
     (if target.host?
       (ret! (&mut b))
       (return-empty! (&mut b) false done))
+    (set! b.optional optional?)
     (commit! sink "tl_mem_fill8" target (&mut b))))
 
 ;; `tl_array_zero(buf, bytes)`. Arena pages arrive zeroed from the OS and bump
@@ -848,12 +850,14 @@
   [name : (& str)]) : unit
   (tls! b shared-object? 5 dst no-reg name))
 
+;; It may overwrite `scratch`, which is not `src`.
 (define (store-tls!
   [b : (&mut mo.MirFnBuilder)]
   [shared-object? : bool]
   [src : i64]
+  [scratch : i64]
   [name : (& str)]) : unit
-  (tls! b shared-object? 6 no-reg src name))
+  (tls! b shared-object? 6 scratch src name))
 
 ;; The address of the thread's counters in %rcx, or a jump to `done` if it has
 ;; none.
@@ -896,11 +900,6 @@
         (commit! sink name target (&mut b))))
     (let
       [b (new-function)]
-      ;; What a shared object's store overwrites cannot be what it stores.
-      [value : i64
-        (if target.shared-object?
-          rcx
-          rax)]
       (if target.windows?
         (begin
           (load-counters! (&mut b) ".L_tl_profile_alloc_reset_peak_done")
@@ -908,8 +907,8 @@
           (store! (&mut b) 8 rax rcx no-reg 16)
           (label! (&mut b) ".L_tl_profile_alloc_reset_peak_done"))
         (begin
-          (load-tls! (&mut b) target.shared-object? value live)
-          (store-tls! (&mut b) target.shared-object? value peak)))
+          (load-tls! (&mut b) target.shared-object? rcx live)
+          (store-tls! (&mut b) target.shared-object? rcx rax peak)))
       (clear! (&mut b) 8 rax)
       (ret! (&mut b))
       (commit! sink "tl_profile_alloc_reset_peak" target (&mut b)))))
@@ -929,8 +928,9 @@
     (commit! sink "tl_startup_profile_process_entry_tick" target (&mut b))))
 
 ;; The helpers of a runtime with `features`. An ELF one leaves out those no extern
-;; asks for, and if it is `closed` keeps `tl_memcpy` and `tl_array_zero` only where
-;; something reaches them; in a COFF one that is up to the linker.
+;; asks for, and if it is `closed` keeps `tl_memcpy`, `tl_array_zero` and
+;; `tl_mem_fill8` only where something reaches them; in a COFF one that is up to
+;; the linker.
 (define (commit-runtime-helpers!
   [sink : mo.MirDataSinkHandle]
   [features : (& runtime_common.CompilerBackendRuntimeFeatures)]
@@ -952,7 +952,8 @@
     (when (wanted? 8) (commit-copy8-fwd! sink target))
     (when (wanted? 1) (commit-memchr! sink target))
     (commit-array-zero! sink target closed)
-    (when (wanted? 16) (commit-fill8! sink target))
+    ;; The arena module clears memory with it.
+    (commit-fill8! sink target closed)
     (when (wanted? 2) (commit-tlci-entry! sink target false))
     (when features.tlci-macro-entry (commit-tlci-entry! sink target true))
     (when features.profile (commit-profile-readers! sink target))

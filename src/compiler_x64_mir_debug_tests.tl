@@ -6,6 +6,7 @@
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_ast_types as ast)
 (import compiler_backend as backend)
+(import compiler_backend_test_support as test_support)
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_state as be_state)
 (import compiler_intern as ci)
@@ -1090,7 +1091,8 @@ f2:
     (string.eq symbol "tl_array_zero")
     (string.is-string-prefix-at symbol "tl_mem" 0)
     (string.is-string-prefix-at symbol "tl_thread_" 0)
-    (string.is-string-prefix-at symbol "tl_backtrace_" 0)))
+    (string.is-string-prefix-at symbol "tl_backtrace_" 0)
+    (test_support.runtime-module-symbol? symbol)))
 
 (define (check-debug-source!
   [source : (& str)]
@@ -1134,7 +1136,7 @@ f2:
                     (lower.compiler-lower-state-debug-type-graph owner))))
               (let
                 [mir-out
-                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  (match (test_support.emit-program-mir-object
                     bs
                     pools
                     prog
@@ -1533,7 +1535,7 @@ main main debug_parity.tl:44:3 | 44:3 45:17 45:37 47:7 47:23 47:26 48:7 48:17 48
               (lower.compiler-lower-state-debug-type-graph owner)))
           (let
             [text : String
-              (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+              (match (test_support.emit-program-mir-object
                 bs
                 pools
                 prog
@@ -2015,6 +2017,7 @@ f:
           false
           1
           (& b))))
+    (test_support.need-runtime-module!)
     (mir_entry.commit-linux-runtime!
       sink
       (&
@@ -2031,6 +2034,7 @@ f:
       false
       false
       false
+      false
       ".L_tl_null_arena")
     (let
       [unit-out (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
@@ -2041,28 +2045,30 @@ f:
         (unwrap-object (linux_asm.assemble-linux-x64-object (& printed) false))]
       [view (elf-view (& obj.bytes))]
       [table (decode-line-rows (& obj.bytes) (& view))]
-      [runtime
-        (array
-          "tl_memcpy"
-          "tl_array_zero"
-          "tl_thread_init"
-          "tl_thread_local_word_addr"
-          "tl_linux_clone")]
-      (test.assert-i64-eq table.rows.len 10 "three rows of f, one per follower")
+      (test.assert-i64-eq
+        table.rows.len
+        (+ unit-out.fn-units.len 2)
+        "three rows of f, one per follower")
+      (test.assert-true
+        (> unit-out.fn-units.len 6)
+        "the runtime has functions of its own and of its module")
       ;; `f` ends with popq, popq, ret behind its second three-byte addq.
       (assert-line-row! (& table) 2 8 9 5 "last row of f")
       (assert-line-row! (& table) 3 14 0 0 "thunk")
       (assert-line-row! (& table) 4 15 0 0 "adapter")
-      (for [i (iterator.range 0 5)]
+      (for [i (iterator.range 3 unit-out.fn-units.len)]
         (let
-          [name (& (array-ref runtime i))]
-          (assert-line-row!
-            (& table)
-            (+ i 5)
-            (elf-function-offset (& obj.bytes) (& view) name)
-            0
-            0
-            (string.copy name))))
+          [name (& (array-ref unit-out.fn-units.slots i).symbol)]
+          ;; A function with a local label has no ELF symbol.
+          (unless
+            (string.is-string-prefix-at name ".L" 0)
+            (assert-line-row!
+              (& table)
+              (+ i 2)
+              (elf-function-offset (& obj.bytes) (& view) name)
+              0
+              0
+              (string.copy name)))))
       (test.assert-true
         (string.eq (& obj.bytes) (& again.bytes))
         "the printed assembly has the same rows"))))

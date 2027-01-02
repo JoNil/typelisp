@@ -36,6 +36,7 @@
 (import compiler_embedded_stdlib as embedded_stdlib)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
+(import compiler_runtime_module as runtime_module)
 (import compiler_load)
 (import compiler_check_core)
 (import compiler_tli_compact_ir as tli_compact_ir)
@@ -2272,7 +2273,7 @@
               (+ pool-base (+ expr-pool (+ type-pool (+ surface interns)))))))]
       [remainder : i64 (- live-delta named)]
       (with-scratch
-        (io.print-error
+        (counters.print-row!
           (compiler-driver-profile-lifetime-line
             (& boundary)
             "total"
@@ -2280,7 +2281,7 @@
             cumulative-alloc
             live-delta
             peak-delta))
-        (io.print-error
+        (counters.print-row!
           (compiler-driver-profile-lifetime-line
             (& boundary)
             "input-bytes"
@@ -2288,7 +2289,7 @@
             cumulative-alloc
             input-bytes
             peak-delta))
-        (io.print-error
+        (counters.print-row!
           (compiler-driver-profile-lifetime-line
             (& boundary)
             "frontend-read-parse"
@@ -2296,7 +2297,7 @@
             cumulative-alloc
             enclosing
             peak-delta))
-        (io.print-error
+        (counters.print-row!
           (compiler-driver-profile-lifetime-line
             (& boundary)
             "token-storage"
@@ -2304,7 +2305,7 @@
             cumulative-alloc
             tokens
             peak-delta))
-        (io.print-error
+        (counters.print-row!
           (compiler-driver-profile-lifetime-line
             (& boundary)
             "reader-origin-storage"
@@ -2312,7 +2313,7 @@
             cumulative-alloc
             origins
             peak-delta))
-        (io.print-error
+        (counters.print-row!
           (compiler-driver-profile-lifetime-line
             (& boundary)
             "parsed-source-base"
@@ -2320,7 +2321,7 @@
             cumulative-alloc
             pool-base
             peak-delta))
-        (io.print-error
+        (counters.print-row!
           (compiler-driver-profile-lifetime-line
             (& boundary)
             "parsed-expr-pool"
@@ -2328,7 +2329,7 @@
             cumulative-alloc
             expr-pool
             peak-delta))
-        (io.print-error
+        (counters.print-row!
           (compiler-driver-profile-lifetime-line
             (& boundary)
             "parsed-type-pool"
@@ -2336,7 +2337,7 @@
             cumulative-alloc
             type-pool
             peak-delta))
-        (io.print-error
+        (counters.print-row!
           (compiler-driver-profile-lifetime-line
             (& boundary)
             "loader-session-surface"
@@ -2344,7 +2345,7 @@
             cumulative-alloc
             surface
             peak-delta))
-        (io.print-error
+        (counters.print-row!
           (compiler-driver-profile-lifetime-line
             (& boundary)
             "intern-storage"
@@ -2352,7 +2353,7 @@
             cumulative-alloc
             interns
             peak-delta))
-        (io.print-error
+        (counters.print-row!
           (compiler-driver-profile-lifetime-line
             (& boundary)
             "embedded-tlci-cache"
@@ -2360,7 +2361,7 @@
             cumulative-alloc
             embedded-cache
             peak-delta))
-        (io.print-error
+        (counters.print-row!
           (compiler-driver-profile-lifetime-line
             (& boundary)
             "remainder"
@@ -2384,7 +2385,7 @@
     ;; Reclaim each row's formatting buffers as soon as it is written.
     (let
       [mark : arena.ArenaMark (arena.mark)]
-      (io.print-error
+      (counters.print-row!
         (str_cat.str-cat
           "\ncompile-batch-profile|"
           (string.int->string ordinal)
@@ -2427,7 +2428,7 @@
       [live-bytes : i64 (profile.alloc-live)]
       (if (= ordinal 0)
         (begin
-          (io.print-error
+          (counters.print-row!
             "compile-batch-profile|entry_ordinal|marker|elapsed_ms|alloc_delta_bytes|live_delta_bytes|peak_live_delta_bytes|live_bytes|entry0_baseline_delta_bytes\n")
           (compiler-driver-profile-set!
             state
@@ -2558,7 +2559,7 @@
               state
               compiler-driver-batch-profile-best-peak-metric)
             peak-delta))
-        (io.print-error
+        (counters.print-row!
           (compiler-driver-profile-line
             (& phase)
             (-
@@ -2580,7 +2581,7 @@
         (cfg
           compile-profile-summary
           unit
-          (io.print-error
+          (counters.print-row!
             (str_cat.str-cat
               "compile-profile-detail|intern.phase.render|"
               phase
@@ -2620,13 +2621,13 @@
           (compiler_optimize.compiler-opt-profile-summary-reset! state)
           (be_state.compiler-backend-profile-summary-reset! state))
         unit)
-      (io.print-error
+      (counters.print-row!
         "compile-profile|phase|elapsed_ms|alloc_delta_bytes|live_delta_bytes|peak_live_delta_bytes\n")
-      (io.print-error
+      (counters.print-row!
         "compile-profile-lifetime|boundary|owner|lifetime|cumulative_alloc_bytes|retained_live_bytes|peak_delta_bytes\n")
       (cfg
         compile-profile-summary
-        (io.print-error
+        (counters.print-row!
           "compile-profile-summary|scope|kind|rank|name|elapsed_ms|calls\n")
         unit)
       (compiler-driver-profile-start-phase state))))
@@ -2639,7 +2640,7 @@
       compile-profile-summary
       unit
       (begin
-        (io.print-error
+        (counters.print-row!
           (str_cat.str-cat
             "compile-profile-detail|prelude.source_pipeline_entries|"
             (string.int->string
@@ -2647,7 +2648,7 @@
                 state
                 compiler-driver-profile-prelude-source-pipeline-entries-metric))
             "\n"))
-        (io.print-error
+        (counters.print-row!
           (str_cat.str-cat
             "compile-profile-detail|prelude.hydrations|"
             (string.int->string
@@ -2665,7 +2666,7 @@
         (profile_state.compiler-profile-state-peak-finish! state)]
       [intern-metrics-address : u64
         (compiler-driver-profile-intern-metrics-address state)]
-      (io.print-error
+      (counters.print-row!
         (compiler-driver-profile-line
           "total"
           (-
@@ -2701,6 +2702,7 @@
   (cfg
     compile-profile
     `(let
+      [_runtime : unit (compiler-driver-prepare-runtime-module!)]
       [total-state ,_state]
       [_start : unit (compiler-driver-profile-start-total total-state)]
       [total-result ,compile]
@@ -3339,7 +3341,9 @@
         out))))
 
 (define (compiler-driver-mir-route-report-path) : String
-  (if (env.var-exists? "TYPELISP_MIR_ROUTE_REPORT")
+  (if (and
+    (not (runtime_module.compiling?))
+    (env.var-exists? "TYPELISP_MIR_ROUTE_REPORT"))
     (env.var-value "TYPELISP_MIR_ROUTE_REPORT")
     ""))
 
@@ -3348,7 +3352,9 @@
 ;; route report and the program. "" without the variable.
 (define (compiler-driver-ir-report-path)
   (:cold) : String
-  (if (env.var-exists? "TYPELISP_IR_REPORT")
+  (if (and
+    (not (runtime_module.compiling?))
+    (env.var-exists? "TYPELISP_IR_REPORT"))
     (env.var-value "TYPELISP_IR_REPORT")
     ""))
 
@@ -4786,6 +4792,7 @@
   [retire-after-lower? : bool]
   [opt-level : i64]
   [post-expand : compiler_lower.LowerPostExpand]) : ResultCompilerDriverLowered
+  (compiler-driver-prepare-runtime-module!)
   (let
     [_configure-input : unit
       (compiler-driver-lower-state-configure-input!
@@ -5511,6 +5518,7 @@
 (define (compiler-driver-package-runtime-scope-new-with-paths
   [home : arena.Arena]
   [paths : (& cli_option.CompilerInvocationPaths)]) : CompilerDriverPackageRuntimeScope
+  (compiler-driver-prepare-runtime-module!)
   (let
     [home-pools : compiler_ast_types.AstPoolSelection
       (compiler_ast_types.ast-pool-selection-save)]
@@ -5815,6 +5823,121 @@
           spans
           checked.pools)]
       [(Err diag) (Err diag (compiler-driver-state-advisories (& scope.state)))])))
+
+;; --- The Linux runtime module -------------------------------------------------
+;; Call before a compile owns any state. A compiler that embeds the module has
+;; nothing to do; any other one compiles it once per process, every variant it
+;; could be asked for, as no program's features are known yet.
+(define (compiler-driver-prepare-runtime-module!)
+  (:cold) : unit
+  (unless
+    (or (runtime_module.ready?) (runtime_module.compiling?))
+    (let
+      [telemetry? : bool (events.swap-compiler-telemetry! false)]
+      [bodies : (__tl_dyn-array (__tl_dyn-array u8))
+        (__tl_make-array (__tl_dyn-array u8) runtime_module.variant-count)]
+      (runtime_module.set-compiling! true)
+      (cfg compile-profile (counters.set-quiet! true) unit)
+      (for [v (iterator.range 0 runtime_module.variant-count)]
+        (set!
+          (array-ref bodies v)
+          (if (runtime_module.variant-reachable? v)
+            (compiler-driver-compile-runtime-module! v)
+            (__tl_make-array u8 0))))
+      (runtime_module.set-compiling! false)
+      (cfg compile-profile (counters.set-quiet! false) unit)
+      (runtime_module.install! (& bodies))
+      (let
+        [_off : bool (events.swap-compiler-telemetry! telemetry?)]
+        unit))))
+
+;; Compile variant V in a session of its own: -O2, the embedded stdlib, and none
+;; of the invocation's flags. Only its captured functions leave the session.
+(define (compiler-driver-compile-runtime-module! [v : i64]) : (__tl_dyn-array
+    u8)
+  (let
+    [caller : arena.Arena (arena.current)]
+    [body : (__tl_dyn-array u8) (__tl_make-array u8 0)]
+    [path : String "linux_arena.tl"]
+    [target : be_state.CompilerBackendTarget
+      be_state.CompilerBackendTarget.Linux]
+    [names : svec.Vec (svec.new)]
+    [roots : svec.Vec (svec.new)]
+    [paths : cli_option.CompilerInvocationPaths
+      (cli_option.compiler-invocation-paths)]
+    [_embedded-stdlib : unit
+      (begin
+        (set! paths.stdlib-fallback "")
+        (set! paths.embedded-stdlib-source-manifest ""))]
+    ;; A test binary embeds no stdlib.
+    [_test-stdlib : unit (cfg test (svec.push-ref! (&mut roots) "stdlib") unit)]
+    [scope : CompilerDriverPackageRuntimeScope
+      (compiler-driver-package-runtime-scope-new-with-paths
+        (arena.current)
+        (& paths))]
+    [previous-debug : compiler_optimize.CompilerOptDebugScope
+      (compiler_optimize.compiler-opt-debug-enter!
+        (compiler-driver-state-entry-structural-session (& scope.state))
+        false
+        ""
+        false)]
+    (for [bit (iterator.range 0 4)]
+      (when
+        (!= (bit-and (shr v bit) 1) 0)
+        (svec.push-ref! (&mut names) (runtime_module.variant-cfg-name bit))))
+    (let
+      [cfgs : sym_i64_env.SymI64Env
+        (compiler-driver-state-target-cfgs
+          (&mut scope.state)
+          target
+          (target_cfg.compiler-target-user-cfgs (& names)))]
+      [lowered : ResultCompilerDriverLowered
+        (match (compiler-driver-package-runtime-load-entry
+          (&mut scope)
+          (& path)
+          (compiler_load.CompilerLoadMaybeString.CompilerLoadSomeString
+            (runtime_module.source))
+          (& roots)
+          ""
+          (& (compiler_load.compiler-pkg-deps-empty))
+          false
+          cfgs
+          cfgs)
+          [(Ok decls paths _ _)
+            (compiler-driver-package-runtime-lower
+              (&mut scope)
+              ""
+              target
+              (be_state.CompilerBackendMode.Sse2)
+              decls
+              paths
+              (svec.new)
+              cfgs
+              2
+              ""
+              compiler_lower.LowerPostExpand.Keep)]
+          [(Err diagnostic)
+            (Err diagnostic (compiler-driver-state-advisories (& scope.state)))])]
+      (match (compiler-driver-emit-lowered-result
+        (CompilerDriverOutputRoute.MirObject)
+        (& path)
+        lowered
+        target
+        true
+        (be_state.CompilerBackendMode.Sse2)
+        2
+        false
+        false
+        false)
+        [(Emitted (MirObject object-unit) _)
+          (set! body (in-arena caller (runtime_module.capture (& object-unit))))]
+        [(Emitted (Err diagnostic) _)
+          (compiler-driver-report-source-diagnostic (deref diagnostic))
+          (io.panic "compiler: the runtime module does not compile\n")]
+        [_ (io.panic "compiler driver: unexpected emit result")]))
+    (compiler_optimize.compiler-opt-debug-leave! previous-debug)
+    (compiler-driver-package-runtime-scope-release! (&mut scope))
+    body))
 
 (define (compiler-driver-load-package-file-with-runtime-cfg
   [input-path : (& str)]

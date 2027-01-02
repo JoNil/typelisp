@@ -32,6 +32,7 @@
   [emit-entry : bool]
   [crt-entry : bool]
   [profile : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendBuffer
+  (test_support.need-runtime-module!)
   (let
     [sink (mir_obj.mir-data-sink-attach! state target)]
     (finish-program
@@ -58,6 +59,7 @@
   [emit-entry : bool]
   [crt-entry : bool]
   [profile : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackend
+  (test_support.need-runtime-module!)
   (let
     [sink (mir_obj.mir-data-sink-attach! state target)]
     [buf

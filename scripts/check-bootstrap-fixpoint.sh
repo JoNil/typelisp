@@ -443,6 +443,7 @@ build_bootstrap_stage2_image() {
     cp "$_bs2_image" "$_receipt_dir/stdlib.tlci"
     cp "$_bs2_image.tlch" "$_receipt_dir/stdlib.tlci.tlch"
     cp "$_bs2_image.obj" "$_receipt_dir/stdlib.tlci.obj"
+    cp "$_bs2_image.runtime" "$_receipt_dir/stdlib.tlci.runtime"
     _source_hash=$(cat "$_bs2_workdir/source-hash.txt")
     _builder_key=$(cat "$_bs2_workdir/builder-key.txt")
     printf '%s|%s|%s|%s\n' "$HOST_OS" "${_producer_sha256%% *}" "$_source_hash" "$_builder_key" \
@@ -456,6 +457,7 @@ sync_bootstrap_embedded_dir() {
     cp "$_sbed_src_image" "$BOOTSTRAP_EMBEDDED_IMAGE" || return $?
     cp "$_sbed_src_image.tlch" "$BOOTSTRAP_EMBEDDED_IMAGE.tlch" || return $?
     cp "$_sbed_src_image.obj" "$BOOTSTRAP_EMBEDDED_IMAGE.obj" || return $?
+    cp "$_sbed_src_image.runtime" "$BOOTSTRAP_EMBEDDED_IMAGE.runtime" || return $?
     for _sbed_name in source-hash.txt builder-key.txt modules.txt "prelude-surface-$HOST_OS.rodata"; do
         if [ -f "$_sbed_src_dir/$_sbed_name" ]; then
             cp "$_sbed_src_dir/$_sbed_name" "$BOOTSTRAP_EMBEDDED_WORKDIR/$_sbed_name" || return $?
@@ -549,6 +551,7 @@ bootstrap_tlci_mutation_snapshot() {
         "$_btms_image.tlch" \
         "$WORKDIR/tlci-mutation-$_btms_label.tlci.tlch"
     cp "$_btms_image.obj" "$WORKDIR/tlci-mutation-$_btms_label.obj"
+    cp "$_btms_image.runtime" "$WORKDIR/tlci-mutation-$_btms_label.runtime"
     cp \
         "$_btms_workdir/source-hash.txt" \
         "$WORKDIR/tlci-mutation-$_btms_label.source-hash"
@@ -579,6 +582,8 @@ bootstrap_tlci_mutation_snapshot() {
             "stage1/$_btms_label envelope"
         bootstrap_tlci_require_same_artifact "$WORKDIR/tlci-mutation-stage1.obj" \
             "$WORKDIR/tlci-mutation-$_btms_label.obj" "stage1/$_btms_label Windows runtime"
+        bootstrap_tlci_require_same_artifact "$WORKDIR/tlci-mutation-stage1.runtime" \
+            "$WORKDIR/tlci-mutation-$_btms_label.runtime" "stage1/$_btms_label Linux runtime"
         bootstrap_tlci_require_same_artifact \
             "$WORKDIR/tlci-mutation-stage1.source-hash" \
             "$WORKDIR/tlci-mutation-$_btms_label.source-hash" \
@@ -987,7 +992,7 @@ build_bootstrap_sysroot() {
 # The embedded-stdlib image files build-stdlib-sysroot.sh compiles into its
 # builder tool.
 bootstrap_sysroot_image_key() {
-    for _bsik_name in stdlib.tlci stdlib.tlci.tlch stdlib.tlci.obj source-hash.txt; do
+    for _bsik_name in stdlib.tlci stdlib.tlci.tlch stdlib.tlci.obj stdlib.tlci.runtime source-hash.txt; do
         if [ -f "$ROOT/target/embedded-stdlib-tlci/$_bsik_name" ]; then
             sha256sum -b < "$ROOT/target/embedded-stdlib-tlci/$_bsik_name" || return $?
         else

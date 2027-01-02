@@ -9,6 +9,7 @@
 (import compiler_ast_types)
 (import compiler_builtin_ids as cbi)
 (import compiler_regalloc)
+(import compiler_runtime_module as runtime_module)
 (import compiler_liveness)
 (import compiler_optimize)
 (import stdlib.io)
@@ -237,7 +238,12 @@
           (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
             [(Block _ instrs)
               (let
-                [n : i64 instrs.len]
+                [n
+                  : i64
+                  ;; The allocator can't be written in terms of itself.
+                  (if (runtime_module.compiling?)
+                    0
+                    instrs.len)]
                 [fused : i64 0]
                 (for [j (iterator.range 1 n)]
                   (when

@@ -1,13 +1,12 @@
 ;; compiler_backend_runtime_tests.tl - Focused runtime leaf composition tests.
-(import compiler_backend_program_data as be_data)
 (import compiler_backend_runtime_common as runtime_common)
-(import compiler_backend_runtime_linux as runtime_linux)
 (import compiler_backend_runtime_windows as runtime_windows)
 (import compiler_backend_state as be_state)
 (import compiler_backend_test_support as test_support)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_str_cat as str_cat)
+(import compiler_x64_mir_entry as mir_entry)
 (import compiler_x64_mir_helpers as mir_helpers)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_print as mir_print)
@@ -123,18 +122,12 @@
         base.startup-profile
         base.backtrace
         127)]
-    (for [variant (iterator.range 0 4)]
+    (for [windows? (array true false)]
       (let
         [text : String
-          (be_data.compiler-backend-runtime-functions-for-target
-            (if (< variant 2)
-              (be_state.CompilerBackendTarget.Linux)
-              (be_state.CompilerBackendTarget.Windows))
-            features
-            false
-            (= (% variant 2) 1)
-            true
-            true)]
+          (test_support.compiler-backend-test-runtime-functions
+            windows?
+            (& features))]
         (test.assert-true
           (runtime-frames-within-one-page? (& text))
           "a runtime helper lowers %rsp by more than a page, or unreadably")))
@@ -346,14 +339,6 @@
       (test_support.compiler-backend-test-runtime-functions false (& full))]
     [windows-full-functions : String
       (test_support.compiler-backend-test-runtime-functions true (& full))]
-    [linux-ordinary-alloc : String
-      (runtime_linux.compiler-backend-runtime-linux-alloc-functions-base
-        false
-        false)]
-    [linux-profile-ordinary-alloc : String
-      (runtime_linux.compiler-backend-runtime-linux-alloc-functions-base
-        true
-        false)]
     [windows-ordinary-alloc : String
       (runtime_windows.compiler-backend-runtime-windows-alloc-functions-base
         false
@@ -619,7 +604,7 @@
           (& linux-min-functions)
           ".globl tl_arena_current")
         "minimal Linux functions keep the arena API")
-      ;; They come after the seven helpers.
+      ;; They come after the seven helpers and before the runtime module's functions.
       (test.assert-true
         (string.contains
           (& linux-min-functions)
@@ -662,30 +647,6 @@
         "minimal Windows data omits the arena debug registry")
       (let
         [text : String
-          (runtime_linux.compiler-backend-runtime-linux-arena-functions
-            false
-            false)]
-        (test.assert-true
-          (not (compiler-backend-runtime-test-contains? (& text) "arena_debug"))
-          "disabled Linux arena debug emits no arena-debug hooks"))
-      (let
-        [text : String
-          (runtime_linux.compiler-backend-runtime-region-reset-functions
-            false
-            false)]
-        (test.assert-true
-          (not (compiler-backend-runtime-test-contains? (& text) "arena_debug"))
-          "disabled Linux reset debug emits no arena-debug hooks"))
-      (let
-        [text : String
-          (runtime_linux.compiler-backend-runtime-linux-alloc-functions-base
-            false
-            false)]
-        (test.assert-true
-          (not (compiler-backend-runtime-test-contains? (& text) "arena_debug"))
-          "disabled Linux allocator debug emits no arena-debug hooks"))
-      (let
-        [text : String
           (runtime_windows.compiler-backend-runtime-windows-arena-functions
             false
             false)]
@@ -710,10 +671,6 @@
           "disabled Windows allocator debug emits no arena-debug hooks"))
       (test.assert-true
         (and
-          (= (string.string-length (& linux-ordinary-alloc)) 6474)
-          (= (hash.string-key (& linux-ordinary-alloc)) 1655171476)
-          (= (string.string-length (& linux-profile-ordinary-alloc)) 13199)
-          (= (hash.string-key (& linux-profile-ordinary-alloc)) 902950819)
           (= (string.string-length (& windows-ordinary-alloc)) 13047)
           (= (hash.string-key (& windows-ordinary-alloc)) 1669828630)
           (= (string.string-length (& windows-profile-ordinary-alloc)) 21331)
@@ -773,33 +730,23 @@
           ".globl tl_alloc")
         "full Windows functions emit the allocator")
       (let
-        [linux-zeroed : String
-          (runtime_linux.compiler-backend-runtime-linux-alloc-zeroed-functions
-            false)]
         [windows-zeroed : String
           (runtime_windows.compiler-backend-runtime-windows-alloc-zeroed-functions
             false)]
         (test.assert-true
           (and
             (compiler-backend-runtime-test-contains?
-              (& linux-zeroed)
-              ".L_tl_alloc_zeroed_check:\n    testq $5, 48(%r9)\n    jnz .L_tl_alloc_zeroed_fill\n    ret\n")
-            (compiler-backend-runtime-test-contains?
               (& windows-zeroed)
               ".L_tl_alloc_zeroed_check:\n    testq $5, 48(%r9)\n    jnz .L_tl_alloc_zeroed_fill\n    ret\n")
             (compiler-backend-runtime-test-contains?
-              (& linux-zeroed)
+              (& windows-zeroed)
               "cmpq $16, %rdx\n    ja .L_tl_alloc_zeroed_gt16\n    cmpq $8, %rdx\n    jb .L_tl_alloc_zeroed_lt8\n    movq $0, (%rax)\n    movq $0, -8(%rax,%rdx)")
             (compiler-backend-runtime-test-contains?
-              (& linux-zeroed)
+              (& windows-zeroed)
               ".L_tl_alloc_zeroed_bulk:\n    pxor %xmm0, %xmm0\n    cmpq $128, %rdx\n    jb .L_tl_alloc_zeroed_64_127\n    movq %rax, %r8\n    movq %rdx, %rcx\n    subq $128, %rcx\n.L_tl_alloc_zeroed_128:\n    movups %xmm0, (%r8)")
             (compiler-backend-runtime-test-contains?
-              (& linux-zeroed)
+              (& windows-zeroed)
               ".L_tl_alloc_zeroed_tail64:\n    movups %xmm0, -64(%rax,%rdx)")
-            (not
-              (compiler-backend-runtime-test-contains?
-                (& linux-zeroed)
-                "rep stos"))
             (not
               (compiler-backend-runtime-test-contains?
                 (& windows-zeroed)
@@ -819,25 +766,22 @@
             ".globl tl_alloc_aligned")
           (compiler-backend-runtime-test-contains?
             (& linux-full-functions)
-            "leaq -1(%rsi), %r11\n    cmpq $4095, %r11")
+            "    cmpq $4095, %rax\n    ja ")
           (compiler-backend-runtime-test-contains?
             (& windows-full-functions)
             "cmpq $4096, %rdx")
           (compiler-backend-runtime-test-contains?
             (& linux-full-functions)
-            "testq %rdi, %rdi\n    js .L_tl_alloc_abort")
+            "    call tl_oom_abort\n")
           (compiler-backend-runtime-test-contains?
             (& windows-full-functions)
             "testq %rcx, %rcx\n    js .L_tl_alloc_aligned_win_abort")
-          (compiler-backend-runtime-test-contains?
-            (& linux-full-functions)
-            "cmpq $1, %rdi\n    adcq $7, %rdi\n    andq $-8, %rdi")
           (compiler-backend-runtime-test-contains?
             (& windows-full-functions)
             "addq $7, %rcx\n    jc .L_tl_alloc_aligned_win_abort\n    jo .L_tl_alloc_aligned_win_abort")
           (compiler-backend-runtime-test-contains?
             (& linux-full-functions)
-            "jmp .L_tl_alloc_slow")
+            "    jmp .L_rt_alloc_slow\n")
           (compiler-backend-runtime-test-contains?
             (& windows-full-functions)
             ".L_tl_alloc_aligned_win_atomic_cas:"))
@@ -845,8 +789,8 @@
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& linux-full-functions)
-          ".L_tl_arena_mmap:\n    xorl %edi, %edi\n    movl $3, %edx\n    movl $0x22, %r10d\n    movq $-1, %r8\n    xorl %r9d, %r9d\n    movl $9, %eax\n    syscall")
-        "Linux arena mmap passes fd -1")
+          "    xorl %edi, %edi\n    movl $3, %edx\n    movl $34, %r10d\n    movq $-1, %r8\n    xorl %r9d, %r9d\n    movl $9, %eax\n    syscall\n")
+        "Linux arena mmap passes no address hint and fd -1")
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& windows-full-functions)
@@ -916,8 +860,8 @@
           (test.assert-true
             (compiler-backend-runtime-test-contains?
               (& linux-full-functions)
-              "pushq %rcx\n    movq %rax, %rdi\n    call .L_tl_arena_debug_register_root\n    popq %rcx")
-            "debug Linux arena root registration preserves %rcx around the table scan")
+              "    call .L_rt_register_root_bang\n")
+            "debug Linux arena creation registers the root")
           (test.assert-true
             (compiler-backend-runtime-test-contains?
               (& windows-full-functions)
@@ -926,7 +870,7 @@
           (test.assert-true
             (compiler-backend-runtime-test-contains?
               (& linux-full-functions)
-              "orq $8, 48(%rdi)")
+              "    orq $8, 48(")
             "debug protection uses a flag separate from atomic state")
           (test.assert-true
             (compiler-backend-runtime-test-contains?
@@ -941,7 +885,7 @@
           (test.assert-true
             (compiler-backend-runtime-test-contains?
               (& linux-full-functions)
-              "jnz tl_arena_debug_destroy_abort")
+              "    call tl_arena_debug_destroy_abort\n")
             "debug Linux destroy fails before release")
           (test.assert-true
             (compiler-backend-runtime-test-contains?
@@ -956,7 +900,7 @@
           (test.assert-true
             (compiler-backend-runtime-test-contains?
               (& linux-full-functions)
-              "lock cmpxchgq %rsi, 48(%r8)")
+              "    lock cmpxchgq %rdx, (%rdi)\n")
             "debug mode preserves the atomic 1/3 lock protocol"))
         unit)
       (test.assert-true
@@ -1035,44 +979,6 @@
         "profile counters use ELF TLS on Linux and TEB TLS slots on Windows, gated on profile"))))
 
 (test
-  compiler-backend-runtime-compact-alloc-selection
-  ;; Mode 1 is an open image, mode 8 the runtime of the -Os stdlib archive.
-  (for [mode (iterator.range 0 9)]
-    (let
-      [features
-        (runtime_common.CompilerBackendRuntimeFeatures
-          true
-          true
-          true
-          (= mode 3)
-          (= mode 4)
-          false
-          (= mode 5)
-          (= mode 6)
-          (if (= mode 7)
-            95
-            31))]
-      [body
-        (be_data.compiler-backend-runtime-functions-for-target
-          (be_state.CompilerBackendTarget.Linux)
-          features
-          (and (!= mode 1) (!= mode 8))
-          (!= mode 2)
-          (= mode 8)
-          true)]
-      (test.assert-true
-        (and
-          (=
-            (string.contains
-              (& body)
-              "tl_alloc_zeroed:\n    pushq %rdi\n    call tl_alloc\n")
-            (or (= mode 0) (= mode 8)))
-          (=
-            (string.contains (& body) ".L_tl_alloc_zeroed_bulk:")
-            (and (!= mode 0) (!= mode 8))))
-        "only ordinary closed size builds and the archive share the allocator"))))
-
-(test
   compiler-backend-runtime-arena-sanitizer-variants
   (let
     [mode : i64 0]
@@ -1103,13 +1009,13 @@
           (string.contains (& linux) "tl_arena_sanitize_enable:")
           "Linux selects the sanitizer entry")
         (test.assert-true
-          (string.contains (& linux) "movq $28, %rax")
+          (string.contains (& linux) "    movl $28, %eax\n    syscall\n")
           "Linux quarantine discards resident pages")
         (test.assert-true
-          (string.contains (& linux) "movq $10, %rax")
+          (string.contains (& linux) "    movl $10, %eax\n    syscall\n")
           "Linux quarantine makes retired mappings inaccessible")
         (test.assert-false
-          (string.contains (& linux) "movq $11, %rax")
+          (string.contains (& linux) "    movl $11, %eax\n")
           "Linux retirement never releases quarantined address ranges")
         (test.assert-true
           (string.contains (& windows) "tl_arena_sanitize_enable:")
@@ -1144,19 +1050,8 @@
         startup-profile
         extra-features
         63)]
-    [linux : String
-      (test_support.compiler-backend-test-runtime-functions false (& features))]
     [windows : String
       (test_support.compiler-backend-test-runtime-functions true (& features))]
-    (test.assert-true
-      (and
-        (string.contains
-          (& linux)
-          "jnz .L_tl_region_reset_find\n.L_tl_region_reset_invalid:\n    jmp tl_region_abort\n")
-        (string.contains
-          (& linux)
-          "syscall\n    movq %r10, %r9\n    jmp .L_tl_region_reset_drop_newer\n"))
-      "Linux reset branches directly after a failed search or unmap")
     (test.assert-true
       (and
         (string.contains
@@ -1177,34 +1072,45 @@
   (compiler-backend-runtime-test-fallthroughs true true true true))
 
 (test
-  compiler-backend-shared-object-profile-tls-rewrite
-  (match (be_data.compiler-backend-shared-object-tls-line
-    "    addq $8, %fs:tl_profile_alloc_total_bytes@tpoff"
-    "tl_alloc8")
-    [(Ok text)
-      (test.assert-true
-        (string.eq
-          (& text)
-          "    movq tl_profile_alloc_total_bytes@gottpoff(%rip), %r11\n    addq $8, %fs:(%r11)")
-        "shared-object rewriter lowers profile TLS addq with dead %r11")]
-    [(Err msg) (test.assert-true false msg)])
-  (match (be_data.compiler-backend-shared-object-tls-line
-    "    cmpq %fs:tl_profile_alloc_peak_bytes@tpoff, %r10"
-    "tl_alloc")
-    [(Ok text)
-      (test.assert-true
-        (string.eq
-          (& text)
-          "    movq tl_profile_alloc_peak_bytes@gottpoff(%rip), %r11\n    cmpq %fs:(%r11), %r10")
-        "shared-object rewriter lowers profile TLS cmpq with dead %r11")]
-    [(Err msg) (test.assert-true false msg)])
-  (match (be_data.compiler-backend-shared-object-tls-line
-    "    subq %r11, %fs:tl_profile_alloc_live_bytes@tpoff"
-    "tl_region_reset")
-    [(Ok text)
-      (test.assert-true
-        (string.eq
-          (& text)
-          "    movq tl_profile_alloc_live_bytes@gottpoff(%rip), %rax\n    subq %r11, %fs:(%rax)")
-        "shared-object rewriter lowers profile TLS subq in tl_region_reset with dead %rax")]
-    [(Err msg) (test.assert-true false msg)]))
+  compiler-backend-runtime-compact-alloc-selection
+  ;; A build for size takes the small allocator only for a plain runtime. Only
+  ;; the others have `alloc-dirty`, as their `tl_alloc_zeroed` claims the block.
+  (test_support.need-runtime-module!)
+  (for [mode (iterator.range 0 8)]
+    (let
+      [features
+        (runtime_common.CompilerBackendRuntimeFeatures
+          true
+          true
+          true
+          (= mode 2)
+          (= mode 3)
+          false
+          (= mode 4)
+          (= mode 5)
+          (if (= mode 6)
+            95
+            31))]
+      [sink (mir_obj.mir-data-sink-new false false)]
+      (mir_entry.commit-linux-runtime!
+        sink
+        (& features)
+        ;; Mode 7 is the runtime of the archive.
+        (!= mode 7)
+        (!= mode 1)
+        false
+        false
+        ".L_tl_null_arena")
+      (let
+        [text : String
+          (mir_print.mir-object-unit-print-asm
+            (& (mir_obj.mir-data-sink-finish sink (text_buf.empty))))]
+        [compact? : bool (not (string.contains (& text) ".L_rt_alloc_dirty:"))]
+        (test.assert-true
+          (string.contains (& text) "\ntl_alloc_zeroed:\n")
+          "tl_alloc_zeroed")
+        (test.assert-true
+          (= compact? (or (= mode 0) (= mode 7)))
+          (str_cat.str-cat
+            "the allocator for size, mode "
+            (string.int->string mode)))))))

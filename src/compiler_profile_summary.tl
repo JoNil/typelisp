@@ -1,4 +1,5 @@
 ;; compiler_profile_summary.tl - bounded deterministic job-owned reports.
+(import compiler_profile_counters as counters)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_profile_state as profile_state)
@@ -436,7 +437,7 @@
   [name : (& str)]
   [elapsed : i64]
   [calls : i64]) : unit
-  (io.print-error
+  (counters.print-row!
     (str_cat.str-cat
       "compile-profile-summary|"
       scope-name

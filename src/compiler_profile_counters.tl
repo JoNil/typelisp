@@ -34,14 +34,31 @@
 ;; for slots a test reads, because loading it and expanding its macros would
 ;; cost the default self-compile work for code it then discards.
 (import stdlib.comptime)
-(cfg compile-profile (import stdlib.io))
+(cfg (any compile-profile test) (import stdlib.io))
 (cfg compile-profile (import stdlib.str_cat_runtime as str_cat))
 (cfg compile-profile (import stdlib.string))
+
+;; The compiler compiles a module of its own before the first program. Its rows
+;; are no part of that program's profile.
+(cfg
+  (any compile-profile test)
+  (define quiet? : bool
+    false))
+
+(cfg
+  (any compile-profile test)
+  (define (set-quiet! [on? : bool]) : unit
+    (set! quiet? on?)))
+
+(cfg
+  (any compile-profile test)
+  (define (print-row! [text : (& str)]) : unit
+    (unless quiet? (io.print-error text))))
 
 (cfg
   compile-profile
   (define (profile-counter-row! [row : String] [value : i64]) : unit
-    (io.print-error
+    (print-row!
       (str_cat.str-cat
         "compile-profile|"
         row
@@ -52,7 +69,7 @@
 (cfg
   compile-profile
   (define (profile-counter-live-row! [row : String] [value : i64]) : unit
-    (io.print-error
+    (print-row!
       (str_cat.str-cat
         "compile-profile|"
         row
@@ -63,7 +80,7 @@
 (cfg
   compile-profile
   (define (profile-counter-bare-row! [row : String] [value : i64]) : unit
-    (io.print-error
+    (print-row!
       (str_cat.str-cat
         "compile-profile|"
         row

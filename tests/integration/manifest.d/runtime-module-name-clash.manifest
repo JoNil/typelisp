@@ -1,0 +1,2 @@
+# A program may define the names the runtime's arena module uses inside.
+runtime_module_name_clash|all|0,1,2|tests/integration/runtime_module_name_clash.tl|42|-|-|stdlib/iterator.tl|stage-stdlib

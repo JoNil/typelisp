@@ -191,6 +191,7 @@ require_opt1_build_inputs() {
         "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci" \
         "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci.tlch" \
         "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci.obj" \
+        "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci.runtime" \
         "$ROOT/target/embedded-stdlib-tlci/source-hash.txt"; do
         if [ ! -s "$_req_file" ]; then
             echo "[build-invariance] missing bootstrap build input (run bootstrap-compiler first): $_req_file" >&2

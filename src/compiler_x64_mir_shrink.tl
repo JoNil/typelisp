@@ -15,7 +15,6 @@
 ;; - abort thunks: argument setups that located abort calls share move into
 ;;   a thunk that runs them and jumps to the handler;
 ;; compiler_x64_mir_object applies the fold and tail plans while encoding.
-(import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_outline_miner as miner)
 (import compiler_x64_mir_effects as fx)
 (import compiler_x64_mir_object as mir_obj)
@@ -63,7 +62,7 @@
       (deref ptr).coff)))
 
 (define (sym-hash [name : (& str)]) : i64
-  (runtime_prune.fold-symbol-hash name))
+  (mir_obj.mir-prune-sym-hash name))
 
 (define (mix [h : i64] [v : i64]) : i64
   (+ (* h 1099511628211) v))

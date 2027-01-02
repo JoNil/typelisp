@@ -2520,7 +2520,12 @@
       (for [access
         (array
           (array (cast 5 : i64) reg no-reg)
-          (array 6 no-reg reg)
+          (array
+            6
+            (if (= reg 0)
+              1
+              0)
+            reg)
           (array 7 reg no-reg))]
         (push-op!
           (&mut b)

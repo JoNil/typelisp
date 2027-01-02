@@ -13,7 +13,6 @@
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_print as mir_print)
 (import compiler_x64_mir_shrink as mir_shrink)
-(import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
@@ -1481,8 +1480,8 @@
 ;; local-exec TLS and no exported internal symbol. The emission keeps the
 ;; executable code nearly everywhere else: a thread-local access is marked where
 ;; it is made, `tl_shared_object_init` takes the place of the executable entry
-;; point, `compiler-backend-shared-object-runtime` rewrites the runtime text, and
-;; the finished unit gets the rest (`compiler-backend-share-mir-object!`).
+;; point, the abort lookup is written for it, and the finished unit gets the rest
+;; (`compiler-backend-share-mir-object!`).
 (define (compiler-backend-shared-object-target-message
   [target : be_state.CompilerBackendTarget]) : String
   (str_cat.str-cat
@@ -1685,6 +1684,8 @@
               (not debug?)
               (unsafe
                 (deref (be_state.compiler-backend-state-view backend-state)).win64-runtime)))
+          ;; A shared object such a program loads may take any runtime symbol
+          ;; from it; the member brings only those the program itself uses.
           (not (or crt-entry target-policy.shared-object))
           (runtime_common.compiler-backend-runtime-default?
             (& runtime-features))))]
@@ -1822,6 +1823,14 @@
                     (& runtime-features)
                     (be_state.compiler-backend-state-closed-executable?
                       backend-state)
+                    (and
+                      (be_state.compiler-backend-state-optimize-for-size?
+                        backend-state)
+                      (not (or crt-entry target-policy.shared-object))
+                      (or
+                        (be_state.compiler-backend-state-closed-executable?
+                          backend-state)
+                        archive-runtime?))
                     target-policy.shared-object
                     archive-runtime?
                     ".L_tl_null_arena"))
@@ -1895,13 +1904,6 @@
                                 (be_data.compiler-backend-runtime-functions-for-target
                                   target
                                   runtime-features
-                                  (and
-                                    (be_state.compiler-backend-target-elf?
-                                      target)
-                                    (be_state.compiler-backend-state-closed-executable?
-                                      backend-state))
-                                  (be_state.compiler-backend-state-optimize-for-size?
-                                    backend-state)
                                   ;; COFF skips the assembly-level runtime
                                   ;; prune, so each helper gets its own
                                   ;; COMDAT (with associative `.pdata`) for
@@ -1945,18 +1947,7 @@
                                   [(and debug? target-policy.linux)
                                     "    .section .text.typelisp_runtime,\"ax\"\n"]
                                   [else ".text\n"])
-                                (if target-policy.shared-object
-                                  (match (be_data.compiler-backend-shared-object-runtime
-                                    (& runtime))
-                                    [(Ok text) text]
-                                    [(Err message)
-                                      (return
-                                        (Err
-                                          (box
-                                            (compiler_diagnostic.compiler-diagnostic-at-start
-                                              ""
-                                              message))))])
-                                  runtime)
+                                runtime
                                 (be_debug.compiler-backend-abort-table-trailer
                                   target
                                   target-policy.shared-object
@@ -2026,14 +2017,10 @@
                   name)]
               [body : String
                 (be_operand.compiler-backend-function-symbol-index index name)]
-              (__tl_array-push!
-                hashes
-                (runtime_prune.fold-symbol-hash (& entry)))
+              (__tl_array-push! hashes (mir_obj.mir-prune-sym-hash (& entry)))
               (unless
                 (string.eq entry body)
-                (__tl_array-push!
-                  hashes
-                  (runtime_prune.fold-symbol-hash (& body))))))]))
+                (__tl_array-push! hashes (mir_obj.mir-prune-sym-hash (& body))))))]))
     hashes))
 
 (define (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-prepared-backend-state
@@ -2387,22 +2374,7 @@
               backend-state
               (& export-hashes)
               emit-entry)
-            (cond
-              [(be_state.compiler-backend-state-emission-target-policy
-                  backend-state).shared-object
-                (Ok final)]
-              ;; COFF retains its runtime fragments and unwind records.
-              [(and
-                  (be_state.compiler-backend-state-closed-executable?
-                    backend-state)
-                  (be_state.compiler-backend-target-elf? target))
-                (Ok
-                  (text_buf.append
-                    (text_buf.empty)
-                    (compiler-backend-closed-executable-finish
-                      backend-state
-                      (text_buf.render final))))]
-              [else (Ok final)]))]
+            (Ok final))]
         [(Err message)
           (let
             [owned-message : (Box compiler_diagnostic.CompilerDiagnostic)
@@ -2738,31 +2710,6 @@
             (and arg-entry-gate? (not coff?))
             (mir_shrink.take-image-arg-entries! sink export-hashes))
           (mir_shrink.merge-tails! sink opt-size? false))))))
-
-;; The closed program is the whole text, so only now are helper fragments
-;; known dead.
-;; A program linked against a prebuilt stdlib archive is not the whole text:
-;; archive members call runtime entry points (`tl_alloc16`, `tl_array_zero`,
-;; ...) this text never names, so every helper stays and the linker's section
-;; GC drops what no object references.
-(define (compiler-backend-closed-executable-finish
-  [backend-state : be_state.CompilerBackendState]
-  [asm : String]) : String
-  (if (be_state.compiler-backend-state-archive-runtime? backend-state)
-    asm
-    (let
-      [sink-addr : i64
-        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
-      ;; MIR functions reach helpers through object relocations, not text.
-      [mir-roots (mir_obj.mir-data-sink-fn-syms-at sink-addr)]
-      [empty-starts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-      [empty-ends : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-      (runtime_prune.prune-with-ranges!
-        asm
-        0
-        (&mut empty-starts)
-        (&mut empty-ends)
-        (& mir-roots)))))
 
 (define (compiler-backend-lower-mode-for-target
   [target : be_state.CompilerBackendTarget]

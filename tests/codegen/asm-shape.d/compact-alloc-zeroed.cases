@@ -66,19 +66,20 @@ case compact-alloc-zeroed
 args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib --cfg closed-executable-image
 assemble
 in fn tl_alloc_zeroed
-after ^    pushq %rdi$
-next-line ^    call tl_alloc$
-after ^    call tl_alloc$
-next-line ^    popq %rsi$
-contains movq %fs:tl_current_arena@tpoff, %r9
-contains movq 56(%r9), %r9
-contains testq $5, 48(%r9)
-contains jz .L_tl_alloc_zeroed_done
-contains shrq $3, %rcx
-contains rep stosq
-contains andl $7, %ecx
-contains rep stosb
-contains movq %rdx, %rax
+contains call tl_alloc
+contains jmp .L_rt_clear_dirty
+not-contains movups
+
+# A fresh private segment returns at once; else the exact range is filled, the
+# last word again for a size that is no multiple of 8.
+case compact-alloc-zeroed-clear
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib --cfg closed-executable-image
+in fn .L_rt_clear_dirty
+contains movq %fs:tl_current_arena@tpoff, %rax
+contains movq 56(%rax), %rax
+contains cmpq $0, 48(%rax)
+contains call tl_mem_fill8
+contains movq $0, (%rsi)
 not-contains movups
 
 case alloc-zeroed-open

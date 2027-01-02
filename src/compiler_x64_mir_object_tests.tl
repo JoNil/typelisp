@@ -4,7 +4,6 @@
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_ast_types as ast)
 (import compiler_backend as backend)
-(import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_state as be_state)
 (import compiler_backend_test_support as test_support)
 (import compiler_diagnostic as diagnostic)
@@ -610,7 +609,7 @@ entry_fn:
           (be_state.compiler-backend-state-set-closed-link! bs-mir true))
         (let
           [mir-out
-            (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+            (match (test_support.emit-program-mir-object
               bs-mir
               pools
               prog
@@ -1186,7 +1185,7 @@ entry_fn:
     [word-sink (mir_obj.mir-data-sink-new false false)]
     [export-sink (mir_obj.mir-data-sink-new false false)]
     [exports : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    (set! (array-ref exports 0) (runtime_prune.fold-symbol-hash "fb"))
+    (set! (array-ref exports 0) (mir_obj.mir-prune-sym-hash "fb"))
     (shrink-test-commit! lea-sink "fa" 7 false)
     (shrink-test-commit! lea-sink "fb" 7 false)
     (shrink-test-commit-taker! lea-sink "fb")
@@ -3002,12 +3001,12 @@ fb:
       (push-fn! "root_fn" "opt_live" false 0)
       (push-fn! "opt_live" "opt_chain" true 1)
       (push-fn! "opt_chain" "helper_kept" true 0)
-      (push-fn! "opt_dead" "helper_dropped" true 2)
+      (push-fn! "opt_dead" "opt_dead_chain" true 2)
       (push-fn! "opt_dead_panic" "helper_dropped_p" true 8)
       (push-fn! "opt_data_live" "" true 0)
       (push-fn! "opt_leading_live" "helper_leading" true 0)
       (push-fn! "opt_legacy_live" "" true 0)
-      (push-fn! "opt_dead_via_frag" "" true 0)
+      (push-fn! "opt_dead_chain" "" true 0)
       ;; Root static data relocation keeps `opt_data_live` alive.
       (let
         [du : i64 (mir_obj.mir-data-sink-begin-unit sink)]
@@ -3034,13 +3033,9 @@ fb:
         3
         "pre-prune abort-count includes live + dead optional rows")
       (let
-        [legacy : String
-          (str_cat.str-cat
-            "    .text\n    .globl legacy_root\nlegacy_root:\n    call opt_legacy_live\n    ret\n"
-            "# typelisp runtime bundle begin\n"
-            "    .globl dead_frag\ndead_frag:\n    call opt_dead_via_frag\n    ret\n"
-            "# typelisp runtime bundle end\n")]
-        (mir_obj.mir-prune-optional-functions! sink.address (& legacy))
+        [legacy
+          "    .text\n    .globl legacy_root\nlegacy_root:\n    call opt_legacy_live\n    ret\n"]
+        (mir_obj.mir-prune-optional-functions! sink.address legacy)
         (test.assert-i64-eq
           (mir_obj.mir-data-sink-abort-kinds sink.address)
           1
@@ -3049,30 +3044,6 @@ fb:
           (mir_obj.mir-data-sink-abort-count sink.address)
           1
           "pruning drops dead optional abort rows and keeps live row count")
-        (let
-          [syms (mir_obj.mir-data-sink-fn-syms-at sink.address)]
-          [has-kept : bool false]
-          [has-leading : bool false]
-          [has-dropped : bool false]
-          (for [i (iterator.range 0 syms.len)]
-            (let
-              [s (& (array-ref syms.slots i))]
-              (when (string.eq s "helper_kept") (set! has-kept true))
-              (when (string.eq s "helper_leading") (set! has-leading true))
-              (when
-                (or
-                  (string.eq s "helper_dropped")
-                  (string.eq s "helper_dropped_p"))
-                (set! has-dropped true))))
-          (test.assert-true
-            has-kept
-            "live optional callee symbol stays in roots")
-          (test.assert-true
-            has-leading
-            "leading data keeps the optional function it names")
-          (test.assert-true
-            (not has-dropped)
-            "dead optional callee symbols are excluded from roots"))
         (let
           [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
           [names : String ""]
@@ -3095,7 +3066,7 @@ fb:
               (string.contains (& names) "|opt_data_live")
               (string.contains (& names) "|opt_legacy_live")
               (not (string.contains (& names) "|opt_dead"))
-              (not (string.contains (& names) "|opt_dead_via_frag")))
+              (not (string.contains (& names) "|opt_dead_chain")))
             "surviving optional unit set matches exact transitive closure")
           (let
             [obj
@@ -4224,7 +4195,7 @@ sib_empty_base:
             (ci.intern-compat-state-capture-active))]
         (be_state.compiler-backend-state-set-opt-level! bs 2)
         (be_state.compiler-backend-state-set-scalar-registers-enabled! bs true)
-        (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+        (match (test_support.emit-program-mir-object
           bs
           pools
           prog
@@ -4447,7 +4418,7 @@ sib_empty_base:
                   true)
                 (let
                   [ou
-                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                    (match (test_support.emit-program-mir-object
                       bs
                       pools
                       prog

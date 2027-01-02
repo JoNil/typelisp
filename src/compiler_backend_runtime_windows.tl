@@ -22,8 +22,7 @@
     (& (compiler-backend-current-arena-load "%r8"))
     (& size-reg)
     (& next-reg)
-    profile
-    true))
+    profile))
 
 (define (compiler-backend-runtime-region-mark-functions) : String
   (runtime_common.compiler-backend-runtime-region-mark-functions
@@ -612,8 +611,7 @@ PREFIX_initial_commit_os_fail:
     (runtime_common.compiler-backend-runtime-arena-basic-functions
       "%rcx"
       (& (compiler-backend-current-arena-load "%rax"))
-      (& (compiler-backend-current-arena-store "%rcx"))
-      false)
+      (& (compiler-backend-current-arena-store "%rcx")))
     "    .globl tl_arena_make
 tl_arena_make:
     push %rbp
@@ -717,11 +715,7 @@ tl_arena_destroy:
   [arena-debug : bool]) : String
   (str_cat.str-cat
     (if arena-debug
-      (runtime_common.compiler-backend-runtime-arena-debug-functions
-        "%rcx"
-        "%rdx"
-        "_win"
-        false)
+      (runtime_common.compiler-backend-runtime-arena-debug-functions)
       "")
     (compiler-backend-runtime-windows-arena-functions-base profile arena-debug)))
 
@@ -1120,7 +1114,7 @@ tl_alloc:
 .L_tl_alloc_atomic_new_arena:
     movq %r9, -24(%rbp)
 "
-      (runtime_common.rt-atomic-spinlock ".L_tl_alloc_atomic" true)
+      (runtime_common.rt-atomic-spinlock ".L_tl_alloc_atomic")
       "    movq %rax, %r10
     addq %r11, %r10
     jc .L_tl_alloc_atomic_abort_locked
@@ -1368,9 +1362,7 @@ tl_alloc_aligned:
     ret
 .L_tl_alloc_aligned_win_atomic_slow:
 "
-        (runtime_common.rt-atomic-spinlock
-          ".L_tl_alloc_aligned_win_atomic"
-          true)
+        (runtime_common.rt-atomic-spinlock ".L_tl_alloc_aligned_win_atomic")
         (win-aligned-round "%rax" "%r11" true)
         "    cmpq 8(%r8), %r10
     ja .L_tl_alloc_aligned_win_atomic_map
@@ -1823,7 +1815,6 @@ tl_thread_entry_ptr:
     (& (compiler-backend-current-arena-load "%r8"))
     "%rcx"
     "%rdx"
-    false
     profile
     "    cmpq 64(%r9), %r10
     jbe .L_tl_alloc_tail_committed
@@ -1848,9 +1839,7 @@ tl_thread_entry_ptr:
     (runtime_common.compiler-backend-runtime-alloc-zeroed-function
       (& (compiler-backend-current-arena-load "%r8"))
       (& "%rcx")
-      true
       profile
-      true
       ".L_tl_alloc_zeroed_slow:
     movq %rdx, %rcx
     pushq %rcx
@@ -1871,8 +1860,7 @@ tl_thread_entry_ptr:
     (runtime_common.compiler-backend-runtime-global-alloc-functions
       (compiler-backend-current-arena-load "%r13")
       (compiler-backend-current-arena-store "%rbx")
-      (compiler-backend-current-arena-store "%r13")
-      false)
+      (compiler-backend-current-arena-store "%r13"))
     ""))
 
 (define (compiler-backend-runtime-functions-for-executable

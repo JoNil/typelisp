@@ -34952,7 +34952,7 @@
       [end-total : i64 (profile.alloc-total)]
       [end-live : i64 (profile.alloc-live)]
       [peak-delta : i64 (- (profile.alloc-peak) compiler-tc-profile-start-live)]
-      (io.print-error
+      (counters.print-row!
         (str_cat.str-cat
           "compile-profile|typecheck."
           phase
@@ -35916,7 +35916,7 @@
     (cfg
       compile-profile-summary
       unit
-      (io.print-error
+      (counters.print-row!
         (str_cat.str-cat
           "compile-profile-detail|typecheck.macro_expand|"
           (string.int->string total-ms)
@@ -36325,7 +36325,7 @@
     [elapsed-ms : i64]
     [alloc-delta : i64]
     [live-delta : i64]) : unit
-    (io.print-error
+    (counters.print-row!
       (str_cat.str-cat
         "compile-profile|typecheck.reinfer."
         site
@@ -36382,7 +36382,7 @@
     [site : String]
     [kind : String]
     [value : i64]) : unit
-    (io.print-error
+    (counters.print-row!
       (str_cat.str-cat
         "compile-profile|typecheck.body_fact."
         site
@@ -129565,7 +129565,7 @@
     [retained-live : i64]
     [peak-delta : i64]) : unit
     (with-scratch
-      (io.print-error
+      (counters.print-row!
         (compiler-tc-macro-lifetime-row
           boundary
           owner
@@ -164397,7 +164397,7 @@
     (cfg
       compile-profile-summary
       unit
-      (io.print-error
+      (counters.print-row!
         "compile-profile-detail|prelude.macro_walk_decl_visits|0\n"))))
 
 ;; Package imports are flattened at their source import sites, between
@@ -174701,7 +174701,7 @@
     (cfg
       compile-profile-summary
       unit
-      (io.print-error
+      (counters.print-row!
         "compile-profile-detail|prelude.typecheck_decl_checks|0\n"))))
 
 (define (tc-check-decls-with-surface-prefix-hit

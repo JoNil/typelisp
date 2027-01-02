@@ -10,13 +10,31 @@
 (import stdlib.test)
 
 (unsafe
-  (extern (alloc [bytes : i64]) : i64 (:symbol "tl_alloc")))
+  (extern (alloc [bytes : i64]) : (MutPtr i64) (:symbol "tl_alloc")))
 
 (unsafe
-  (extern (zeroed [bytes : i64]) : i64 (:symbol "tl_alloc_zeroed")))
+  (extern (zeroed [bytes : i64]) : (MutPtr i64) (:symbol "tl_alloc_zeroed")))
 
 (unsafe
   (extern (tail [end : i64] [delta : i64]) : i64 (:symbol "tl_alloc_tail")))
+
+(define (address [block : (MutPtr i64)]) : i64
+  (unsafe
+    (cast (ptr->int block) : i64)))
+
+;; A block of a constant size, which the backend gives to the entry of that size.
+(define (class-block [words : i64]) : i64
+  (unsafe
+    (address
+      (match words
+        [1 (alloc 8)]
+        [2 (alloc 16)]
+        [3 (alloc 24)]
+        [4 (alloc 32)]
+        [5 (alloc 40)]
+        [6 (alloc 48)]
+        [7 (alloc 56)]
+        [_ (alloc 64)]))))
 
 (define huge-count : i64
   11)
@@ -67,10 +85,10 @@
     [kind : i64 (% code 3)]
     (enter! kind)
     (unsafe
-      (when (and (!= kind 0) (= (alloc 8) 0)) (return 1))
+      (when (and (!= kind 0) (= (class-block 1) 0)) (return 1))
       (if (= (% (/ code 3) 2) 0)
-        (alloc bytes)
-        (zeroed bytes))
+        (address (alloc bytes))
+        (address (zeroed bytes)))
       0)))
 
 (define (check-aborts) : unit
@@ -95,7 +113,7 @@
       [end : i64
         (if (= kind 0)
           0
-          (+ (alloc 24) 24))]
+          (+ (class-block 3) 24))]
       (for [index (iterator.range 0 huge-count)]
         (when (!= (tail end (huge index)) 0) (set! ok false)))
       (when (!= (tail end 0x80000000) 0) (set! ok false))
@@ -118,10 +136,10 @@
   (unsafe
     (enter! kind)
     (let
-      [first : i64 (alloc 0)]
+      [first : i64 (address (alloc 0))]
       (when (or (= first 0) (= (arena.tl_arena_current) 0)) (return false))
       (enter! kind)
-      (and (!= (zeroed 0) 0) (!= (arena.tl_arena_current) 0)))))
+      (and (!= (address (zeroed 0)) 0) (!= (arena.tl_arena_current) 0)))))
 
 ;; Fill several segments, so that each bump entry meets a full one, and see that
 ;; no block overlaps another.
@@ -133,9 +151,9 @@
       [root : i64 (arena.tl_arena_current)]
       (for [i (iterator.range 0 (/ (array-length blocks) 3))]
         (let
-          [small : i64 (alloc 24)]
-          [large : i64 (alloc (+ 80 (* 8 (% i 9))))]
-          [clear : i64 (zeroed 64)]
+          [small : i64 (class-block 3)]
+          [large : i64 (address (alloc (+ 80 (* 8 (% i 9)))))]
+          [clear : i64 (address (zeroed 64))]
           (when
             (or (!= (read clear) 0) (!= (read (+ clear 56)) 0))
             (return false))
@@ -161,6 +179,31 @@
             (return false))))
       (= (arena.tl_arena_current) root))))
 
+;; The same for the entry of each size below 65 bytes, WORDS times 8: first and
+;; last word of every block over more than one segment.
+(define (check-class [kind : i64] [words : i64]) : bool
+  (begin
+    (enter! kind)
+    (let
+      [blocks : (__tl_dyn-array i64) (__tl_make-array i64 (/ 100000 words))]
+      [last : i64 (* 8 (- words 1))]
+      (for [i (iterator.range 0 (array-length blocks))]
+        (let
+          [at : i64 (class-block words)]
+          (set! (array-ref blocks i) at)
+          (write! at i)
+          (write! (+ at last) i)))
+      (for [i (iterator.range 0 (array-length blocks))]
+        (let
+          [at : i64 (array-ref blocks i)]
+          (when
+            (or
+              (!= (bit-and at 7) 0)
+              (!= (read at) i)
+              (!= (read (+ at last)) i))
+            (return false))))
+      true)))
+
 (define (main) : i64
   (when (> (io.arg-count) 1) (return (request (string.>int (& (io.arg 1))))))
   (let
@@ -170,7 +213,9 @@
     (for [kind (iterator.range 0 3)]
       (unless (check-tail kind) (set! failed (+ 10 kind)))
       (unless (check-zero-size kind) (set! failed (+ 20 kind)))
-      (unless (check-growth kind) (set! failed (+ 30 kind))))
+      (unless (check-growth kind) (set! failed (+ 30 kind)))
+      (for [words (iterator.range 1 9)]
+        (unless (check-class kind words) (set! failed (+ 40 kind)))))
     (unsafe
       (arena.tl_arena_set home))
     (if (= failed 0)
