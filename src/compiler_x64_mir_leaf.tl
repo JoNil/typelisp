@@ -16886,13 +16886,18 @@
   (match (& (array-ref instrs.slots ii))
     [(Phi _ _ _) (+ ii 1)]
     ;; A branch on lanes right after they are tested takes the flags. With no
-    ;; free register the test borrows %rax: the load that restores it keeps them.
+    ;; free register the test uses the one of its result, which only the branch
+    ;; reads, or borrows %rax: the load that restores it keeps them.
     [(MaskReduce d _ src _)
       (let
         [ins : (& c ir.CompilerIrInstr) (& (array-ref instrs.slots ii))]
         [next : i64 (+ ii 1)]
+        [scratch : i64
+          (if (and (< ctx.s1 0) (gp-reg? (array-ref ctx.regs d)))
+            (array-ref ctx.regs d)
+            ctx.s1)]
         [borrow? : bool
-          (and (< ctx.s1 0) (not (ty-vk? (vec-of (& ctx.tys) src))))]
+          (and (< scratch 0) (not (ty-vk? (vec-of (& ctx.tys) src))))]
         (when
           (and
             (< next instrs.len)
@@ -16908,7 +16913,7 @@
                   (when borrow? (rsp-store-r! b r-rax ctx.emerg-off))
                   (let
                     [cc : i64
-                      (vec-mask-flags! b ctx ins (pick borrow? r-rax ctx.s1))]
+                      (vec-mask-flags! b ctx ins (pick borrow? r-rax scratch))]
                     (when borrow? (rsp-load! b r-rax ctx.emerg-off))
                     (when (or (< tb 0) (< fb 0) (< cc 0)) (return -1))
                     (return

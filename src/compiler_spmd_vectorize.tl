@@ -62,7 +62,9 @@
   (helpers ir.CompilerIrFunctionBuilder)
   (fold MaybeFold)
   ;; How many lanes the gangs must have, as the body asks for its lane, or 0.
-  (gang i64))
+  (gang i64)
+  ;; Whether the scalar loop alone gives the same, so that it may run without gangs.
+  (alone bool))
 
 ;; ENTRY ends the block that jumped to the scalar loop's header. BLOCKS follow it: the
 ;; gangs and then the scalar loop.
@@ -313,11 +315,15 @@
 (define (give-up! [g : (&mut Gangs)] [why : String]) : unit
   (when (= (string.string-length (& g.why)) 0) (set! g.why why)))
 
-;; Whether SSE2 leaves the loop to scalar code that is faster than the gang. A body that
-;; asks for its lane may have no scalar loop that gives the same.
+(define (reduces? [g : (& Gangs)]) : bool
+  (match (& g.loop.fold)
+    [(Some _) true]
+    [(No) false]))
+
+;; Whether SSE2 leaves the loop to scalar code that is faster than the gang.
 (define (scalar-first? [g : (& Gangs)]) : bool
   (match (& g.loop.backend)
-    [(Sse2) (= g.loop.gang 0)]
+    [(Sse2) g.loop.alone]
     [_ false]))
 
 ;; Whether the gangs fold integers of 64 bits on SSE2. Two lanes only pay there for values
@@ -1740,8 +1746,8 @@
       [(No)
         (let
           [all : ir.CompilerIrValue (value-at g at)]
-          [bad : i64 (fresh-var! g)]
-          [any : i64 (fresh-var! g)]
+          [good : i64 (fresh-var! g)]
+          [every : i64 (fresh-var! g)]
           [next : i64 (fresh-label! g "foreach_gang_checked")]
           [leave : i64 (leave-label! g)]
           (for [part (iterator.range 1 count)]
@@ -1756,9 +1762,9 @@
           (set! all (packed! g (& and-others) all (value-at g others) (& ty)))
           (emit!
             g
-            (ir.ir-instr-vector-compare bad Ne all (value-at g zero) lanes ty))
-          (emit! g (MaskReduce any Any (Var bad) lanes))
-          (end-block! g (Branch (Var any) leave next) next))]
+            (ir.ir-instr-vector-compare good Eq all (value-at g zero) lanes ty))
+          (emit! g (MaskReduce every All (Var good) lanes))
+          (end-block! g (Branch (Var every) next leave) next))]
       [(Some _)
         (let
           [bits : i64 (combine-lanes! g (& and-others) at others (& ty))]
@@ -2251,8 +2257,8 @@
 ;; that `hold-elements!` gives the old element. That holds for the accesses that a gang
 ;; has logged, and a gang logs nothing in a block that it doesn't run. So such a block
 ;; may have no store or call, and no load if anything in the loop stores. The
-;; give-ups of `scalar-first?` are for loops that don't ask for their lanes, and a gang
-;; that decides an `all` or `any` leaves the loop for good.
+;; give-ups of `scalar-first?` are for loops that may run without gangs, and a gang that
+;; decides an `all` or `any` leaves the loop for good.
 (define (skips-access? [g : (& Gangs)]) : bool
   (let
     [loads : bool false]
@@ -2672,6 +2678,9 @@
           (& word))]
       (Mask (value-at g mask)))))
 
+(define (small-literal? [value : (& ir.CompilerIrValue)]) : bool
+  (and (>= (literal-of value -1) 0) (<= (literal-of value -1) offset-limit)))
+
 (define (binary!
   [g : (&mut Gangs)]
   [dst : i64]
@@ -2704,6 +2713,14 @@
                     (>= (literal-of y -1) 0)
                     (< (literal-of y -1) (* 8 (lane-bytes (& ty)))))))
               (return (unsupported! g "a uniform operation that may fault")))
+            (when
+              (and word (small-literal? x) (small-literal? y))
+              (match op
+                [(Add)
+                  (return (Uniform (I64 (+ (literal-of x 0) (literal-of y 0)))))]
+                [(Mul)
+                  (return (Uniform (I64 (* (literal-of x 0) (literal-of y 0)))))]
+                [_ unit]))
             (return
               (Uniform (uniform! g dst (BinOp dst (deref op) x y packed-ty))))]
           [(Linear shift offset)
@@ -3062,9 +3079,13 @@
           (ir.ir-type-ref-int64? from)
           (set! indexes.sum (find-sum g at))
           (when (>= indexes.sum 0) (set! g.scalar-tail true) (return indexes))))
-      ;; The scalar loop of SSE2 is faster than two lanes that go through memory.
+      ;; The scalar loop of SSE2 is faster than two lanes that go through memory, unless it
+      ;; has to find their number and store them.
       (when
-        (and (= (lane-bytes from) 8) (scalar-first? g))
+        (and
+          (= (lane-bytes from) 8)
+          (scalar-first? g)
+          (or (= g.loop.gang 0) (reduces? g)))
         (give-up! g "an index of 64 bits that the gang computes"))
       (set! indexes.buffer (to-buffer! g at from)))
     (scalars_vec.push-ref! (&mut g.scalars) indexes)
@@ -3318,6 +3339,9 @@
         [(No) (unsupported! g "an access that the guard does not hold")]
         [(Some gang)
           ;; Each lane is read from memory on its own.
+          (when
+            (folds-pairs? g false)
+            (return (unsupported! g "a fold of two lanes in another order")))
           (let
             [first : i64 (fresh-var! g)]
             [from : ast.AstType (I64)]

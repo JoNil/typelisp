@@ -68085,7 +68085,8 @@
                 (tc_core.tc-context-pools binding.scope.ctx)
                 helpers
                 fold
-                gang))
+                gang
+                (or (= gang 0) (< log.one-gang 0))))
               [(Unsupported _) unit]
               [(HelperSize) (lower-spmd-note-helper-size! state)]
               [(Vectorized gang-loop)

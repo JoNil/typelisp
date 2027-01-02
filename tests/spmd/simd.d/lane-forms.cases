@@ -21,17 +21,24 @@ file loops.tl
 (define (shuffled [a : (& (Slice i32))] [b : (& (Slice i32))] [s : (& (Slice i64))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
   (foreach ([i : i64 0 n])
     (set! (array-ref o i) (spmd-shuffle (+ (array-ref a i) (array-ref b i)) (array-ref s i)))))
+(define (chosen [o : (&mut (Slice i64))] [a : (& (Slice i64))] [s : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (begin (foreach ([i : i64 0 n]) (set! (array-ref o i) (spmd-shuffle (array-ref a i) (array-ref s i)))) 0))
 (define (shifted [a : (& (Slice i64))] [s : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
   (foreach ([i : i64 0 n])
     (set! (array-ref o i) (array-ref a (+ i (array-ref s (program-index)))))))
 (define (turned [a : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
   (foreach ([i : i64 0 n])
     (set! (array-ref o i) (array-ref a (- (- (program-count) 1) (program-index))))))
+(define (numbers [o : (&mut (Slice u8))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (cast (+ (* (program-count) 100) (program-index)) : u8))))
 (define (main) : i64
-  (let [a (make-array i32 24)] [b (make-array i32 24)] [s (make-array i64 24)] [o (make-array i32 24)] [p (make-array i64 24)]
+  (let [q (make-array u8 24)] [a (make-array i32 24)] [b (make-array i32 24)] [s (make-array i64 24)] [o (make-array i32 24)] [p (make-array i64 24)]
     (shuffled (& a) (& b) (& s) (&mut o) 16)
     (shifted (& s) (& s) (&mut p) 16)
+    (chosen (&mut p) (& s) (& s) 16)
     (turned (& s) (&mut p) 16)
+    (numbers (&mut q) 16)
     7))
 end-file
 
@@ -141,12 +148,18 @@ in stderr
 empty
 
 # Each of the loops runs in gangs: 13 with stores or a sum, and groups of gangs for 3 sums.
+# SSE2 leaves the sum of shuffled elements to the scalar loop, which is faster.
 case lane-forms-gangs
 source tests/spmd/lane_forms_gangs.tl
 opt 1
 mode sse2 avx2 avx512
 in fn _tl_lane_forms_gangs_run
+if-mode sse2
+count = 14 ^[.]L[^ ]*_foreach_(avx2|avx512_mask|group)_body[.][0-9]+:
+end-if
+if-mode avx2 avx512
 count = 16 ^[.]L[^ ]*_foreach_(avx2|avx512_mask|group)_body[.][0-9]+:
+end-if
 
 # The sum is shuffled, and not each of its parts.
 case lane-forms-one-permute
@@ -177,6 +190,27 @@ in fn _tl_loops_turned
 narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_next[.][0-9]+:$
 match movsd 8\(%r(di|cx)\)
 match movsd \(%r(di|cx)\)
+
+# The check of a gang's lanes ends in its branch, without the bit that it tests.
+case lane-forms-check
+source {{work}}/loops.tl
+mode avx2
+opt 2
+in fn _tl_loops_chosen
+narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_next[.][0-9]+:$
+count = 1 vpmovmskb
+not-match set[a-z]+ %
+not-match vpxor
+
+# The lanes' numbers are put together once, in front of the loop.
+case lane-forms-numbers
+source {{work}}/loops.tl
+mode sse2 avx2
+opt 2
+in fn _tl_loops_numbers
+narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_avx2_header[.][0-9]+:$
+count = 1 movdqu
+not-match %rsp
 
 case lane-forms-kept
 source tests/spmd/lane_forms_trap.tl
