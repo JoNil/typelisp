@@ -12713,16 +12713,6 @@
                     (typed.TypedOccurrenceId
                       (typed.typed-handle-copy (& occurrence.handle))))
                     [(TcSelectedNeverCheck.Checked diverges? after)
-                      ;; The arms never run.
-                      (when
-                        diverges?
-                        (for [at (iterator.range 0 arms.len)]
-                          (match (ast.ast-match-arm-list-get
-                            arms
-                            at
-                            (ast.ast-match-arm-fallback))
-                            [(ast.AstMatchArm.Arm _ body-id)
-                              (tc-body-views-note-uncertified! ctx body-id)])))
                       (let
                         [rows : TcSelectedMatchRows
                           (if diverges?
@@ -13063,9 +13053,11 @@
       (tc-in-arena-target-regions ctx env (tc-context-expr-get ctx id) ty)]
     (if (match (tc-context-expr-get ctx (tc-peel-wrapper-id ctx id))
       [(Var name)
-        (or
-          (tc-ordinary-arena-owner-active-id? env name)
-          (tc-atomic-arena-owner-active-id? env name))]
+        (let
+          [owner-id : i64 (tc-lookup-binder-storage-lifetime-alias env name)]
+          (or
+            (tc-ordinary-arena-owner-active-id? env owner-id)
+            (tc-atomic-arena-owner-active-id? env owner-id)))]
       [(Call func _)
         (tc-sync-stdlib-function?
           ctx
@@ -13930,7 +13922,23 @@
                             ctx
                             env
                             (& cap.bindings)
-                            (tc-selected-end-spelled-arena ctx kind origin-id)
+                            (let
+                              [spelled : i64
+                                (tc-selected-end-spelled-arena
+                                  ctx
+                                  kind
+                                  origin-id)]
+                              (if (and
+                                (< spelled 0)
+                                (!= kind 1)
+                                (>= limit 0)
+                                (<
+                                  limit
+                                  (array-length carrier.sidecar.stack.slots)))
+                                (__tl-project-field
+                                  (array-ref carrier.sidecar.stack.slots limit)
+                                  name-id)
+                                spelled))
                             arena)
                             [(TcSelectedBinder.Found arena-binder)
                               (match (tc-selected-op!
@@ -15560,7 +15568,24 @@
                 (and
                   (= slot.name-id owner)
                   (tc-arena-type? ctx (& slot.ty))
-                  (tc-scoped-slot-atomic-owner-marker? (& carrier) index owner)))
+                  (tc-scoped-slot-atomic-owner-marker? (& carrier) index owner))
+                (and
+                  (deref tc-worker).shadowed-binder-seen?
+                  (tc-binder-lifetime-id? owner)
+                  (tc-arena-type? ctx (& slot.ty))
+                  (> index 0)
+                  (=
+                    (__tl-project-field
+                      (array-ref carrier.sidecar.stack.slots (- index 1))
+                      name-id)
+                    (tc-binder-lifetime-marker-id slot.name-id))
+                  (match (&
+                    (__tl-project-field
+                      (array-ref carrier.sidecar.stack.slots (- index 1))
+                      ty))
+                    [(ast.AstType.Var alias) (= alias owner)]
+                    [_ false])
+                  (tc-atomic-arena-owner-any-active-id? env owner)))
               (match (tc-selected-slot-binder bindings index slot.generation)
                 [(TcSelectedBinder.Found found)
                   (tc-selected-binders-push! (&mut out) found)]
@@ -15576,31 +15601,35 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [owner : i64]) : i64
-  (if (or
-    (not (tc-generated-atomic-arena-brand-id? owner))
-    (not (tc-type-env-scoped-runtime-active? env)))
-    owner
-    (let
-      [session : cis.InternStructuralSessionHandle
-        (tc-context-structural-session ctx)]
-      [carrier : TcTypeEnvScopedCarrier
-        (tc-type-env-scoped-runtime-current env)]
-      [index : i64 (tc-scoped-carrier-top-index (& carrier))]
-      (while (>= index 0)
-        (let
-          [slot : (& carrier TcTypeEnvScopedSlot)
-            (& (array-ref carrier.sidecar.stack.slots index))]
-          (when
-            (and
-              (!= slot.name-id owner)
-              (tc-env-value-binder-key? session slot.name-id (& slot.ty))
-              (match (tc-arena-target ctx (& slot.ty))
-                [(TcArenaTarget.Target _ _ (TcMaybeNameId.Some brand))
-                  (= brand owner)]
-                [_ false]))
-            (return slot.name-id))
-          (set! index (- index 1))))
-      owner)))
+  (cond
+    [(tc-binder-lifetime-id? owner)
+      (ci.intern (tc-binder-lifetime-display-name (ci.intern-str owner)))]
+    [(or
+        (not (tc-generated-atomic-arena-brand-id? owner))
+        (not (tc-type-env-scoped-runtime-active? env)))
+      owner]
+    [else
+      (let
+        [session : cis.InternStructuralSessionHandle
+          (tc-context-structural-session ctx)]
+        [carrier : TcTypeEnvScopedCarrier
+          (tc-type-env-scoped-runtime-current env)]
+        [index : i64 (tc-scoped-carrier-top-index (& carrier))]
+        (while (>= index 0)
+          (let
+            [slot : (& carrier TcTypeEnvScopedSlot)
+              (& (array-ref carrier.sidecar.stack.slots index))]
+            (when
+              (and
+                (!= slot.name-id owner)
+                (tc-env-value-binder-key? session slot.name-id (& slot.ty))
+                (match (tc-arena-target ctx (& slot.ty))
+                  [(TcArenaTarget.Target _ _ (TcMaybeNameId.Some brand))
+                    (= brand owner)]
+                  [_ false]))
+              (return slot.name-id))
+            (set! index (- index 1))))
+        owner)]))
 
 ;; Function-persistent synthetic binder keyed by atomic arena `owner` (brand or
 ;; bare local owner name). Allocated lazily in `bindings` on first use so bodies
@@ -19571,7 +19600,11 @@
       (while (< index (array-length captures))
         (set!
           (array-ref kept index)
-          (tc-atomic-arena-owner-active-id? env (array-ref captures index).name))
+          (tc-atomic-arena-owner-active-id?
+            env
+            (tc-lookup-binder-storage-lifetime-alias
+              env
+              (array-ref captures index).name)))
         (set! index (+ index 1))))
     kept))
 
@@ -19579,6 +19612,7 @@
 ;; `Arena` argument reads one: form 123 over a shared borrow of the binder.
 (define (tc-selected-owner-handle-op!
   [ctx : TcContext]
+  [env : TcTypeEnv]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [capture : (& capture TcSelectedCapture)]
@@ -19630,7 +19664,10 @@
       (match (tc-selected-op!
         store
         lease
-        (& (ast.ast-ty-ref capture.name (& (tc-borrow-referent-type ty))))
+        (&
+          (ast.ast-ty-ref
+            (tc-lookup-binder-storage-lifetime-alias env capture.name)
+            (& (tc-borrow-referent-type ty))))
         (typed.TypedOperation.Borrow false)
         (__tl_make-array formed)
         source)
@@ -19654,6 +19691,7 @@
 ;; The closure environment's capture types: a kept capture (an atomic arena
 ;; owner) is the shared reference its slot borrows.
 (define (tc-selected-environment-capture-types
+  [env : TcTypeEnv]
   [captures : (& captures (__tl_dyn-array TcSelectedCapture))]
   [capture-types : (& capture-types (__tl_dyn-array ast.AstType))]
   [kept : (& kept (__tl_dyn-array bool))]) : (__tl_dyn-array ast.AstType)
@@ -19667,7 +19705,9 @@
           (&mut out)
           (if (array-ref kept index)
             (ast.ast-ty-ref
-              (array-ref captures index).name
+              (tc-lookup-binder-storage-lifetime-alias
+                env
+                (array-ref captures index).name)
               (& (tc-borrow-referent-type capture-type)))
             capture-type))
         (set! index (+ index 1))))
@@ -19703,6 +19743,7 @@
         ;; closure's last use).
         [environment-types : (__tl_dyn-array ast.AstType)
           (tc-selected-environment-capture-types
+            env
             captures
             capture-types
             (& kept))]
@@ -19714,6 +19755,7 @@
             (match (if (array-ref kept index)
               (tc-selected-owner-handle-op!
                 ctx
+                env
                 cap.store
                 cap.lease
                 (& (array-ref captures index))
@@ -40273,6 +40315,19 @@
         stack
         name-id
         (- stack.slot-count 1))]
+    [shadow-marker : i64
+      (if (deref tc-worker).shadowed-binder-seen?
+        (tc-binder-lifetime-marker-id name-id)
+        -1)]
+    (while (and
+      (> index 0)
+      (deref tc-worker).shadowed-binder-seen?
+      (=
+        (__tl-project-field (array-ref stack.slots (- index 1)) name-id)
+        shadow-marker))
+      (set!
+        index
+        (tc-type-env-scoped-stack-find-id-index-from stack name-id (- index 1))))
     (if (>= index 0)
       (if (<= index 0)
         false
@@ -41032,10 +41087,31 @@
                             tc-env-cache-flag-atomic-arena-owner]
                           [else 0])]
                       (if (= marker-flag 0)
-                        (if (and
-                          (>= (tc-binder-lifetime-marker-origin-id marker-id) 0)
-                          (tc-cleanup-owner-marker-below? rest-env name-id))
-                          (+ base tc-env-cache-flag-cleanup-owner)
+                        (if (>=
+                          (tc-binder-lifetime-marker-origin-id marker-id)
+                          0)
+                          (let
+                            [flags : i64 base]
+                            (when
+                              (tc-cleanup-owner-marker-below? rest-env name-id)
+                              (+= flags tc-env-cache-flag-cleanup-owner))
+                            (when
+                              (and
+                                (deref tc-worker).ordinary-arena-owner-seen?
+                                (tc-arena-owner-active-persistent-id?
+                                  rest-env
+                                  name-id
+                                  ordinary-arena-marker-id))
+                              (+= flags tc-env-cache-flag-ordinary-arena-owner))
+                            (when
+                              (and
+                                (deref tc-worker).atomic-arena-owner-seen?
+                                (tc-arena-owner-active-persistent-id?
+                                  rest-env
+                                  name-id
+                                  atomic-arena-marker-id))
+                              (+= flags tc-env-cache-flag-atomic-arena-owner))
+                            flags)
                           base)
                         (match marker-ty
                           [(Var owner)
@@ -43967,6 +44043,14 @@
         (tc-ownership-source-copy source)
         sink)]
     [else
+      (when
+        (match (& sink)
+          [(TcSelectedSink.Capture _) true]
+          [(TcSelectedSink.Query) false])
+        (for [at (iterator.range 0 body.len)]
+          (tc-body-views-note-uncertified!
+            ctx
+            (ast.ast-expr-list-get body at -1))))
       (tc-selected-unrepresented
         (tc-selected-project
           (tc-infer-selected-begin-checked
@@ -48378,12 +48462,31 @@
         (set! cursor (tc-name-id-list-rest cursor)))
       ok)))
 
+;; Unique owner identity for arena owner binder `name-id` in `env`: when
+;; `name-id` shadows a lifetime already in `env`, allocate its upcoming
+;; `BinderShadow` alias so inner and outer owners stay distinct (#13470).
+(define (tc-arena-owner-bind-id [env : TcTypeEnv] [name-id : i64]) : i64
+  (if (and
+    (>= name-id 0)
+    (not (tc-internal-marker-name-id? name-id))
+    (not (tc-generated-arena-brand-id? name-id))
+    (or
+      (tc-type-env-scoped-runtime-active? env)
+      (> tc-persistent-shadow-tracking-mode 0))
+    (or
+      (tc-program-lifetime-id? name-id)
+      (tc-lifetime-bound-in-local-env? env name-id)))
+    (begin
+      (tc-ever-shadowed-name-note! name-id)
+      (tc-fresh-binder-lifetime-id env name-id))
+    name-id))
+
 (define (tc-bind-ordinary-arena-owner [env : TcTypeEnv] [name-id : i64]) : TcTypeEnv
   (set! (deref tc-worker).ordinary-arena-owner-seen? true)
   (tc-bind-runtime-marker-id
     env
     (tc-ordinary-arena-owner-marker-id)
-    (Var name-id)
+    (Var (tc-arena-owner-bind-id env name-id))
     OrdinaryArenaOwner))
 
 (define (tc-bind-atomic-arena-owner [env : TcTypeEnv] [name-id : i64]) : TcTypeEnv
@@ -48391,7 +48494,7 @@
   (tc-bind-runtime-marker-id
     env
     (tc-atomic-arena-owner-marker-id)
-    (Var name-id)
+    (Var (tc-arena-owner-bind-id env name-id))
     AtomicArenaOwner))
 
 (define (tc-arena-phase-record-id
@@ -48817,6 +48920,12 @@
           (when
             (= marker-id (tc-cleanup-owner-marker-id))
             (return (tc-cleanup-owner-marker-below? rest name-id)))
+          (when
+            (and
+              (deref tc-worker).shadowed-binder-seen?
+              (tc-env-head-is-key? rest (tc-binder-lifetime-marker-id name-id)))
+            (return
+              (tc-owner-active-indexed-id? rest name-id marker-id sidecar-flag)))
           (if (>= head 0)
             (let
               [binding-ptr : (Ptr TcTypeEnvBinding)
@@ -69600,18 +69709,20 @@
       [(TcSelectedSink.Query) true]
       [_ false]))
     (tc-infer-selected-operand-id ctx env id expected source sink)
-    (tc-selected-unrepresented
-      (tc-semantic-unobserved
-        ctx
-        (tc-selected-project
-          (tc-infer-selected-operand-id
-            ctx
-            env
-            id
-            expected
-            source
-            TcSelectedSink.Query)))
-      sink)))
+    (begin
+      (tc-body-views-note-uncertified! ctx id)
+      (tc-selected-unrepresented
+        (tc-semantic-unobserved
+          ctx
+          (tc-selected-project
+            (tc-infer-selected-operand-id
+              ctx
+              env
+              id
+              expected
+              source
+              TcSelectedSink.Query)))
+        sink))))
 
 (define (tc-infer-selected-begin-at
   [ctx : TcContext]
@@ -75477,17 +75588,19 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [owner : i64]) : i64
-  (match (tc-lookup-id env owner)
-    [(Ok ty)
-      (match (tc-arena-branded-region ctx ty)
-        [(Some brand)
-          (if (or
-            (tc-ordinary-arena-owner-active-id? env brand)
-            (tc-atomic-arena-owner-active-id? env brand))
-            brand
-            owner)]
-        [(No) owner])]
-    [(Err _) owner]))
+  (let
+    [local-id : i64 (tc-lookup-binder-storage-lifetime-alias env owner)]
+    (match (tc-lookup-id env owner)
+      [(Ok ty)
+        (match (tc-arena-branded-region ctx ty)
+          [(Some brand)
+            (if (or
+              (tc-ordinary-arena-owner-active-id? env brand)
+              (tc-atomic-arena-owner-active-id? env brand))
+              brand
+              local-id)]
+          [(No) local-id])]
+      [(Err _) local-id])))
 
 (define (tc-bind-arena-owner-from-kind-id
   [ctx : TcContext]
@@ -76459,6 +76572,8 @@
                   (let
                     [name : String
                       (tc-env-key-name-text-for-session session key)]
+                    [owner-id : i64
+                      (tc-lookup-binder-storage-lifetime-alias root key)]
                     (cond
                       [(tc-expr-uses-free-key-bound?
                           session
@@ -76475,7 +76590,7 @@
                               "typecheck: "
                               spawn-name
                               " lambda cannot assign captured binding")))]
-                      [(tc-ordinary-arena-owner-active-id? root key)
+                      [(tc-ordinary-arena-owner-active-id? root owner-id)
                         (return
                           (Err
                             (str_cat.str-cat
@@ -76497,7 +76612,7 @@
                               " cannot capture cleanup-required resource")))]
                       ;; A bare-annotated atomic owner is its own proof.
                       [(and
-                          (tc-atomic-arena-owner-active-id? root key)
+                          (tc-atomic-arena-owner-active-id? root owner-id)
                           (tc-arena-type? ctx (& ty)))
                         unit]
                       [(tc-type-signature-lifetime? root (& ty))
@@ -76562,13 +76677,16 @@
                     norm-key
                     bound
                     false)
-                  (set!
-                    acc
-                    (tc-name-id-list-add-all
-                      (if (tc-atomic-arena-owner-active-id? root key)
-                        (tc-name-id-list-add acc key)
-                        acc)
-                      (tc-type-atomic-arena-owner-regions root ty)))))))]))
+                  (let
+                    [owner-id : i64
+                      (tc-lookup-binder-storage-lifetime-alias root key)]
+                    (set!
+                      acc
+                      (tc-name-id-list-add-all
+                        (if (tc-atomic-arena-owner-active-id? root owner-id)
+                          (tc-name-id-list-add acc owner-id)
+                          acc)
+                        (tc-type-atomic-arena-owner-regions root ty))))))))]))
     acc))
 
 (define (tc-check-thread-safe-spawn-direct-lambda-arg
@@ -80201,9 +80319,11 @@
     [direct-owner? : bool
       (and
         (>= oid 0)
-        (or
-          (tc-ordinary-arena-owner-active-id? env oid)
-          (tc-atomic-arena-owner-active-id? env oid)))]
+        (let
+          [owner-id : i64 (tc-lookup-binder-storage-lifetime-alias env oid)]
+          (or
+            (tc-ordinary-arena-owner-active-id? env owner-id)
+            (tc-atomic-arena-owner-active-id? env owner-id))))]
     (cond
       [(not direct-owner?)
         (Err
@@ -80292,12 +80412,14 @@
           (Some brand)
           (No))]
       [(No)
-        (if (and
-          (>= root 0)
-          (or
-            (tc-ordinary-arena-owner-active-id? env root)
-            (tc-atomic-arena-owner-active-id? env root)))
-          (Some root)
+        (if (>= root 0)
+          (let
+            [owner-id : i64 (tc-lookup-binder-storage-lifetime-alias env root)]
+            (if (or
+              (tc-ordinary-arena-owner-active-id? env owner-id)
+              (tc-atomic-arena-owner-active-id? env owner-id))
+              (Some owner-id)
+              (No)))
           (No))])))
 
 ;; The checks of a safe destroy of `owner-expr`: a direct call's argument, or
@@ -83550,7 +83672,7 @@
                       (match (typed.typed-arena-region-note!
                         cap.store
                         cap.lease
-                        name)
+                        (tc-lookup-binder-storage-lifetime-alias env name))
                         [(typed.TypedResult.Err error)
                           (return (tc-selected-failed error cap))]
                         [(typed.TypedResult.Ok _) unit]))
@@ -85196,22 +85318,6 @@
         source
         sink)]))
 
-;; The bindings from `index` on and the body of a `let`, which never run
-;; (`tc-body-views-note-uncertified!`).
-(define (tc-let-tail-views-note-uncertified!
-  [ctx : TcContext]
-  [bindings : (& bindings ast.AstLetBindingList)]
-  [index : i64]
-  [body-id : i64]) : unit
-  (for [at (iterator.range index (ast.ast-let-binding-list-len bindings))]
-    (match (ast.ast-let-binding-list-get
-      bindings
-      at
-      (ast.ast-let-binding-fallback))
-      [(ast.AstLetBinding.Binding _ _ init-id)
-        (tc-body-views-note-uncertified! ctx init-id)]))
-  (tc-body-views-note-uncertified! ctx body-id))
-
 (define (tc-infer-selected-let-at
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -85311,23 +85417,29 @@
                 body
                 (& source)
                 sink)
-              (tc-selected-unrepresented
-                (let
-                  [maybe-ty : ast.AstMaybeType maybe-ty]
-                  [index : i64 (+ index 1)]
-                  (tc-selected-project
-                    (tc-infer-selected-let-init-at
-                      ctx
-                      env
-                      name
-                      (& maybe-ty)
-                      init-id
-                      bindings
-                      index
-                      body
-                      (& (tc-infer-unlocated-source))
-                      TcSelectedSink.Query)))
-                sink))]
+              (begin
+                (when
+                  (match (& sink)
+                    [(TcSelectedSink.Capture _) true]
+                    [(TcSelectedSink.Query) false])
+                  (tc-body-views-note-uncertified! ctx init-id))
+                (tc-selected-unrepresented
+                  (let
+                    [maybe-ty : ast.AstMaybeType maybe-ty]
+                    [index : i64 (+ index 1)]
+                    (tc-selected-project
+                      (tc-infer-selected-let-init-at
+                        ctx
+                        env
+                        name
+                        (& maybe-ty)
+                        init-id
+                        bindings
+                        index
+                        body
+                        (& (tc-infer-unlocated-source))
+                        TcSelectedSink.Query)))
+                  sink)))]
           (match result
             [(TcSelectedResult.Err message next)
               (TcSelectedResult.Err message next)]
@@ -85438,13 +85550,6 @@
                                   ast.AstType.Unit
                                   (tc-selected-occ-none)
                                   next)))]
-                          (when
-                            diverged?
-                            (tc-let-tail-views-note-uncertified!
-                              ctx
-                              bindings
-                              (+ index 1)
-                              body-id))
                           (match tracked
                             [(tuple next-children tracked-res)
                               (match tracked-res
@@ -105115,11 +105220,13 @@
         [expr-bases : i64 (tc-context-expr-segment-bases ctx)]
         [nid : i64 (tc-expr-var-name-id expr-bases arena)]
         (if (>= nid 0)
-          (if (or
-            (tc-ordinary-arena-owner-active-id? env nid)
-            (tc-atomic-arena-owner-active-id? env nid))
-            (TcMaybeNameId.Some nid)
-            (TcMaybeNameId.No))
+          (let
+            [owner-id : i64 (tc-lookup-binder-storage-lifetime-alias env nid)]
+            (if (or
+              (tc-ordinary-arena-owner-active-id? env owner-id)
+              (tc-atomic-arena-owner-active-id? env owner-id))
+              (TcMaybeNameId.Some owner-id)
+              (TcMaybeNameId.No)))
           (TcMaybeNameId.No)))
         [(Some owner)
           (tc-name-id-list-add Nil (tc-current-arena-owner-region env owner))]
@@ -107094,7 +107201,9 @@
       (tc-move-arena-owner-local? env name)
       (!=
         (tc-arena-owner-call-kind ctx env (& value))
-        (if (tc-atomic-arena-owner-active-id? env name)
+        (if (tc-atomic-arena-owner-active-id?
+          env
+          (tc-lookup-binder-storage-lifetime-alias env name))
           (tc-arena-owner-kind-atomic)
           (tc-arena-owner-kind-ordinary))))
     (return
@@ -110239,9 +110348,11 @@
 ;; the owner moves it like a move-only value. Passing it to a bare-Arena
 ;; parameter stays a borrow: call arguments move only for move-only parameters.
 (define (tc-move-arena-owner-local? [env : TcTypeEnv] [name-id : i64]) : bool
-  (or
-    (tc-ordinary-arena-owner-active-id? env name-id)
-    (tc-atomic-arena-owner-active-id? env name-id)))
+  (let
+    [owner-id : i64 (tc-lookup-binder-storage-lifetime-alias env name-id)]
+    (or
+      (tc-ordinary-arena-owner-active-id? env owner-id)
+      (tc-atomic-arena-owner-active-id? env owner-id))))
 
 ;; The root local named by a projection chain. Keep its parser-owned ID through
 ;; recursive projection unwrapping; String path analysis renders only at its

@@ -1,0 +1,11 @@
+# Dead code with move-only aggregates after diverging operands must pass
+# `--verify-ir` at both -O0 and -O2 (#13471).
+args --stdlib-root {{root}}/stdlib --verify-ir
+
+case lower-diverging-operands-verify-ir
+source tests/safety/lower_diverging_operand_verify_ir_ok.tl
+target linux-x86_64
+opt 0 2
+mode scalar
+in fn main
+count >= 1 call

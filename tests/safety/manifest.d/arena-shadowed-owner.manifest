@@ -1,0 +1,11 @@
+# Safety corpus cases: shadowed arena owners keep unique binder identities (#13470).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_shadowed_owner_ok|run-exit|tests/safety/arena_shadowed_owner_ok.tl|0|-
+arena_shadowed_inner_destroy_use_reject|check-fail|tests/safety/arena_shadowed_inner_destroy_use_reject.tl|-|use of moved value
+arena_shadowed_inner_escape_reject|check-fail|tests/safety/arena_shadowed_inner_escape_reject.tl|-|reference value would escape lexical scope
+arena_shadowed_outer_destroy_use_reject|check-fail|tests/safety/arena_shadowed_outer_destroy_use_reject.tl|-|use of moved value
+arena_shadowed_triple_destroy_middle_use_reject|check-fail|tests/safety/arena_shadowed_triple_destroy_middle_use_reject.tl|-|use of moved value
+arena_shadowed_non_arena_destroy_reject|check-fail|tests/safety/arena_shadowed_non_arena_destroy_reject.tl|-|arena.destroy-safe! requires a direct arena owner
+arena_shadowed_atomic_unjoined_destroy_reject|check-fail|tests/safety/arena_shadowed_atomic_unjoined_destroy_reject.tl|-|joined or released
+arena_shadowed_phase_rewind_use_reject|check-fail|tests/safety/arena_shadowed_phase_rewind_use_reject.tl|-|use of moved value

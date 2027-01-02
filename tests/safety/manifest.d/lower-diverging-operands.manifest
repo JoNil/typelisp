@@ -1,0 +1,4 @@
+# Safety corpus cases: diverging operand dead-code cutoff (#13471).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+lower_diverging_operand_verify_ir_ok|run-exit|tests/safety/lower_diverging_operand_verify_ir_ok.tl|0|-

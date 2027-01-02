@@ -2454,6 +2454,12 @@
   ;; the unreachable ones.
   (dead-blocks? bool)
   (terminated? bool)
+  ;; Move-aware resource disarms queued during a call's argument evaluation,
+  ;; flushed right before the call once all arguments complete (#13472).
+  (pending-disarm-live-ids (__tl_dyn-array i64))
+  (pending-disarm-guard-ids (__tl_dyn-array i64))
+  (pending-disarm-names (__tl_dyn-array i64))
+  (pending-disarm-count i64)
   ;; The words of the function's frame objects.
   (frame-words i64))
 
@@ -2490,6 +2496,7 @@
   (blocks i64)
   (functions i64)
   (dead-blocks? bool)
+  (pending-disarm-count i64)
   (frame-words i64)
   (pinned-home-count i64)
   (tail-param-start i64)
@@ -2552,6 +2559,7 @@
         (deref data).blocks.len
         (deref data).functions.len
         (deref data).dead-blocks?
+        (deref data).pending-disarm-count
         (deref data).frame-words
         (deref data).pinned-home-count
         (deref data).tail-param-start
@@ -2624,6 +2632,7 @@
     (set! (deref data).current-label mark.current-label)
     (set! (deref data).dead-blocks? mark.dead-blocks?)
     (set! (deref data).terminated? false)
+    (set! (deref data).pending-disarm-count mark.pending-disarm-count)
     (set! (deref data).frame-words mark.frame-words)
     (set! (deref data).pinned-home-count mark.pinned-home-count)
     (set! (deref data).tail-param-start mark.tail-param-start)
@@ -2794,6 +2803,10 @@
           (LowerSpmdLaneGang -1 -1 -1)
           false
           false
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          0
           0)))))
 
 (defenum LowerMaybeArrayVar
@@ -24672,6 +24685,107 @@
       [(Expr read-state value _) (Ok (Expr read-state value ty))])
     (Ok (Expr state (Var local-id) ty))))
 
+;; Lookup the liveness-flag IR var for move-aware owner `name-id`, or -1.
+(define (lower-move-aware-resource-live-id
+  [state : LowerState]
+  [env : sym_i64_env.SymI64Env]
+  [name-id : i64]) : i64
+  (let
+    [local-id : i64
+      (sym_i64_env.sym-i64-lookup-id-or
+        env
+        name-id
+        (csym.compiler-symbols-missing-handle))]
+    (if (not (csym.compiler-symbols-handle-found? local-id))
+      -1
+      (let
+        [live-id : i64
+          (sym_i64_env.sym-i64-lookup-id-or
+            env
+            (cis.intern-lower-private-identity-raw
+              (lower-cleanup-live-name-id state local-id))
+            (csym.compiler-symbols-missing-handle))]
+        (if (csym.compiler-symbols-handle-found? live-id)
+          live-id
+          -1)))))
+
+(define (lower-state-pending-disarm-count [state : LowerState]) : i64
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (__tl-project-field (__tl-box-place data) pending-disarm-count)))
+
+(define (lower-state-push-pending-disarm!
+  [state : LowerState]
+  [live-id : i64]
+  [guard-id : i64]
+  [name-id : i64]) : unit
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    [count : i64
+      (__tl-project-field (__tl-box-place data) pending-disarm-count)]
+    (when
+      (>=
+        count
+        (array-length
+          (__tl-project-field (__tl-box-place data) pending-disarm-live-ids)))
+      (let
+        [cap : i64
+          (if (= count 0)
+            4
+            (* count 2))]
+        [lives : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+        [guards : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+        [names : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+        (for [i (iterator.range 0 count)]
+          (set!
+            (array-ref lives i)
+            (array-ref
+              (__tl-project-field (__tl-box-place data) pending-disarm-live-ids)
+              i))
+          (set!
+            (array-ref guards i)
+            (array-ref
+              (__tl-project-field
+                (__tl-box-place data)
+                pending-disarm-guard-ids)
+              i))
+          (set!
+            (array-ref names i)
+            (array-ref
+              (__tl-project-field (__tl-box-place data) pending-disarm-names)
+              i)))
+        (__tl-project-set-field
+          (__tl-box-place data)
+          pending-disarm-live-ids
+          lives)
+        (__tl-project-set-field
+          (__tl-box-place data)
+          pending-disarm-guard-ids
+          guards)
+        (__tl-project-set-field
+          (__tl-box-place data)
+          pending-disarm-names
+          names)))
+    (set!
+      (array-ref
+        (__tl-project-field (__tl-box-place data) pending-disarm-live-ids)
+        count)
+      live-id)
+    (set!
+      (array-ref
+        (__tl-project-field (__tl-box-place data) pending-disarm-guard-ids)
+        count)
+      guard-id)
+    (set!
+      (array-ref
+        (__tl-project-field (__tl-box-place data) pending-disarm-names)
+        count)
+      name-id)
+    (__tl-project-set-field
+      (__tl-box-place data)
+      pending-disarm-count
+      (+ count 1))))
+
 ;; Set the liveness flag of move-aware owner `name-id`: clear where it moves
 ;; out whole as a call argument, set where a new value is stored into it.
 ;; Nothing for any other name.
@@ -24681,46 +24795,168 @@
   [name-id : i64]
   [live? : bool]) : LowerState
   (let
-    [local-id : i64
-      (sym_i64_env.sym-i64-lookup-id-or
-        env
-        name-id
-        (csym.compiler-symbols-missing-handle))]
-    (if (not (csym.compiler-symbols-handle-found? local-id))
+    [live-id : i64 (lower-move-aware-resource-live-id state env name-id)]
+    (if (< live-id 0)
       state
       (let
-        [live-id : i64
-          (sym_i64_env.sym-i64-lookup-id-or
-            env
-            (cis.intern-lower-private-identity-raw
-              (lower-cleanup-live-name-id state local-id))
-            (csym.compiler-symbols-missing-handle))]
-        (if (csym.compiler-symbols-handle-found? live-id)
-          (lower-state-emit state (Mov live-id (Bool live?) (Bool)))
-          state)))))
+        [out : LowerState
+          (lower-state-emit state (Mov live-id (Bool live?) (Bool)))]
+        (when
+          live?
+          (let
+            [data : (Box LowerStateData) (lower-state-box out)]
+            [count : i64
+              (__tl-project-field (__tl-box-place data) pending-disarm-count)]
+            (for [i (iterator.range 0 count)]
+              (when
+                (and
+                  (=
+                    (array-ref
+                      (__tl-project-field
+                        (__tl-box-place data)
+                        pending-disarm-live-ids)
+                      i)
+                    live-id)
+                  (>=
+                    (array-ref
+                      (__tl-project-field
+                        (__tl-box-place data)
+                        pending-disarm-guard-ids)
+                      i)
+                    0))
+                (set!
+                  out
+                  (lower-state-emit
+                    out
+                    (Mov
+                      (array-ref
+                        (__tl-project-field
+                          (__tl-box-place data)
+                          pending-disarm-guard-ids)
+                        i)
+                      (Bool false)
+                      (Bool))))))))
+        out))))
 
-;; A call argument that names a move-aware owner moves it out whole. The
-;; checker must allow a whole move at just these arguments: keep this in step
-;; with `item-argument` in `normalize-argument!`
-;; (src/compiler_ownership_normalize.tl), where macro expansions and
-;; annotations of the name are the same read. That also counts the operand of
-;; `box` and of `array`, which clears no flag here: typing already rejects an
-;; owner there ("cannot store cleanup-required resource in ordinary
-;; aggregate").
-(define (lower-disarm-move-aware-resource-expr
+(define (lower-move-aware-resource-expr-name
+  [ctx : tc_core.TcContext]
+  [expr : (& expr ast.AstExpr)]) : i64
+  (let
+    [uview (ast.ast-expr-unspan-view expr)]
+    (match (ast.ast-expr-unspan-view-ref (& uview))
+      [(Var name) name]
+      [(Ann inner _)
+        (lower-move-aware-resource-expr-name
+          ctx
+          (& (lower-context-expr-get ctx inner)))]
+      [_ -1])))
+
+;; A call argument that names a move-aware owner moves it out whole once all
+;; arguments of the call finish evaluating (#13472). Queue its liveness flag
+;; here; `lower-flush-move-aware-disarms` clears it right before the call.
+(define (lower-queue-move-aware-resource-expr
   [scope : LowerExprScope]
   [state : LowerState]
   [expr : (& expr ast.AstExpr)]) : LowerState
   (let
-    [uview (ast.ast-expr-unspan-view expr)]
-    (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(Var name) (lower-mark-move-aware-resource state scope.env name false)]
-      [(Ann inner _)
-        (lower-disarm-move-aware-resource-expr
-          scope
-          state
-          (& (lower-context-expr-get scope.ctx inner)))]
-      [_ state])))
+    [name : i64 (lower-move-aware-resource-expr-name scope.ctx expr)]
+    (when
+      (>= name 0)
+      (let
+        [live-id : i64 (lower-move-aware-resource-live-id state scope.env name)]
+        (when
+          (>= live-id 0)
+          (lower-state-push-pending-disarm! state live-id -1 name))))
+    state))
+
+;; Guard any queued disarms from `[from..count)` whose owner a later argument
+;; in `args[next-index..]` may reassign, so a conditional `set!` keeps the new
+;; value live while an untaken branch still disarms the moved value.
+(define (lower-guard-pending-move-aware-disarms
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [from : i64]
+  [args : (& ast.AstExprList)]
+  [next-index : i64]) : LowerState
+  (let
+    [out : LowerState state]
+    [count : i64 (lower-state-pending-disarm-count out)]
+    (when
+      (and (< from count) (< next-index args.len))
+      (for [i (iterator.range from count)]
+        (let
+          [data : (Box LowerStateData) (lower-state-box out)]
+          [name : i64
+            (array-ref
+              (__tl-project-field (__tl-box-place data) pending-disarm-names)
+              i)]
+          (when
+            (>
+              (lower-call-arg-exprs-write-code scope.ctx name args next-index)
+              0)
+            (match (lower-state-alloc-var out)
+              [(Alloc alloc-state guard-id)
+                (set!
+                  out
+                  (lower-state-emit
+                    alloc-state
+                    (Mov guard-id (Bool true) (Bool))))
+                (let
+                  [d : (Box LowerStateData) (lower-state-box out)]
+                  (set!
+                    (array-ref
+                      (__tl-project-field
+                        (__tl-box-place d)
+                        pending-disarm-guard-ids)
+                      i)
+                    guard-id))])))))
+    out))
+
+(define (lower-flush-move-aware-disarms
+  [state : LowerState]
+  [mark : i64]
+  [apply? : bool]) : LowerState
+  (let
+    [out : LowerState state]
+    [count : i64 (lower-state-pending-disarm-count out)]
+    (when
+      (and apply? (< mark count))
+      (for [i (iterator.range mark count)]
+        (let
+          [data : (Box LowerStateData) (lower-state-box out)]
+          [live-id : i64
+            (array-ref
+              (__tl-project-field (__tl-box-place data) pending-disarm-live-ids)
+              i)]
+          [guard-id : i64
+            (array-ref
+              (__tl-project-field
+                (__tl-box-place data)
+                pending-disarm-guard-ids)
+              i)]
+          (if (< guard-id 0)
+            (set! out (lower-state-emit out (Mov live-id (Bool false) (Bool))))
+            (match (lower-state-fresh-label out "disarm_clear")
+              [(Label s1 clear-label)
+                (match (lower-state-fresh-label s1 "disarm_done")
+                  [(Label s2 done-label)
+                    (set!
+                      out
+                      (lower-state-finish-block
+                        (lower-state-emit
+                          (lower-state-emit
+                            (lower-state-finish-block
+                              (lower-state-emit
+                                s2
+                                (Branch (Var guard-id) clear-label done-label))
+                              clear-label)
+                            (Mov live-id (Bool false) (Bool)))
+                          (Jump done-label))
+                        done-label))])])))))
+    (let
+      [d : (Box LowerStateData) (lower-state-box out)]
+      (__tl-project-set-field (__tl-box-place d) pending-disarm-count mark))
+    out))
 
 (define (lower-c-function-type? [ty : (& ast.AstType)]) : bool
   (match ty
@@ -29903,7 +30139,7 @@
   [arg-ty : (& ast.AstType)]) : ResultLowerExpr
   (let
     [disarmed-state : LowerState
-      (lower-disarm-move-aware-resource-expr scope state effective-arg)]
+      (lower-queue-move-aware-resource-expr scope state effective-arg)]
     (when
       (match arg-ty
         [(or (Ref _ inner) (MutRef _ inner))
@@ -30583,6 +30819,7 @@
             (& expected)
             call-mode?)]
         [first-var : i64 (lower-state-next-var state)]
+        [arg-disarm-mark : i64 (lower-state-pending-disarm-count state)]
         [borrowed-place? : bool
           (lower-borrowed-place-operand? scope state arg-id (& arg-ty))]
         (match (if call-mode?
@@ -30643,20 +30880,30 @@
             [(tc_core.ResultTcExpr.Err message)
               (ResultLowerExpr.Err (lower-err-at-id scope.ctx arg-id message))]))
           [(ResultLowerExpr.Ok (LowerExpr.Expr snapshot-state snapshot-value _))
-            (match (lower-typed-args-as-at
-              scope
-              snapshot-state
-              args
-              types
-              (+ index 1)
-              call-mode?
-              snapshot-mode
-              writebacks)
-              [(ResultLowerArgs.Ok rest-state rest-values)
-                (ResultLowerArgs.Ok
-                  rest-state
-                  (ir.compiler-ir-value-seq-prepend snapshot-value rest-values))]
-              [(ResultLowerArgs.Err message) (ResultLowerArgs.Err message)])]
+            (let
+              [guarded-state : LowerState
+                (lower-guard-pending-move-aware-disarms
+                  scope
+                  snapshot-state
+                  arg-disarm-mark
+                  args
+                  (+ index 1))]
+              (match (lower-typed-args-as-at
+                scope
+                guarded-state
+                args
+                types
+                (+ index 1)
+                call-mode?
+                snapshot-mode
+                writebacks)
+                [(ResultLowerArgs.Ok rest-state rest-values)
+                  (ResultLowerArgs.Ok
+                    rest-state
+                    (ir.compiler-ir-value-seq-prepend
+                      snapshot-value
+                      rest-values))]
+                [(ResultLowerArgs.Err message) (ResultLowerArgs.Err message)]))]
           [(ResultLowerExpr.Err message) (ResultLowerArgs.Err message)])))))
 
 ;; `writes` is the `lower-call-arg-snapshot` status of the arguments from
@@ -30670,6 +30917,7 @@
   [writebacks : lower_arg_writeback_vec.Vec]) : ResultLowerCallArgs
   (let
     [wb : lower_arg_writeback_vec.Vec writebacks]
+    [disarm-mark : i64 (lower-state-pending-disarm-count state)]
     (match (lower-typed-args-as-at
       scope
       state
@@ -30680,8 +30928,13 @@
       (Call)
       (&mut wb))
       [(ResultLowerArgs.Ok out-state values)
-        (ResultLowerCallArgs.Ok out-state values (LowerArgWritebacks.Some wb))]
-      [(ResultLowerArgs.Err message) (ResultLowerCallArgs.Err message)])))
+        (ResultLowerCallArgs.Ok
+          (lower-flush-move-aware-disarms out-state disarm-mark true)
+          values
+          (LowerArgWritebacks.Some wb))]
+      [(ResultLowerArgs.Err message)
+        (lower-flush-move-aware-disarms state disarm-mark false)
+        (ResultLowerCallArgs.Err message)])))
 
 ;; Reload the representation written to the call slot: scalar width and
 ;; floating-point type must survive the temporary storage.
@@ -31112,7 +31365,8 @@
   [snapshot-mode : LowerSnapshotMode]) : ResultLowerArgs
   (let
     [wb : lower_arg_writeback_vec.Vec (lower_arg_writeback_vec.with-capacity 0)]
-    (lower-typed-args-as-at
+    [disarm-mark : i64 (lower-state-pending-disarm-count state)]
+    (match (lower-typed-args-as-at
       scope
       state
       args
@@ -31120,7 +31374,14 @@
       0
       false
       snapshot-mode
-      (&mut wb))))
+      (&mut wb))
+      [(ResultLowerArgs.Ok out-state values)
+        (ResultLowerArgs.Ok
+          (lower-flush-move-aware-disarms out-state disarm-mark true)
+          values)]
+      [(ResultLowerArgs.Err message)
+        (lower-flush-move-aware-disarms state disarm-mark false)
+        (ResultLowerArgs.Err message)])))
 
 ;; Mutable-reference formals need call-aware lowering for writebacks.
 (define (lower-call-types-have-mut-ref?

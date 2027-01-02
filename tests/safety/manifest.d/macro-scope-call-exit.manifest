@@ -1,0 +1,11 @@
+# Safety corpus cases: macro scope move-aware cleanup deferred to call completion (#13472).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_scope_call_later_arg_exit_ok|run-exit|tests/safety/macro_scope_call_later_arg_exit_ok.tl|0|-
+macro_scope_call_double_move_reject|check-fail|tests/safety/macro_scope_call_double_move_reject.tl|-|use of moved value
+macro_scope_call_use_after_move_reject|check-fail|tests/safety/macro_scope_call_use_after_move_reject.tl|-|use of moved value
+macro_scope_call_later_arena_destroy_reject|check-fail|tests/safety/macro_scope_call_later_arena_destroy_reject.tl|-|arena
+macro_scope_call_hook_overwrite_break_reject|check-fail|tests/safety/macro_scope_call_hook_overwrite_break_reject.tl|-|cleanup
+macro_scope_call_inner_call_overwrite_break_reject|check-fail|tests/safety/macro_scope_call_inner_call_overwrite_break_reject.tl|-|cleanup
+macro_scope_call_cond_overwrite_part_store_reject|check-fail|tests/safety/macro_scope_call_cond_overwrite_part_store_reject.tl|-|cannot store into a part of
+macro_scope_call_cond_overwrite_arena_destroy_reject|check-fail|tests/safety/macro_scope_call_cond_overwrite_arena_destroy_reject.tl|-|arena
