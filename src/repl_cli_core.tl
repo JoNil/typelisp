@@ -835,7 +835,6 @@
 
 (define (repl-session-module-context
   [ctx : tc.TcContext]
-  [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)])
   (:cold) : tc.TcContext
   (let
@@ -846,7 +845,7 @@
           (ast.ast-decl-path-list-get paths index "")
           (repl-session-source-path))
         (let
-          [id : i64 (ast.ast-decl-path-list-marker-owner-id paths decls index)]
+          [id : i64 (ast.ast-decl-path-list-owner-id paths index -1)]
           (when
             (>= id 0)
             (return (tc.tc-context-with-module-id ctx (ci.intern-str id) id)))))
@@ -871,10 +870,7 @@
                 (match (tc.tc-context-program ctx)
                   [(Program decls)
                     (match (tc.macro-call-decl
-                      (repl-session-module-context
-                        ctx
-                        (& (deref decls))
-                        (& paths))
+                      (repl-session-module-context ctx (& paths))
                       (& (ast.ast-node-get head))
                       (deref decls)
                       call)
