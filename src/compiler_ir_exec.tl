@@ -26,6 +26,7 @@
 ;; Slots above it are the frame and heap objects of the current run.
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
+(import compiler_ir_return_storage as storage)
 (import stdlib.arena)
 (import stdlib.comptime)
 (import stdlib.env)
@@ -270,6 +271,7 @@
   ;; [write?, place, size or -1]; for the size of a bool see `truth-size`
   (effects (__tl_dyn-array i64))
   (effect-count i64)
+  (incomplete bool)
   ;; The globals it writes itself, not through a call.
   (globals (__tl_dyn-array i64)))
 
@@ -290,6 +292,7 @@
   (callees (__tl_dyn-array ExecCallee))
   (callee-count i64)
   (callee-index imap.Map)
+  (c-pointers imap.Map)
   (links imap.Map)
   ;; decoder output and scratch
   (buf (__tl_dyn-array i64))
@@ -369,6 +372,7 @@
   (run i64)
   (seed i64)
   (work i64)
+  (remaining i64)
   (limit i64)
   ;; two calls given the same return the same, new memory included
   (measuring? bool)
@@ -1157,6 +1161,17 @@
             (write! x (+ dst at) part v x.rmask)
             (+= done part)))))))
 
+(define (write-generated!
+  [x : (&mut Exec)]
+  [address : i64]
+  [bytes : i64]
+  [source : i64]) : unit
+  (let
+    [at : i64 0]
+    (while (and (< at bytes) (= x.fault end-none))
+      (write! x (+ address at) (smaller 8 (- bytes at)) (+ source at) m-input)
+      (+= at 8))))
+
 ;; Drop what the run wrote to an object.
 (define (forget! [x : (&mut Exec)] [slot : i64]) : unit
   (set! (array-ref x.obj-gen slot) (+ (array-ref x.obj-gen slot) 1)))
@@ -1175,21 +1190,15 @@
         (forget! x slot)
         (set! (array-ref x.obj-source slot) source)
         (set! (array-ref x.obj-run slot) x.run))
-      (let
-        [bytes
+      (if (> n 65536)
+        (fail! x end-unknown (reason! x "large call write"))
+        (write-generated!
+          x
+          address
           (if (< n 0)
             (smaller 1024 (- size offset))
-            (smaller 65536 n))]
-        [at : i64 0]
-        (while (< at bytes)
-          (let
-            [skip (bit-and (+ address at) 7)]
-            [part (smaller (- bytes at) (- 8 skip))]
-            [word (+ source (bit-and at -8))]
-            (if (= part 8)
-              (write! x (+ address at) 8 word m-input)
-              (write! x (+ address at) part (generated-word! x word) 255))
-            (+= at part)))))))
+            n)
+          source)))))
 
 (define (smaller [a : i64] [b : i64]) : i64
   (if (< a b)
@@ -1349,10 +1358,14 @@
   [callee : (& ir.CompilerIrValue)]
   [args : (& ir.CompilerIrCallArgs)]
   [ty : i64]
-  [signature : i64]) : unit
+  [signature : i64]
+  [target : i64]) : unit
   (let
     [n (ir.compiler-ir-call-args-count args)]
-    [index (imap.get-value-or (& x.callee-index) name -1)]
+    [index
+      (if (= name indirect)
+        target
+        (imap.get-value-or (& x.callee-index) name -1))]
     [special
       (if (and (>= name 0) (or (< index 0) (not (known? x index))))
         (runtime-op (& (link-name x name)))
@@ -1377,13 +1390,43 @@
       (< special 0)
       (put! x name)
       (put! x index)
-      (put!
-        x
-        (match args
-          [(Sret sret) sret.index]
-          [_ -1]))
-      (for [i (iterator.range 0 n)]
-        (put! x (parameter-type x index signature i))))))
+      (let
+        [declared
+          (if (>= index 0)
+            (array-ref x.callees index).output
+            -1)]
+        [output
+          (match args
+            [(Sret sret) sret.index]
+            [_ declared])]
+        (put!
+          x
+          (if (or
+            (= declared invalid-output)
+            (and
+              (>= output 0)
+              (or
+                (>= output n)
+                (and (or (>= name 0) (!= target -1)) (!= output declared))
+                (and
+                  (>= target 0)
+                  (or
+                    (!= ty 8)
+                    (!= n (array-length (array-ref x.callees index).params)))))))
+            invalid-output
+            output))
+        (for [i (iterator.range 0 n)]
+          (put! x (parameter-type x index signature i)))))))
+
+(define invalid-output : i64
+  -2)
+
+(define (argument-code [x : (& Exec)] [ty : (& ast.AstType)]) : i64
+  (let
+    [bytes (ir.compiler-ir-abi-memory-size x.bases ty)]
+    (if (> bytes 0)
+      (- 0 bytes)
+      (type-code x ty))))
 
 ;; Argument `i` of a known callee, or of an indirect call's signature.
 (define (parameter-type
@@ -1401,7 +1444,7 @@
 
 (define (listed-type [x : (& Exec)] [list : i64] [i : i64]) : i64
   (if (< i (ast.ast-type-list-store-len x.bases list))
-    (type-code
+    (argument-code
       x
       (&
         (ast.ast-type-segment-bases-get
@@ -1424,8 +1467,62 @@
 (define (float-cast? [from : i64] [to : i64]) : bool
   (and (!= from to) (or (has? from t-float) (has? to t-float))))
 
+(define (c-targets [x : (& Exec)] [func : (& ir.CompilerIrFunction)]) : (__tl_dyn-array
+    i64)
+  (match func
+    [(Function _ params _ vars blocks abi _)
+      (let
+        [targets (words vars)]
+        [facts
+          (storage.facts
+            x.bases
+            params
+            (ir.clone-compiler-ir-function-abi abi)
+            blocks
+            vars)]
+        (for [i (iterator.range 0 vars)]
+          (match (storage.callee-evidence (& facts) (Var i) 64)
+            [(ExternalValue name)
+              (set!
+                (array-ref targets i)
+                (+ 1 (imap.get-value-or (& x.c-pointers) name -1)))]
+            [_ unit]))
+        targets)]))
+
+(define (c-target
+  [x : (& Exec)]
+  [targets : (& (__tl_dyn-array i64))]
+  [callee : (& ir.CompilerIrValue)]
+  [signature : i64]) : i64
+  (let
+    [index
+      (match callee
+        [(Var i) (- (array-ref targets i) 1)]
+        [(Function name) (imap.get-value-or (& x.callee-index) name -1)]
+        [_ -1])]
+    (when (< index 0) (return -2))
+    (let
+      [decl (& (array-ref x.callees index))]
+      (when
+        (or
+          (< signature 0)
+          (!=
+            (ast.ast-type-list-store-len x.bases signature)
+            (array-length decl.params)))
+        (return -2))
+      (for [i (iterator.range 0 (array-length decl.params))]
+        (unless
+          (=
+            (listed-type x signature i)
+            (if (= i decl.output)
+              8
+              (array-ref decl.params i)))
+          (return -2)))
+      index)))
+
 (define (instruction!
   [x : (&mut Exec)]
+  [targets : (& (__tl_dyn-array i64))]
   [instr : (& ir.CompilerIrInstr)]
   [vars : i64]) : unit
   (match instr
@@ -1494,7 +1591,8 @@
     [(EntryArgc dst) (one! x op-input dst (+ 8 t-signed) (& (I64 0)))]
     [(EntryArgv dst) (one! x op-input dst (+ 8 t-ptr) (& (I64 1)))]
     [(EntryEnvp dst) (one! x op-input dst (+ 8 t-ptr) (& (I64 2)))]
-    [(Syscall dst args) (call! x dst syscall (& (Unit)) args (+ 8 t-signed) -1)]
+    [(Syscall dst args)
+      (call! x dst syscall (& (Unit)) args (+ 8 t-signed) -1 -1)]
     [(Call dst name args ty)
       (call!
         x
@@ -1503,6 +1601,7 @@
         (& (Unit))
         args
         (type-code x (& (ir.ir-type-unpack ty)))
+        -1
         -1)]
     ;; extras: the block of each input
     [(Phi dst inputs ty)
@@ -1539,7 +1638,7 @@
       (pair! x k-const n)]
     [(BoundsCheck index length _) (two! x op-check -1 0 (& index) (& length))]
     [(TailCall name args ty)
-      (call! x vars name (& (Unit)) args (type-code x (& ty)) -1)
+      (call! x vars name (& (Unit)) args (type-code x (& ty)) -1 -1)
       (one! x op-return -1 (type-code x (& ty)) (& (Var vars)))]
     [(TailCallIndirect callee args ty)
       (let
@@ -1552,7 +1651,8 @@
           (& callee)
           args
           result
-          (parameter-list (& signature)))
+          (parameter-list (& signature))
+          -1)
         (one! x op-return -1 result (& (Var vars))))]
     [(Store name value ty)
       (two! x op-store -1 (type-code x (& ty)) (& (GlobalAddr name)) (& value))]
@@ -1599,16 +1699,21 @@
         (& payload.callee)
         (& payload.args)
         (type-code x (& payload.ty))
-        (parameter-list (& payload.signature)))]
-    [(CallIndirectC payload)
-      (call!
-        x
-        payload.dst
-        indirect
-        (& payload.callee)
-        (& payload.args)
-        (type-code x (& (ir.compiler-ir-c-call-result payload)))
+        (parameter-list (& payload.signature))
         -1)]
+    [(CallIndirectC payload)
+      (let
+        [signature
+          (parameter-list (& (ir.ir-type-unpack (deref (& payload.signature)))))]
+        (call!
+          x
+          payload.dst
+          indirect
+          (& payload.callee)
+          (& payload.args)
+          (type-code x (& (ir.compiler-ir-c-call-result payload)))
+          signature
+          (c-target x targets (& payload.callee) signature)))]
     [(or (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _))
       (unsupported! x -1 "C aggregate result")]
     [(or (CpuId dst _ _ _) (Xgetbv dst _)) (unsupported! x dst "cpu probe")]
@@ -1647,6 +1752,7 @@
     [(Function _ params ret vars blocks _ _)
       (let
         [starts : imap.Map (imap.new)]
+        [targets (words 0)]
         (when
           (<= (array-length x.var-types) vars)
           (set! x.var-types (words (* 2 (+ vars 1))))
@@ -1672,12 +1778,16 @@
                 (let
                   [instr (& (array-ref instrs.slots i))]
                   (match instr
+                    [(CallIndirectC _)
+                      (when
+                        (= (array-length targets) 0)
+                        (set! targets (c-targets x func)))]
                     [(AddrOf _ src storage _)
                       (set!
                         (array-ref x.homes src)
                         (larger (array-ref x.homes src) (* 8 storage)))]
                     [_ unit])
-                  (instruction! x instr vars)))]))
+                  (instruction! x (& targets) instr vars)))]))
         (when (>= x.open 0) (set! (array-ref x.buf (+ x.open 1)) x.len))
         (for [i (iterator.range 0 x.fix-count)]
           (let
@@ -1838,15 +1948,31 @@
     size
     (bit-and size anywhere)))
 
+(define c-read : i64
+  2)
+(define c-write : i64
+  3)
+
 (define (add-effect!
   [own : (&mut ExecCallee)]
   [write : i64]
   [place : i64]
   [size : i64]) : unit
   (when
+    (and
+      (>= write c-read)
+      (or
+        (<= size 0)
+        (> size 65536)
+        (and
+          (!= place 1)
+          (or (<= place elsewhere) (= (address-offset place) anywhere)))))
+    (set! own.incomplete true)
+    (return unit))
+  (when
     (or (= place 1) (= size 0) (and (<= place elsewhere) (= write 0)))
     (return unit))
-  (when (= write 1) (set! own.event true))
+  (when (has? write 1) (set! own.event true))
   (when (<= place elsewhere) (return unit))
   (for [i (iterator.range 0 own.effect-count)]
     (when
@@ -1861,7 +1987,9 @@
   (let
     [at (* 3 own.effect-count)]
     (if (>= at (array-length own.effects))
-      (set! own.event true)
+      (begin
+        (set! own.event true)
+        (when (>= write c-read) (set! own.incomplete true)))
       (begin
         (set! (array-ref own.effects at) write)
         (set! (array-ref own.effects (+ at 1)) place)
@@ -1918,7 +2046,7 @@
 
 (define (summary-key [own : (& ExecCallee)]) : i64
   (let
-    [key : i64 (mix own.effect-count own.result)]
+    [key : i64 (mix (mix own.effect-count own.result) (truth own.incomplete))]
     (for [i (iterator.range 0 own.effect-count)]
       (set! key (mix key (effect own i 2))))
     (mix
@@ -2086,6 +2214,7 @@
           [index (array-ref f.code (+ e 1))]
           [callee (replace! (array-ref x.callees index) (callee-new 0 0))]
           (when callee.event (set! own.event true))
+          (when callee.incomplete (set! own.incomplete true))
           (when callee.traps (set! own.traps true))
           (when callee.allocates (set! own.allocates true))
           (for [i (iterator.range 0 callee.effect-count)]
@@ -2098,13 +2227,25 @@
       ;; Code without a body can read and write what its arguments point at.
       [(= op op-call)
         (set! own.event true)
-        (for [i (iterator.range 1 n)]
-          (let
-            [place (moved (operand-place! x f places (+ o (* 2 i))) -1)]
-            (add-effect! own 0 place -1)
-            (when
-              (has? (array-ref f.code (+ (+ e 2) i)) t-mut)
-              (add-effect! own 1 place -1))))]
+        (let
+          [index (array-ref f.code (+ e 1))]
+          [output (array-ref f.code (+ e 2))]
+          (when (= output invalid-output) (set! own.incomplete true))
+          (for [i (iterator.range 1 n)]
+            (let
+              [place (operand-place! x f places (+ o (* 2 i)))]
+              [ty (array-ref f.code (+ (+ e 2) i))]
+              (cond
+                [(and (= (- i 1) output) (>= index 0))
+                  (add-effect!
+                    own
+                    c-write
+                    place
+                    (array-ref x.callees index).output-bytes)]
+                [(< ty 0) (add-effect! own c-read place (- 0 ty))]
+                [else
+                  (add-effect! own 0 (moved place -1) -1)
+                  (when (has? ty t-mut) (add-effect! own 1 (moved place -1) -1))]))))]
       [else unit])))
 
 ;; The last instruction from `from` up to `pc` that gives `var` a value, or -1.
@@ -2250,6 +2391,7 @@
     (words 0)
     (words 144)
     0
+    false
     (words 0)))
 
 ;; `summarize!` changes the lists in place.
@@ -2270,6 +2412,7 @@
     (set! copy.shape (resized (& callee.shape) shape shape))
     (set! copy.effects (resized (& callee.effects) effects effects))
     (set! copy.effect-count callee.effect-count)
+    (set! copy.incomplete callee.incomplete)
     (set! copy.globals (resized (& callee.globals) globals globals))
     copy))
 
@@ -2645,6 +2788,77 @@
               before-mask)))))
     sum))
 
+(define (charge! [x : (&mut Exec)] [count : i64]) : bool
+  (when (!= x.fault end-none) (return false))
+  (when
+    (> count x.remaining)
+    (fail! x end-unknown (reason! x "C call work limit"))
+    (return false))
+  (-= x.remaining count)
+  (+= x.work count)
+  true)
+
+(define (c-range!
+  [x : (&mut Exec)]
+  [address : i64]
+  [mask : i64]
+  [size : i64]
+  [write? : bool]) : bool
+  (let
+    [slot (address-slot address)]
+    (unless
+      (and
+        (= mask 255)
+        (> size 0)
+        (<= size 65536)
+        (live-slot? x slot)
+        (<= size (- (array-ref x.obj-size slot) (address-offset address)))
+        (if write?
+          (!= (array-ref x.obj-kind slot) obj-static)
+          (<= (/ (+ size 7) 8) (- record-count x.log.count))))
+      (fail! x end-unknown (reason! x "unproven C storage"))
+      (return false))
+    (charge! x (/ (+ size 7) 8))))
+
+(define (c-value!
+  [x : (&mut Exec)]
+  [index : i64]
+  [address : i64]
+  [mask : i64]
+  [size : i64]) : unit
+  (when
+    (c-range! x address mask size false)
+    (let
+      [at : i64 0]
+      (while (and (< at size) (= x.fault end-none))
+        (let
+          [v (read! x (+ address at) (smaller 8 (- size at)))]
+          [defined x.rmask]
+          [slot (address-slot v)]
+          (log! x rec-word (+ (shl index 32) at) v defined)
+          (when
+            (and (= defined 255) (live-slot? x slot) (charge! x x.mem-count))
+            (let
+              [next : i64 x.canon-count]
+              (log-object! x slot)
+              (while (and (< next x.canon-count) (charge! x x.mem-count))
+                (log-object! x (array-ref x.canon next))
+                (+= next 1))))
+          (+= at 8))))))
+
+(define (c-result!
+  [x : (&mut Exec)]
+  [id : i64]
+  [index : i64]
+  [address : i64]
+  [mask : i64]
+  [size : i64]) : unit
+  (when
+    (c-range! x address mask size true)
+    (let
+      [source (pointer! x (mix (mix 18 id) index) 0)]
+      (write-generated! x address size source))))
+
 ;; --- calls ------------------------------------------------------------------
 ;; Read the arguments of the call at `pc` into `args`.
 (define (arguments! [x : (&mut Exec)] [f : (& ExecFn)] [pc : i64]) : i64
@@ -2654,7 +2868,14 @@
     (for [i (iterator.range 0 n)]
       (let
         [ty (array-ref f.code (+ types i))]
-        [v (typed! x f (+ pc (+ 7 (* 2 i))) ty)]
+        [v
+          (typed!
+            x
+            f
+            (+ pc (+ 7 (* 2 i)))
+            (if (< ty 0)
+              (+ 8 t-ptr)
+              ty))]
         (set! (array-ref x.args i) v)
         (set! (array-ref x.arg-hi i) x.rhi)
         (set!
@@ -2679,11 +2900,20 @@
 (define (run-call! [x : (&mut Exec)] [f : (& ExecFn)] [pc : i64]) : unit
   (let
     [name (callee-name! x f pc)]
-    [index (imap.get-value-or (& x.callee-index) name -1)]
     [n (arguments! x f pc)]
+    [index
+      (if (= name indirect)
+        (array-ref f.code (+ pc (+ 8 (* 2 n))))
+        (imap.get-value-or (& x.callee-index) name -1))]
     [ty (array-ref f.code (+ pc 3))]
     [marked (array-ref f.code (+ pc (+ 9 (* 2 n))))]
     (when (!= x.fault end-none) (return unit))
+    (when
+      (or
+        (= marked invalid-output)
+        (and (>= index 0) (array-ref x.callees index).incomplete))
+      (fail! x end-unknown (reason! x "unproven C call"))
+      (return unit))
     (let
       [sret
         (if (and (< marked 0) (>= index 0))
@@ -2756,6 +2986,7 @@
 (define (hidden? [x : (& Exec)] [index : i64] [i : i64] [sret : i64]) : bool
   (or
     (= i sret)
+    (< (array-ref x.arg-types i) 0)
     (and
       (known? x index)
       (live-slot? x (address-slot (array-ref x.args i)))
@@ -2768,7 +2999,8 @@
 ;; to `size`. What the memory for the result held before the call is no effect.
 (define (effect-address! [x : (&mut Exec)] [index : i64] [i : i64] [n : i64]) : i64
   (let
-    [read? (= (effect (& (array-ref x.callees index)) i 0) 0)]
+    [kind (effect (& (array-ref x.callees index)) i 0)]
+    [read? (not (has? kind 1))]
     [place (effect (& (array-ref x.callees index)) i 1)]
     [size (effect (& (array-ref x.callees index)) i 2)]
     [bytes (array-ref x.callees index).output-bytes]
@@ -2793,6 +3025,9 @@
         [(not result?) -1]
         [(= offset anywhere) bytes]
         [else (- bytes offset)]))
+    (when
+      (and (>= kind c-read) (not fine?))
+      (fail! x end-unknown (reason! x "unproven C storage")))
     (if fine?
       address
       0)))
@@ -2853,20 +3088,21 @@
         (mix (mix 9 name) x.events))]
     (log! x rec-call name n 255)
     (for [i (iterator.range 0 n)]
-      (unless
-        (hidden? x index i sret)
-        (log! x rec-value i (array-ref x.args i) (array-ref x.arg-mask i)))
-      (when
-        (> (width (array-ref x.arg-types i)) 8)
-        (log!
-          x
-          rec-value
-          i
-          (array-ref x.arg-hi i)
-          (shr (array-ref x.arg-mask i) 8))))
+      (let
+        [ty (array-ref x.arg-types i)]
+        [arg (array-ref x.args i)]
+        [mask (array-ref x.arg-mask i)]
+        (if (< ty 0)
+          (c-value! x i arg mask (- 0 ty))
+          (begin
+            (unless (hidden? x index i sret) (log! x rec-value i arg mask))
+            (when
+              (> (width ty) 8)
+              (log! x rec-value i (array-ref x.arg-hi i) (shr mask 8)))))))
+    (when (!= x.fault end-none) (return id))
     (if (known? x index)
       (known-call! x index n id)
-      (opaque-call! x name n sret id))
+      (opaque-call! x name index n sret id))
     (when
       (and x.measuring? (known? x index) (>= sret 0))
       (shape-result! x index sret id))
@@ -2885,18 +3121,26 @@
         (set! (array-ref x.tmp (* 2 i)) address)
         (set! (array-ref x.tmp (+ (* 2 i) 1)) size)
         (when
-          (and
-            (!= address 0)
-            (= (effect (& (array-ref x.callees index)) i 0) 0))
-          (set! x.size (contents! x (shl i 32) address size)))))
+          (!= address 0)
+          (let
+            [kind (effect (& (array-ref x.callees index)) i 0)]
+            (cond
+              [(= kind c-read) (c-value! x i address 255 size)]
+              [(= kind 0) (set! x.size (contents! x (shl i 32) address size))]
+              [else unit])))))
     (for [i (iterator.range 0 count)]
       (let
         [address (array-ref x.tmp (* 2 i))]
         [callee (& (array-ref x.callees index))]
         [place (effect callee i 1)]
+        [size (array-ref x.tmp (+ (* 2 i) 1))]
         (when
-          (and (!= address 0) (= (effect callee i 0) 1))
-          (replaced! x address (array-ref x.tmp (+ (* 2 i) 1)) id place))))))
+          (and (= x.fault end-none) (!= address 0))
+          (cond
+            [(= (effect callee i 0) c-write)
+              (c-result! x id i address 255 size)]
+            [(= (effect callee i 0) 1) (replaced! x address size id place)]
+            [else unit]))))))
 
 ;; Call `id` may have written `size` bytes at `address`, its `place`. What a
 ;; callee stores depends on neither the caller's addresses nor its layout, and a
@@ -2961,6 +3205,7 @@
 (define (opaque-call!
   [x : (&mut Exec)]
   [name : i64]
+  [index : i64]
   [n : i64]
   [sret : i64]
   [id : i64]) : unit
@@ -2968,7 +3213,10 @@
     [first x.canon-count]
     (for [i (iterator.range 0 n)]
       (when
-        (and (!= i sret) (live-slot? x (address-slot (array-ref x.args i))))
+        (and
+          (!= i sret)
+          (>= (array-ref x.arg-types i) 0)
+          (live-slot? x (address-slot (array-ref x.args i))))
         (log-object! x (address-slot (array-ref x.args i)))))
     (when (= name indirect) (log-object! x all-globals))
     (log-escaped! x first false)
@@ -2984,22 +3232,32 @@
       (let
         [ty (array-ref x.arg-types i)]
         [address (array-ref x.args i)]
-        (when
-          (and
-            (live-slot? x (address-slot address))
-            (or (= i sret) (has? ty t-mut)))
-          (replaced!
-            x
-            address
-            (if (has? ty 4294901760)
-              (+
-                (bit-and (shr ty 16) 255)
-                (if (has? ty 16777216)
-                  truth-size
-                  0))
-              -1)
-            id
-            (slot-address (+ param-slots i))))))))
+        (cond
+          [(and (= i sret) (>= index 0))
+            (c-result!
+              x
+              id
+              i
+              address
+              (array-ref x.arg-mask i)
+              (array-ref x.callees index).output-bytes)]
+          [(and
+              (>= ty 0)
+              (live-slot? x (address-slot address))
+              (or (= i sret) (has? ty t-mut)))
+            (replaced!
+              x
+              address
+              (if (has? ty 4294901760)
+                (+
+                  (bit-and (shr ty 16) 255)
+                  (if (has? ty 16777216)
+                    truth-size
+                    0))
+                -1)
+              id
+              (slot-address (+ param-slots i)))]
+          [else unit])))))
 
 ;; The parameter that names the memory for the result, or -1.
 (define (output-parameter [f : (& ExecFn)]) : i64
@@ -3142,6 +3400,7 @@
   (set! x.fault end-none)
   (set! x.info 0)
   (set! x.log.count 0)
+  (set! x.remaining record-count)
   (+= x.run 1)
   (imap.clear-ref! (&mut x.quiet))
   (when
@@ -3835,7 +4094,7 @@
     (for [i (iterator.range 0 list.len)]
       (set!
         (array-ref out i)
-        (type-code
+        (argument-code
           x
           (& (ast.ast-type-segment-bases-get x.bases (array-ref list.slots i))))))
     out))
@@ -3845,6 +4104,10 @@
   [x : (& Exec)]
   [callee : (&mut ExecCallee)]
   [storage : (& ir.CompilerIrReturnStorageAbi)]) : unit
+  (when
+    (or (< storage.index 0) (>= storage.index (array-length callee.params)))
+    (set! callee.output invalid-output)
+    (return unit))
   (set! callee.output storage.index)
   (set! callee.output-bytes storage.bytes)
   (set!
@@ -3871,6 +4134,7 @@
   (imap.clear-ref! (&mut x.facts))
   (imap.clear-ref! (&mut x.form-index))
   (imap.clear-ref! (&mut x.callee-index))
+  (imap.clear-ref! (&mut x.c-pointers))
   (set! x.callees (__tl_make-array ExecCallee (+ functions.len externs.len)))
   (for [i (iterator.range 0 globals.len)]
     (match (& (array-ref globals.slots i))
@@ -3921,7 +4185,33 @@
                   [(Some storage) (note-output! x (&mut callee) storage)]
                   [(None) unit])
                 (add-callee! x callee)))]
-          [_ (add-global! x name (& ty) (& storage) (& (Runtime 0)))])]))
+          [_
+            (add-global! x name (& ty) (& storage) (& (Runtime 0)))
+            (match result-storage
+              [(Some out)
+                (when
+                  (and
+                    (ast.ast-extern-abi-c? abi)
+                    (match ty
+                      [(CFunc _ _) true]
+                      [_ false])
+                    (ir.compiler-ir-return-storage-extern-matches?
+                      x.bases
+                      ty
+                      out))
+                  (let
+                    [callee (callee-new name 8)]
+                    (set! callee.params (type-codes x (& out.physical-params)))
+                    (note-output! x (&mut callee) out)
+                    (imap.insert-ref!
+                      (&mut x.c-pointers)
+                      name
+                      (if (imap.contains? (& x.c-pointers) name)
+                        -1
+                        x.callee-count))
+                    (set! (array-ref x.callees x.callee-count) callee)
+                    (+= x.callee-count 1)))]
+              [_ unit])])]))
   (for [i (iterator.range 0 functions.len)]
     (let
       [func (& (array-ref functions.slots i))]
@@ -3950,6 +4240,7 @@
     (let
       [callee (&mut (array-ref x.callees i))]
       (set! callee.effect-count 0)
+      (set! callee.incomplete false)
       (set! callee.event false)
       (set! callee.traps false)
       (set! callee.allocates false)))
@@ -3970,7 +4261,7 @@
         [callee (& (array-ref x.callees index))]
         [slot (address-slot (effect callee i 1))]
         (when
-          (and (= (effect callee i 0) 1) (< slot param-slots))
+          (and (has? (effect callee i 0) 1) (< slot param-slots))
           (note-written! x slot))))
     ;; The list above ends at some length, this one doesn't.
     (for [i

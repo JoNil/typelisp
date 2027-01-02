@@ -3153,3 +3153,547 @@
   (writes-through!
     "a pointer in a variadic tail"
     "tail([sret arg 0] %3, %1, float-bits:0)"))
+
+(define (check-c-pair!
+  [name : (& str)]
+  [before : String]
+  [after : String]
+  [different? : bool]) : unit
+  (let
+    [cell (program before)]
+    [x (&mut (array-ref cell 0))]
+    [text (step! x "changed" after)]
+    (test.assert-true (> x.inputs 0) "the pair ran")
+    (test.assert-i64-eq x.unknown 0 "the verdict is known")
+    (test.assert-i64-eq x.before.end exec.end-return "the original returned")
+    (test.assert-i64-eq x.log.end exec.end-return "the replacement returned")
+    (if different?
+      (test.assert-true
+        (> (string.string-length (& text)) 0)
+        (string.copy name))
+      (test.assert-string-eq text "" (string.copy name)))))
+
+(define (with-c-values [tail : (& str)]) : String
+  (str_cat.str-cat
+    "function @f() -> i64 vars 10 {
+     entry:
+       %1 = addr_of %0 storage 3 : Big
+       %2 = call get([sret arg 0] %1) : u64
+       %5 = addr_of %4 storage 3 : Big
+       %6 = call get([sret arg 0] %5) : u64
+       %7 = gep %1, 0 : u8
+       "
+    tail
+    "
+       return %9
+     }"))
+
+(define (with-c-get [decl : (& str)] [f : String]) : String
+  (str_cat.str-cat
+    "extern @get symbol \"get\" : (-> Big) abi c return-storage sysv arg 0 bytes 24 align 8 output Big result u64 params (u64) source (-> Big)
+     "
+    decl
+    "
+     "
+    f))
+
+(define (check-c-values!
+  [decl : (& str)]
+  [a : (& str)]
+  [b : (& str)]
+  [different? : bool]) : unit
+  (check-c-pair!
+    b
+    (with-c-get decl (with-c-values a))
+    (with-c-values b)
+    different?))
+
+(define c-take : String
+  "extern @take symbol \"take\" : (-> __tl_internal_abi_mem_s24__Big i64) abi c")
+
+(test
+  ir-exec-c-distinct-results
+  (check-c-values! (& c-take) "%9 = load %1 : i64" "%9 = load %5 : i64" true)
+  (check-c-values!
+    (& c-take)
+    "%9 = call take(%1) : i64"
+    "%9 = call take(%7) : i64"
+    false))
+
+(test
+  ir-exec-c-swapped-value
+  (check-c-values!
+    (& c-take)
+    "%9 = call take(%1) : i64"
+    "%9 = call take(%5) : i64"
+    true))
+
+(test
+  ir-exec-c-swapped-variadic-value
+  (check-c-values!
+    "extern @take...mem24.i32. symbol \"take\" : (-> __tl_internal_abi_mem_s24__Big i64) abi c-varargs:(Tuple __tl_internal_abi_mem_s24__Big i32)"
+    "%9 = call take...mem24.i32.(%1, 1) : i64"
+    "%9 = call take...mem24.i32.(%5, 1) : i64"
+    true))
+
+(test
+  ir-exec-c-swapped-indirect-value
+  (check-c-values!
+    "extern @take symbol \"take\" : (CFunc non-null (-> Big i64)) abi c"
+    "%8 = load &@take : (CFunc non-null (-> Big i64))
+     %9 = call_c* %8(%1) : (-> __tl_internal_abi_mem_s24__Big i64)"
+    "%8 = load &@take : (CFunc non-null (-> Big i64))
+     %9 = call_c* %8(%5) : (-> __tl_internal_abi_mem_s24__Big i64)"
+    true))
+
+(define (c-result-at [offset : (& str)] [field : (& str)]) : String
+  (str_cat.str-cat
+    "function @f() -> i32 vars 8 {
+     entry:
+       %1 = addr_of %0 storage 4 : (Array i32 8)
+       %2 = gep %1, "
+    offset
+    " : u8
+       %3 = call get(%2) : u64
+       %4 = gep %2, 4 : u8
+       %5 = load %2 : i32
+       %6 = load %4 : i32
+       %7 = load %2 : i32
+       return "
+    field
+    "
+     }"))
+
+(define (with-five [f : String]) : String
+  (str_cat.str-cat
+    "extern @get symbol \"get\" : (-> Five) abi c return-storage sysv arg 0 bytes 20 align 4 output Five result u64 params (u64) source (-> Five)
+     "
+    f))
+
+(test
+  ir-exec-c-word-aligned-fields
+  (check-c-pair!
+    "same first field"
+    (with-five (c-result-at "4" "%5"))
+    (c-result-at "4" "%7")
+    false)
+  (check-c-pair!
+    "same first field at either offset"
+    (with-five (c-result-at "8" "%5"))
+    (c-result-at "4" "%5")
+    false)
+  (check-c-pair!
+    "distinct fields at offset 8"
+    (with-five (c-result-at "8" "%5"))
+    (c-result-at "8" "%6")
+    true))
+
+(test
+  ir-exec-c-half-word-aligned-fields
+  (check-c-pair!
+    "distinct fields at offset 4"
+    (with-five (c-result-at "4" "%5"))
+    (c-result-at "4" "%6")
+    true))
+
+(test
+  ir-exec-c-same-second-field
+  (check-c-pair!
+    "same second field at either offset"
+    (with-five (c-result-at "8" "%6"))
+    (c-result-at "4" "%6")
+    false))
+
+(define (with-c-forward [f : String]) : String
+  (with-c-structs
+    (str_cat.str-cat
+      "function @forward(r=%0:u64, p=%1:(MutPtr i64), f=%2:f32) -> u64 vars 4 abi return-storage internal-leading arg 0 bytes 24 align 8 output Big result u64 params (u64 (MutPtr i64) f32) source (-> (MutPtr i64) f32 Big) {
+       entry:
+         %3 = call target(%0, %1, %2) : u64
+         return %0
+       }
+       "
+      f)))
+
+(define (c-output [call : (& str)] [result : (& str)]) : String
+  (str_cat.str-cat
+    "function @f(p=%0:(MutPtr i64)) -> i64 vars 7 {
+     entry:
+       %2 = addr_of %1 storage 4 : (Array i64 4)
+       %3 = gep %2, 24 : u8
+       store_ptr %2, 13 : i64
+       store_ptr %3, 37 : i64
+       %4 = call "
+    call
+    " : u64
+       %5 = load %2 : i64
+       %6 = load %3 : i64
+       return "
+    result
+    "
+     }"))
+
+(define (check-c-output!
+  [call : (& str)]
+  [load : (& str)]
+  [value : (& str)]
+  [different? : bool]) : unit
+  (check-c-pair!
+    call
+    (with-c-forward (c-output call load))
+    (c-output call value)
+    different?))
+
+(test
+  ir-exec-c-zero-fixed-outputs
+  (check-c-output! "zero([sret arg 0] %2)" "%5" "13" true)
+  (check-c-pair!
+    "a variadic call without fixed parameters writes its result"
+    (str_cat.str-cat
+      "extern @var...u64.i32. symbol \"var\" : (-> Big) abi c-varargs:(Tuple u64 i32) return-storage sysv arg 0 bytes 24 align 8 output Big result u64 params (u64) source (-> Big)
+       "
+      (c-output "var...u64.i32.([sret arg 0] %2, 1)" "%5"))
+    (c-output "var...u64.i32.([sret arg 0] %2, 1)" "13")
+    true))
+
+(test
+  ir-exec-c-forwarded-output-write
+  (check-c-output!
+    "forward([sret arg 0] %2, %0, float-bits:1069547520)"
+    "%5"
+    "13"
+    true))
+
+(test
+  ir-exec-c-marked-output-bounds
+  (check-c-output!
+    "target([sret arg 0] %2, %0, float-bits:1069547520)"
+    "%6"
+    "37"
+    false))
+
+(test
+  ir-exec-c-unmarked-output-bounds
+  (check-c-output! "target(%2, %0, float-bits:1069547520)" "%6" "37" false))
+
+(test
+  ir-exec-c-forwarded-output-bounds
+  (check-c-output! "forward(%2, %0, float-bits:1069547520)" "%6" "37" false))
+
+(define (c-observed-byte [offset : (& str)] [value : (& str)]) : String
+  (str_cat.str-cat
+    "function @f() -> i64 vars 6 {
+     entry:
+       %1 = addr_of %0 storage 4 : (Array i32 8)
+       %2 = gep %1, 4 : u8
+       %3 = call get([sret arg 0] %2) : u64
+       %4 = gep %2, "
+    offset
+    " : u8
+       store_ptr %4, "
+    value
+    " : u8
+       %5 = call take(%2) : i64
+       return %5
+     }"))
+
+(define (check-c-byte! [offset : (& str)] [different? : bool]) : unit
+  (check-c-pair!
+    (str_cat.str-cat "byte at offset " offset)
+    (with-five
+      (str_cat.str-cat
+        "extern @take symbol \"take\" : (-> __tl_internal_abi_mem_s20__Five i64) abi c
+         "
+        (c-observed-byte offset "1")))
+    (c-observed-byte offset "2")
+    different?))
+
+(test
+  ir-exec-c-memory-extent
+  (check-c-byte! "19" true)
+  (check-c-byte! "20" false))
+
+(define (c-value-in [address : (& str)] [arg : (& str)]) : String
+  (str_cat.str-cat
+    "function @f() -> i64 vars 7 {
+     entry:
+       %1 = addr_of %0 storage 3 : Big
+       %3 = addr_of %2 storage 4 : (Array i64 4)
+       %4 = gep %3, 8 : u8
+       %5 = call get([sret arg 0] "
+    address
+    ") : u64
+       "
+    arg
+    "
+       return %6
+     }"))
+
+(define (check-c-storage! [name : (& str)] [other : String]) : unit
+  (let
+    [whole (c-value-in "%1" "%6 = call take(%1) : i64")]
+    (check-c-pair!
+      name
+      (with-c-get (& c-take) (string.copy (& whole)))
+      (string.copy (& other))
+      false)
+    (check-c-pair!
+      (str_cat.str-cat "reverse " name)
+      (with-c-get (& c-take) other)
+      whole
+      false)))
+
+(test
+  ir-exec-c-memory-subobject
+  (check-c-storage!
+    "the result in a subobject has the same value"
+    (c-value-in "%4" "%6 = call take(%4) : i64")))
+
+(test
+  ir-exec-c-memory-copy
+  (check-c-storage!
+    "a copy into another object has the same value"
+    (c-value-in "%1" "copy_bytes %3, %1, 24
+       %6 = call take(%3) : i64")))
+
+(define (c-indirect-pointer [result : (& str)]) : String
+  (str_cat.str-cat
+    "function @f() -> i64 vars 8 {
+     entry:
+       %1 = addr_of %0 storage 3 : Big
+       %2 = call zero([sret arg 0] %1) : u64
+       %4 = addr_of %3 storage 1 : i64
+       store_ptr %4, 13 : i64
+       %5 = load &@modify_ptr : (CFunc non-null (-> Big (MutPtr i64) i64))
+       %6 = call_c* %5(%1, %4) : (-> __tl_internal_abi_mem_s24__Big (MutPtr i64) i64)
+       %7 = load %4 : i64
+       return "
+    result
+    "
+     }"))
+
+(test
+  ir-exec-c-indirect-memory-and-pointer
+  (check-c-pair!
+    "an indirect call can write through the pointer after a struct"
+    (with-c-structs
+      (str_cat.str-cat
+        "extern @modify_ptr symbol \"modify_ptr\" : (CFunc non-null (-> Big (MutPtr i64) i64)) abi c
+         "
+        (c-indirect-pointer "%7")))
+    (c-indirect-pointer "13")
+    true))
+
+(define (c-indirect-output [result : (& str)]) : String
+  (str_cat.str-cat
+    "function @f() -> i64 vars 6 {
+     entry:
+       %0 = load &@getptr : (CFunc non-null (-> Big))
+       %2 = addr_of %1 storage 4 : (Array i64 4)
+       %3 = gep %2, 24 : u8
+       store_ptr %3, 37 : i64
+       %4 = call_c* %0([sret arg 0] %2) : (-> u64 u64)
+       %5 = load %3 : i64
+       return "
+    result
+    "
+     }"))
+
+(test
+  ir-exec-c-indirect-output-bounds
+  (check-c-pair!
+    "an indirect call with a declared result preserves the next word"
+    (str_cat.str-cat
+      "extern @getptr symbol \"getptr\" : (CFunc non-null (-> Big)) abi c return-storage sysv arg 0 bytes 24 align 8 output Big result u64 params (u64) source (-> Big)
+       "
+      (c-indirect-output "%5"))
+    (c-indirect-output "37")
+    false))
+
+(define (unknown-c-pair! [before : String] [after : String]) : unit
+  (let
+    [cell (program before)]
+    [x (&mut (array-ref cell 0))]
+    [text (step! x "changed" after)]
+    (test.assert-string-eq text "" "no alarm from incomplete call data")
+    (test.assert-true (> x.inputs 0) "the pair ran")
+    (test.assert-i64-eq x.unknown x.inputs "each comparison lacks proof")))
+
+(define (c-unknown-pointer [result : (& str)]) : String
+  (str_cat.str-cat
+    "function @f(fp=%0:(CFunc non-null (-> Big))) -> i64 vars 5 {
+     entry:
+       %2 = addr_of %1 storage 4 : (Array i64 4)
+       %3 = call_c* %0([sret arg 0] %2) : (-> u64 u64)
+       %4 = load %2 : i64
+       return "
+    result
+    "
+     }"))
+
+(test
+  ir-exec-c-unknown-indirect-result
+  (unknown-c-pair!
+    (with-c-structs (c-unknown-pointer "%4"))
+    (c-unknown-pointer "13"))
+  (unknown-c-pair!
+    (str_cat.str-cat
+      "extern @getptr symbol \"getptr\" : (CFunc non-null (-> Big)) abi c
+       "
+      (c-indirect-output "%5"))
+    (c-indirect-output "37")))
+
+(define (c-limited [calls : (& str)] [result : (& str)]) : String
+  (str_cat.str-cat
+    "function @f() -> i64 vars 8 {
+     entry:
+       %1 = addr_of %0 storage 8192 : (Array i64 8192)
+       "
+    calls
+    "
+       return "
+    result
+    "
+     }"))
+
+(test
+  ir-exec-c-limits
+  (let
+    [decl
+      "extern @take symbol \"take\" : (-> __tl_internal_abi_mem_s65536__Large i64) abi c
+           "]
+    [calls
+      "%2 = call take(%1) : i64
+            %3 = call take(%1) : i64
+            %4 = call take(%1) : i64
+            %5 = call take(%1) : i64"]
+    (unknown-c-pair!
+      (str_cat.str-cat decl (c-limited (& calls) "1"))
+      (c-limited (& calls) "2")))
+  (let
+    [calls
+      "%2 = call get([sret arg 0] %1) : u64
+            %3 = call get([sret arg 0] %1) : u64
+            %4 = call get([sret arg 0] %1) : u64
+            %5 = call get([sret arg 0] %1) : u64
+            %6 = call get([sret arg 0] %1) : u64"]
+    (unknown-c-pair!
+      (str_cat.str-cat
+        "extern @get symbol \"get\" : (-> Large) abi c return-storage sysv arg 0 bytes 65536 align 8 output Large result u64 params (u64) source (-> Large)
+         "
+        (c-limited (& calls) "1"))
+      (c-limited (& calls) "2"))))
+
+(define (c-through [pointer : (& str)] [value : (& str)]) : String
+  (str_cat.str-cat
+    "function @f() -> i64 vars 11 {
+     entry:
+       %1 = addr_of %0 storage 3 : Big
+       %3 = addr_of %2 storage 1 : i64
+       %5 = addr_of %4 storage 1 : i64
+       store_ptr %3, 5 : i64
+       store_ptr %5, "
+    value
+    " : i64
+       %6 = gep %1, 8 : u8
+       %7 = gep %1, 16 : u8
+       store_ptr %1, %3 : u64
+       store_ptr %6, "
+    pointer
+    " : u64
+       store_ptr %7, 0 : i64
+       %8 = call take(%1) : i64
+       return %8
+     }"))
+
+(test
+  ir-exec-c-pointers-in-value
+  (check-c-pair!
+    "aliasing of pointer fields"
+    (str_cat.str-cat (& c-take) "\n" (c-through "%3" "5"))
+    (c-through "%5" "5")
+    true)
+  (check-c-pair!
+    "the second pointer reaches different data"
+    (str_cat.str-cat (& c-take) "\n" (c-through "%5" "5"))
+    (c-through "%5" "6")
+    true)
+  (check-c-pair!
+    "only the first pointer escapes"
+    (str_cat.str-cat (& c-take) "\n" (c-through "%3" "5"))
+    (c-through "%3" "6")
+    false))
+
+(define (c-at-end [offset : (& str)] [result : (& str)]) : String
+  (str_cat.str-cat
+    "function @f() -> i32 vars 6 {
+     entry:
+       %1 = addr_of %0 storage 4 : (Array i32 8)
+       %2 = gep %1, "
+    offset
+    " : u8
+       %3 = gep %1, 28 : u8
+       store_ptr %3, 37 : i32
+       %4 = call wrapper(%2) : unit
+       %5 = load %3 : i32
+       return "
+    result
+    "
+     }"))
+
+(define (with-c-offset [f : String]) : String
+  (with-five
+    (str_cat.str-cat
+      "function @wrapper(p=%0:(MutPtr u8)) -> unit vars 3 {
+       entry:
+         %1 = gep %0, 4 : u8
+         %2 = call get(%1) : u64
+         return
+       }
+       "
+      f)))
+
+(test
+  ir-exec-c-summary-bounds
+  (check-c-pair!
+    "the result ends before the guard in its last word"
+    (with-c-offset (c-at-end "4" "%5"))
+    (c-at-end "4" "37")
+    false)
+  (check-c-pair!
+    "the result now includes the guard"
+    (with-c-offset (c-at-end "8" "%5"))
+    (c-at-end "8" "37")
+    true)
+  (unknown-c-pair! (with-c-offset (c-at-end "12" "%5")) (c-at-end "12" "37")))
+
+(test
+  ir-exec-c-summary-value
+  (check-c-values!
+    "extern @take symbol \"take\" : (-> __tl_internal_abi_mem_s24__Big i64) abi c
+     function @relay(p=%0:(Ptr Big)) -> i64 vars 2 {
+     entry:
+       %1 = call take(%0) : i64
+       return %1
+     }"
+    "%9 = call relay(%1) : i64"
+    "%9 = call relay(%5) : i64"
+    true))
+
+(test
+  ir-exec-c-value-before-effects
+  (check-c-values!
+    "extern @modify symbol \"modify\" : (-> __tl_internal_abi_mem_s24__Big (MutPtr i64) i64) abi c"
+    "%9 = call modify(%1, %1) : i64"
+    "%9 = call modify(%5, %1) : i64"
+    true))
+
+(test
+  ir-exec-c-short-argument
+  (unknown-c-pair!
+    (with-c-get
+      (& c-take)
+      (with-c-values "%8 = gep %1, 8 : u8
+       %9 = call take(%8) : i64"))
+    (with-c-values "%8 = gep %5, 8 : u8
+       %9 = call take(%8) : i64")))
