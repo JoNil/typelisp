@@ -28267,7 +28267,9 @@
                                               ast.AstMaybeType.No
                                               (typed.TypedSyntax.Source
                                                 receiver)
-                                              (tc-ownership-source-copy
+                                              (tc-selected-scrutinee-source
+                                                ctx
+                                                receiver
                                                 (& source))
                                               (TcSelectedPlaceResult.Ok
                                                 t
@@ -28348,26 +28350,6 @@
         raw-hit?
         deferred-err
         sink))
-    (tc-selected-place-temporary ctx env id source sink)))
-
-(define (tc-infer-selected-receiver-place
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [id : i64]
-  [source : (& source ownership.OwnershipSource)]
-  [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedPlaceResult
-    store
-    lease
-    intern
-    bind)
-  (if (tc-place-form?
-    (tc-context-expr-bases ctx)
-    (& (tc-context-expr-get ctx id)))
-    (tc-selected-view-receiver
-      ctx
-      env
-      source
-      (tc-infer-selected-place-id ctx env id source sink))
     (tc-selected-place-temporary ctx env id source sink)))
 
 ;; Whether place `id` belongs to a value that a closure captured. An arena handle
@@ -30296,7 +30278,7 @@
     [place
       : (TcSelectedPlaceResult store lease intern bind)
       ;; A value receiver (a call's tuple) is held in a temporary, as for
-      ;; a field read (`tc-infer-selected-receiver-place`).
+      ;; a field read (`tc-infer-selected-receiver-place-path`).
       (tc-selected-place-tuple
         ctx
         index
