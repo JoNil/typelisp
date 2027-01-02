@@ -101519,8 +101519,9 @@ i0.cont:
                 "-Os library module without main must retain exported sole-call helper"))]
           [(No)
             (test.assert-true false "lib_caller missing in -Os retained test")]))])
-  ;; 4) -Os multi-block sole-call absorption skips tail-call sites (`tail-site?`),
-  ;;    matching `-O2`'s `band-admits?` (tail calls already lower to a single `jmp`).
+  ;; 4) Sole-call multi-block absorption (`absorb-class = 1`) absorbs direct
+  ;;    tail calls at both `-Os` and `-O2`, while multi-caller tail calls stay
+  ;;    out of line (no duplication) and same-SCC mutual tail calls stay refused.
   (match (irt.program
     "function @main(x=%0:i64, y=%1:i64) -> i64 vars 4 {
      entry:
@@ -101538,9 +101539,13 @@ i0.cont:
      }")
     [(Program globals functions _ _)
       (let
-        [out : ir.CompilerIrFunctionSeq
-          (opt-inline-run-pass-level-size (& globals) functions)]
-        (match (opt-function-seq-find (& out) "main")
+        [out-s : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level-size
+            (& globals)
+            (ir.clone-compiler-ir-function-seq (& functions)))]
+        [out-2 : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level2 (& globals) functions)]
+        (match (opt-function-seq-find (& out-s) "main")
           [(Some main)
             (let
               [blocks (opt.opt-function-blocks main)]
@@ -101548,12 +101553,26 @@ i0.cont:
                 (opt-count-tail-call-name-blocks
                   (ir.compiler-ir-block-list-view blocks)
                   "tail_acyclic")
-                1
-                "-Os multi-block sole-call absorption must skip acyclic tail-site?"))]
+                0
+                "-Os multi-block sole-call absorption must inline acyclic tail-site"))]
           [(No)
             (test.assert-true
               false
-              "main missing in -Os acyclic tail-site test")]))])
+              "main missing in -Os acyclic tail-site test")])
+        (match (opt-function-seq-find (& out-2) "main")
+          [(Some main)
+            (let
+              [blocks (opt.opt-function-blocks main)]
+              (test.assert-i64-eq
+                (opt-count-tail-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "tail_acyclic")
+                0
+                "-O2 multi-block sole-call absorption must inline acyclic tail-site"))]
+          [(No)
+            (test.assert-true
+              false
+              "main missing in -O2 acyclic tail-site test")]))])
   (match (irt.program
     "function @main(n=%0:i64) -> i64 vars 6 {
      entry:
@@ -101574,9 +101593,13 @@ i0.cont:
      }")
     [(Program globals functions _ _)
       (let
-        [out : ir.CompilerIrFunctionSeq
-          (opt-inline-run-pass-level-size (& globals) functions)]
-        (match (opt-function-seq-find (& out) "main")
+        [out-s : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level-size
+            (& globals)
+            (ir.clone-compiler-ir-function-seq (& functions)))]
+        [out-2 : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level2 (& globals) functions)]
+        (match (opt-function-seq-find (& out-s) "main")
           [(Some main)
             (let
               [blocks (opt.opt-function-blocks main)]
@@ -101584,10 +101607,122 @@ i0.cont:
                 (opt-count-tail-call-name-blocks
                   (ir.compiler-ir-block-list-view blocks)
                   "tail_loop")
-                1
-                "-Os multi-block sole-call absorption must skip cyclic tail-site?"))]
+                0
+                "-Os multi-block sole-call absorption must inline cyclic tail-site"))]
           [(No)
-            (test.assert-true false "main missing in -Os cyclic tail-site test")]))]))
+            (test.assert-true false "main missing in -Os cyclic tail-site test")])
+        (match (opt-function-seq-find (& out-2) "main")
+          [(Some main)
+            (let
+              [blocks (opt.opt-function-blocks main)]
+              (test.assert-i64-eq
+                (opt-count-tail-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "tail_loop")
+                0
+                "-O2 multi-block sole-call absorption must inline cyclic tail-site"))]
+          [(No)
+            (test.assert-true false "main missing in -O2 cyclic tail-site test")]))])
+  ;; Multi-caller direct tail calls (`absorb-class != 1`) stay out of line.
+  (match (irt.program
+    "function @main(x=%0:i64, y=%1:i64) -> i64 vars 6 {
+     entry:
+       %2 = gt %0, 0 : bool
+       branch %2, a, b
+     a:
+       tailcall tail_shared(%0, %1) : i64
+     b:
+       tailcall tail_shared(%1, %0) : i64
+     }
+     function @tail_shared(x=%0:i64, y=%1:i64) -> i64 vars 12 {
+     entry:
+       %2 = gt %0, 0 : bool
+       branch %2, work, alt
+     work:
+       %3 = add %0, %1 : i64
+       %4 = mul %3, 3 : i64
+       %5 = sub %4, %1 : i64
+       %6 = xor %5, %0 : i64
+       %7 = add %6, 1 : i64
+       return %7
+     alt:
+       %8 = sub %1, %0 : i64
+       %9 = mul %8, 5 : i64
+       return %9
+     }")
+    [(Program globals functions _ _)
+      (let
+        [out-s : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level-size
+            (& globals)
+            (ir.clone-compiler-ir-function-seq (& functions)))]
+        [out-2 : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level2 (& globals) functions)]
+        (match (opt-function-seq-find (& out-s) "main")
+          [(Some main)
+            (test.assert-i64-eq
+              (opt-count-tail-call-name-blocks
+                (ir.compiler-ir-block-list-view (opt.opt-function-blocks main))
+                "tail_shared")
+              2
+              "-Os must not duplicate multi-caller tail-site")]
+          [(No)
+            (test.assert-true
+              false
+              "main missing in -Os multi-caller tail test")])
+        (match (opt-function-seq-find (& out-2) "main")
+          [(Some main)
+            (test.assert-i64-eq
+              (opt-count-tail-call-name-blocks
+                (ir.compiler-ir-block-list-view (opt.opt-function-blocks main))
+                "tail_shared")
+              2
+              "-O2 must not duplicate multi-caller tail-site")]
+          [(No)
+            (test.assert-true
+              false
+              "main missing in -O2 multi-caller tail test")]))])
+  ;; Mutually recursive tail calls (same SCC) stay refused.
+  (match (irt.program
+    "function @main(x=%0:i64) -> i64 vars 4 {
+     entry:
+       %1 = call ping(%0) : i64
+       return %1
+     }
+     function @ping(x=%0:i64) -> i64 vars 6 {
+     entry:
+       %1 = le %0, 0 : bool
+       branch %1, done, step
+     step:
+       %2 = sub %0, 1 : i64
+       tailcall pong(%2) : i64
+     done:
+       return 0
+     }
+     function @pong(x=%0:i64) -> i64 vars 6 {
+     entry:
+       %1 = le %0, 0 : bool
+       branch %1, done, step
+     step:
+       %2 = sub %0, 1 : i64
+       tailcall ping(%2) : i64
+     done:
+       return 1
+     }")
+    [(Program globals functions _ _)
+      (let
+        [out-2 : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level2 (& globals) functions)]
+        (match (opt-function-seq-find (& out-2) "ping")
+          [(Some ping)
+            (test.assert-i64-eq
+              (opt-count-tail-call-name-blocks
+                (ir.compiler-ir-block-list-view (opt.opt-function-blocks ping))
+                "pong")
+              1
+              "same-SCC mutual tail call must stay uninlined")]
+          [(No)
+            (test.assert-true false "ping missing in mutual tail-call test")]))]))
 
 ;; The calls left in @main at -O2. Its own object and those of its two sole-call
 ;; callees have the given sizes in words.

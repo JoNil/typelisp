@@ -111083,7 +111083,7 @@
                     site-ctx.facts
                     site-ctx.caller-body))
                 (if (and
-                  (not tail-site?)
+                  (or (not tail-site?) (= absorb-class 1))
                   (not (array-ref census.retained callee-slot))
                   (or
                     (< staging.sret-index 0)
@@ -111300,7 +111300,7 @@
               (or
                 converted-tail-absorb?
                 (and
-                  (not tail-site?)
+                  (or (not tail-site?) (= absorb-class 1))
                   (not one-block-band-excluded?)
                   (not tail-only-callee?)
                   bounds-ok?
@@ -111348,10 +111348,13 @@
                   converted-tail-absorb?)
                 (or checked? band-inline?))]
             [hot-import? : bool
-              (and (not tail-site?) hot-loop-leaf? (not legacy-cost-ok?))]
+              (and
+                (or (not tail-site?) (= absorb-class 1))
+                hot-loop-leaf?
+                (not legacy-cost-ok?))]
             [chain-import? : bool
               (and
-                (not tail-site?)
+                (or (not tail-site?) (= absorb-class 1))
                 branch-chain?
                 (not legacy-cost-ok?)
                 (not hot-loop-leaf?))]
@@ -111359,7 +111362,7 @@
               (or
                 converted-tail-absorb?
                 (and
-                  (not tail-site?)
+                  (or (not tail-site?) (= absorb-class 1))
                   single-site-absorb?
                   (not legacy-cost-ok?)
                   (not hot-loop-leaf?)
@@ -111371,7 +111374,7 @@
                   converted-tail-absorb?
                   hot-loop-leaf?
                   (and
-                    (not tail-site?)
+                    (or (not tail-site?) (= absorb-class 1))
                     single-site-absorb?
                     (not summary.acyclic?))))]
             (if inline?
@@ -111676,8 +111679,16 @@
                     (not (opt-inline-cold-tail-guard-summary? s))
                     (not (opt-inline-tiny-call-wrapper-summary? s))))))]
           (if large-skip?
-            (unless
-              tail-site?
+            (when
+              (or
+                (not tail-site?)
+                (=
+                  (opt-inline-census-absorb-class
+                    facts.site.name
+                    cname
+                    (opt-inline-census-refcount-slot inputs.census slot)
+                    (opt-inline-census-address-taken-slot? inputs.census slot))
+                  1))
               (set! (array-ref block-mb bi) true)
               (set! st.any-site-possible? true)
               (set! st.saw-large-skip-mb? true))
@@ -112270,12 +112281,11 @@
         selected))))
 
 ;; A block with neither a direct call nor a direct tail call contains no inline
-;; site: the multiblock rewrite fires only on CompilerIrInstr.Call, and the
-;; single-block walk fires on those two and nothing else. Returning the original
-;; block skips the per-instruction rebuild walk without changing the result --
-;; which is why the TailCall arm has to be here as well as in
-;; opt-inline-try-with-spans: a forwarding block whose only site is its
-;; terminator would otherwise never reach the walk at all.
+;; site: both the multiblock rewrite and the single-block walk fire on those two
+;; and nothing else. Returning the original block skips the per-instruction
+;; rebuild walk without changing the result -- which is why the TailCall arm has
+;; to be here as well as in opt-inline-try-with-spans: a forwarding block whose
+;; only site is its terminator would otherwise never reach the walk at all.
 (define (opt-inline-instr-seq-has-site-from?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
   (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
