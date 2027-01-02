@@ -11740,9 +11740,9 @@
         ty)]
     [_ ty]))
 
-;; A shared reference to an enum, a struct, a tuple or a fixed array (outer
-;; regions aside, as legacy matches it): its bindings are references into the
-;; referent (SPEC 5.13).
+;; A shared reference to an enum, a struct, a tuple or a fixed array, or a
+;; mutable reference to an enum (outer regions aside, as legacy matches it):
+;; its bindings are references into the referent (SPEC 5.13).
 (define (tc-selected-borrowed-scrutinee?
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]) : bool
@@ -11756,6 +11756,12 @@
         [(ast.AstType.StructArgs _ _) true]
         [(ast.AstType.Tuple _) true]
         [(ast.AstType.Array _ _) true]
+        [_ false])]
+    [(ast.AstType.MutRef _ inner)
+      (match (tc-type-strip-region
+        (tc-resolve-type ctx (tc-context-type-get ctx inner)))
+        [(ast.AstType.Enum _) true]
+        [(ast.AstType.EnumArgs _ _) true]
         [_ false])]
     [_ false]))
 
@@ -96131,6 +96137,7 @@
   (Element)
   (StructField)
   (BorrowedSub i64)
+  (MutBorrowedSub i64)
   (BorrowedElement i64))
 
 (define (tc-pattern-projected-type
@@ -96141,7 +96148,7 @@
   (when (tc-name-id-list-empty? regions) (return ty))
   ;; Explicitly borrowed patterns construct their own binder reference.
   (match mode
-    [(or (BorrowedSub _) (BorrowedElement _)) (return ty)]
+    [(or (BorrowedSub _) (MutBorrowedSub _) (BorrowedElement _)) (return ty)]
     [_ unit])
   ;; A stored exclusive reference lends through the view of its container.
   ;; Reborrow only its outer reference. The referent stays invariant.
@@ -96263,6 +96270,8 @@
               "typecheck: struct field pattern only supports binding, wildcard, or nested struct patterns")]))]
     [(BorrowedSub lifetime)
       (tc-bind-borrowed-sub-pattern ctx env lifetime pattern ty)]
+    [(MutBorrowedSub lifetime)
+      (tc-bind-mut-borrowed-sub-pattern ctx env lifetime pattern ty)]
     [(BorrowedElement lifetime)
       (let
         [elem-ty : ast.AstType ty]
@@ -97745,36 +97754,108 @@
           (deref entries-box))]
       [_ (ResultTcEnv.Err "typecheck: unsupported nested match pattern")])))
 
+(define (tc-bind-mut-borrowed-sub-pattern
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [lifetime : i64]
+  [pattern : (& ast.AstPattern)]
+  [field-ty : ast.AstType]) : ResultTcEnv
+  (let
+    [ty : ast.AstType (tc-resolve-type ctx field-ty)]
+    (if (tc-type-copyable-ref? ctx (& ty))
+      (tc-bind-sub-pattern ctx env Nil pattern ty)
+      (match pattern
+        [(ast.AstPattern.Wildcard) (ResultTcEnv.Ok env)]
+        [(ast.AstPattern.Binding name)
+          (let
+            [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
+            (ResultTcEnv.Ok
+              (tc-bind-pattern-var-id
+                ctx
+                env
+                name
+                (ast.ast-ty-mut-ref lifetime (& (tc-type-without-regions ty))))))]
+        [(ast.AstPattern.Var name maybe-ty)
+          (let
+            [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
+            [borrowed-ty : ast.AstType
+              (ast.ast-ty-mut-ref lifetime (& (tc-type-without-regions ty)))]
+            (match maybe-ty
+              [(No) (Ok (tc-bind-pattern-var-id ctx env name borrowed-ty))]
+              [(Some annotation)
+                (let
+                  [expected : ast.AstType (tc-resolve-type ctx annotation)]
+                  [_
+                    (try
+                      (tc-expect-noting-shadow
+                        ctx
+                        env
+                        (& borrowed-ty)
+                        (& expected)
+                        "typecheck: pattern binding type mismatch"))]
+                  (Ok
+                    (tc-bind-pattern-var-id
+                      ctx
+                      env
+                      name
+                      (tc-contextual-result-type-inline expected borrowed-ty))))]))]
+        [_
+          (ResultTcEnv.Err
+            (tc-kind-message
+              (cdiag.CompilerTypecheckKind.Pattern)
+              "typecheck: a mutable borrowed enum pattern binds a non-Copy payload only to a name or `_`; match the payload through its reference"))]))))
+
+(define (tc-borrowed-enum-mut-lifetime
+  [env : TcTypeEnv]
+  [scrut-ty : (& ast.AstType)]
+  [lifetime : i64]) : i64
+  (let
+    [remaining : TcNameIdList (tc-type-outer-regions scrut-ty)]
+    (while (not (tc-name-id-list-empty? remaining))
+      (let
+        [region : i64 (tc-name-id-list-head remaining)]
+        (unless (tc-selected-arena-region? env region) (return region))
+        (set! remaining (tc-name-id-list-rest remaining))))
+    lifetime))
+
 (define (tc-bind-borrowed-enum-match-pattern
   [ctx : TcContext]
   [env : TcTypeEnv]
   [lifetime : i64]
+  [mutable? : bool]
   [enum-name-id : i64]
   [enum-lifetimes : ast.AstLifetimeList]
   [pattern : (& ast.AstPattern)]) : ResultTcEnv
-  (match pattern
-    [(Wildcard) (Ok env)]
-    [(Binding variant-name)
-      (tc-bind-borrowed-variant-pattern
-        ctx
-        env
-        lifetime
-        enum-name-id
-        variant-name
-        enum-lifetimes
-        (& (ast.ast-pattern-list-new)))]
-    [(Variant variant-name args-box)
-      (let
-        [args (& (deref args-box))]
-        (tc-bind-borrowed-variant-pattern
+  (let
+    [mode : TcPatternListMode
+      (if mutable?
+        (MutBorrowedSub lifetime)
+        (BorrowedSub lifetime))]
+    (match pattern
+      [(Wildcard) (Ok env)]
+      [(Binding variant-name)
+        (tc-bind-variant-pattern-with-mode
           ctx
           env
-          lifetime
+          mode
           enum-name-id
           variant-name
           enum-lifetimes
-          args))]
-    [_ (Err "typecheck: unsupported enum match pattern")]))
+          (& (ast.ast-pattern-list-new))
+          Nil)]
+      [(Variant variant-name args-box)
+        (let
+          [args (& (deref args-box))]
+          (tc-bind-variant-pattern-with-mode
+            ctx
+            env
+            mode
+            enum-name-id
+            variant-name
+            enum-lifetimes
+            args
+            Nil))]
+      [_ (Err "typecheck: unsupported enum match pattern")])))
 
 ;; No pattern takes a slash-qualified name (SPEC 4.4.3), whatever its position.
 (define (tc-pattern-slash-source-id
@@ -97864,6 +97945,7 @@
               ctx
               env
               lifetime
+              false
               enum-name
               (ast.ast-lifetime-list-new)
               pattern)]
@@ -97872,6 +97954,7 @@
               ctx
               env
               lifetime
+              false
               enum-name
               (ast.ty-node-lifetimes lifetimes)
               pattern)]
@@ -97961,7 +98044,34 @@
                     (tc-err-env
                       (Pattern)
                       "typecheck: borrowed struct match requires a constructor-shaped struct pattern, binding, or wildcard")])))]))]
-    [(MutRef _ _) (tc-bind-slice-scrutinee-pattern ctx env scrut-ty pattern)]
+    [(MutRef lifetime referent-box)
+      (let
+        [referent-ty : ast.AstType
+          (tc-type-strip-region
+            (tc-resolve-type ctx (ast.ty-node-get referent-box)))]
+        [resolved-scrut : ast.AstType (tc-resolve-type-ref ctx (& scrut-ty))]
+        [bound-lt : i64
+          (tc-borrowed-enum-mut-lifetime env (& resolved-scrut) lifetime)]
+        (match referent-ty
+          [(Enum enum-name)
+            (tc-bind-borrowed-enum-match-pattern
+              ctx
+              env
+              bound-lt
+              true
+              enum-name
+              (ast.ast-lifetime-list-new)
+              pattern)]
+          [(EnumArgs enum-name lifetimes)
+            (tc-bind-borrowed-enum-match-pattern
+              ctx
+              env
+              bound-lt
+              true
+              enum-name
+              (ast.ty-node-lifetimes lifetimes)
+              pattern)]
+          [_ (tc-bind-slice-scrutinee-pattern ctx env scrut-ty pattern)]))]
     [(Enum enum-name)
       (match pattern
         [(Wildcard) (Ok env)]
@@ -100805,7 +100915,7 @@
 
 (define (tc-match-coverage-type [ctx : TcContext] [scrut-ty : ast.AstType]) : ast.AstType
   (match (tc-type-strip-region (tc-resolve-type-ref ctx (& scrut-ty)))
-    [(Ref _ referent-box)
+    [(or (Ref _ referent-box) (MutRef _ referent-box))
       (let
         [referent-ty : ast.AstType
           (tc-type-strip-region
