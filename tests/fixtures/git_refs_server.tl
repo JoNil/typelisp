@@ -394,7 +394,24 @@
                 (with
                   ([stream peer net.cleanup-tcp-stream])
                   (serve! (&mut stream) git root))]
-              [(AcceptError _) (return 0)]))
+              [(AcceptError failure)
+                (match failure.kind
+                  [(TimedOut) unit]
+                  [_
+                    (io.print-error
+                      (str_cat.str-cat
+                        "git fixture server accept failed: "
+                        (match failure.kind
+                          [(Canceled) "canceled"]
+                          [(Closed) "closed"]
+                          [(Interrupted) "interrupted"]
+                          [(WorkExhausted) "work exhausted"]
+                          [(AdapterCorrupt) "adapter corrupt"]
+                          [_ "error"])
+                        " (code "
+                        (string.int->string failure.code)
+                        ")\n"))
+                    (return 1)])]))
           0)])))
 
 ;; Wait up to ten seconds for ROOT/ready and remove it, so that the next

@@ -244,9 +244,47 @@ cli_transcripts_inventory() {
     done
 }
 
+PUBLIC_TOOLS_WORKDIR=
+
+cleanup_public_tools_workdir() {
+    if [ -n "${PUBLIC_TOOLS_WORKDIR:-}" ]; then
+        rm -rf -- "$PUBLIC_TOOLS_WORKDIR" || true
+        PUBLIC_TOOLS_WORKDIR=
+    fi
+}
+
+use_tmpfs_public_tools_workdir() {
+    [ -z "${CODEGEN_CASES_WORKDIR:-}" ] || return 1
+    [ "$(uname -s)" = Linux ] || return 1
+    [ "$(stat -f -c %T "$ROOT" 2>/dev/null || true)" = btrfs ] || return 1
+    [ "$(stat -f -c %T /tmp 2>/dev/null || true)" = tmpfs ] || return 1
+    _pt_tmp_options=$(findmnt -n -o OPTIONS -T /tmp 2>/dev/null || true)
+    case ",$_pt_tmp_options," in
+        ,, | *,noexec,*) return 1 ;;
+    esac
+    _pt_tmp_avail=$(df -Pk /tmp 2>/dev/null | awk 'NR == 2 { print $4 }')
+    case "$_pt_tmp_avail" in
+        '' | *[!0-9]*) return 1 ;;
+    esac
+    [ "$_pt_tmp_avail" -ge 2097152 ] || return 1
+    return 0
+}
+
 verify_cli_transcripts() {
     cli_transcripts_inventory
     require_compiler
+    # Part 1 holds the public-git cases on btrfs. Other transcript parts include
+    # single-file baseline fixtures whose lint root is the invocation cwd, so
+    # their work directories stay under the checkout.
+    if [ "$1" = 1 ] && use_tmpfs_public_tools_workdir; then
+        PUBLIC_TOOLS_WORKDIR=$(mktemp -d /tmp/typelisp-public-tools.XXXXXX)
+        export CODEGEN_CASES_WORKDIR="$PUBLIC_TOOLS_WORKDIR"
+        echo "public tools work directory: $CODEGEN_CASES_WORKDIR"
+        trap 'st=$?; cleanup_public_tools_workdir; exit "$st"' EXIT
+        trap 'cleanup_public_tools_workdir; exit 130' INT
+        trap 'cleanup_public_tools_workdir; exit 143' TERM
+        trap 'cleanup_public_tools_workdir; exit 129' HUP
+    fi
     if [ -z "${TYPELISP_CODEGEN_CASES_WORKERS:-}" ]; then
         if [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
             export TYPELISP_CODEGEN_CASES_WORKERS=1
