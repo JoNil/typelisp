@@ -124,8 +124,9 @@ exit 0
 stdout contains "method":"textDocument/publishDiagnostics"
 stdout contains "code":"E0305"
 
-# The dependency's entry brings the clashing file in, and the names are
-# inferred ones.
+# A nameless file inside a library dependency takes `<package>.<relative-path>`
+# (`dep.src.util`), so it does not clash with the binary root's nameless
+# `app/src/util.tl` (`src.util`) in either import order (#12419).
 case c415-module-clash-inside-dependency
 each dep-first root-first
 file dep/typelisp.pkg
@@ -137,6 +138,45 @@ file dep/src/dep.tl
 (define (get) : i64 (u.two))
 end-file
 file dep/src/util.tl
+(define (two) : i64 2)
+end-file
+file app/src/util.tl
+(define (two) : i64 3)
+end-file
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/{{each}}.tl") (dependencies (dep "../dep")))
+end-file
+file app/src/dep-first.tl
+(import dep.src.dep as d) (import src.util as mine)
+(define (main) : i64 (+ (* 10 (d.get)) (mine.two)))
+end-file
+file app/src/root-first.tl
+(import src.util as mine) (import dep.src.dep as d)
+(define (main) : i64 (+ (* 10 (d.get)) (mine.two)))
+end-file
+cwd {{dir}}
+step check
+run check --manifest-path app/typelisp.pkg
+exit 0
+step run
+run run --manifest-path app/typelisp.pkg
+exit 23
+
+# An explicit `(module src.util)` inside a library dependency keeps its global
+# identity and still clashes with the root's nameless `app/src/util.tl` in both
+# import orders.
+case c415-module-clash-inside-dependency-explicit
+each dep-first root-first
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/dep.tl"))
+end-file
+file dep/src/dep.tl
+(module dep)
+(import src.util as u)
+(define (get) : i64 (u.two))
+end-file
+file dep/src/util.tl
+(module src.util)
 (define (two) : i64 2)
 end-file
 file app/src/util.tl

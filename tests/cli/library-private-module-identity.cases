@@ -1,0 +1,231 @@
+# Nameless modules inside library packages take `<package>.<relative-path>`,
+# so distinct staticlibs with same-named private `src/dep.tl` modules do not
+# collide with each other or with a binary root's `src/dep.tl` (#12419).
+do none
+target -
+opt -
+
+case library-private-module-isolation
+each ab ba
+file pa/typelisp.pkg
+(package (name "pa") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file pa/src/dep.tl
+(defstruct Foo (v i64))
+(define (make [v : i64]) : Foo (Foo v))
+(define (read-foo [f : Foo]) : i64 f.v)
+(define (get) : i64 (read-foo (make 1)))
+end-file
+file pa/src/lib.tl
+(import dep)
+(define (a) : i64 (dep.get))
+(define (make-foo [v : i64]) : dep.Foo (dep.make v))
+(define (get-foo [f : dep.Foo]) : i64 (dep.read-foo f))
+end-file
+file pb/typelisp.pkg
+(package (name "pb") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file pb/src/dep.tl
+(defstruct Foo (v i64))
+(define (make [v : i64]) : Foo (Foo (+ v 1)))
+(define (read-foo [f : Foo]) : i64 f.v)
+(define (get) : i64 (read-foo (make 1)))
+end-file
+file pb/src/lib.tl
+(import dep)
+(define (b) : i64 (dep.get))
+(define (make-foo [v : i64]) : dep.Foo (dep.make v))
+(define (get-foo [f : dep.Foo]) : i64 (dep.read-foo f))
+end-file
+file app/src/dep.tl
+(defstruct Foo (v i64))
+(define (val) : i64 (let [f : Foo (Foo 3)] f.v))
+end-file
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/{{each}}.tl") (dependencies (pa "../pa") (pb "../pb")))
+end-file
+file app/src/ab.tl
+(import pa.src.lib as pa)
+(import pb.src.lib as pb)
+(import src.dep as mine)
+(cfg test (import stdlib.test))
+(define (main) : i64
+  (+ (* 100 (pa.get-foo (pa.make-foo (pa.a))))
+     (+ (* 10 (pb.get-foo (pb.make-foo (pb.b))))
+        (mine.val))))
+(test isolated (test.assert-i64-eq (main) 133 "isolated"))
+end-file
+file app/src/ba.tl
+(import pb.src.lib as pb)
+(import pa.src.lib as pa)
+(import src.dep as mine)
+(cfg test (import stdlib.test))
+(define (main) : i64
+  (+ (* 100 (pa.get-foo (pa.make-foo (pa.a))))
+     (+ (* 10 (pb.get-foo (pb.make-foo (pb.b))))
+        (mine.val))))
+(test isolated (test.assert-i64-eq (main) 133 "isolated"))
+end-file
+cwd {{dir}}
+step check
+run check --manifest-path app/typelisp.pkg
+exit 0
+step build-o0
+run build --manifest-path app/typelisp.pkg --opt-level 0
+exit 0
+step run-o0
+run run --manifest-path app/typelisp.pkg --opt-level 0
+exit 133
+step build-o2
+run build --manifest-path app/typelisp.pkg --opt-level 2
+exit 0
+step run-o2
+run run --manifest-path app/typelisp.pkg --opt-level 2
+exit 133
+sh rm -rf pa/target pb/target app/target
+step source-o0
+run run --manifest-path app/typelisp.pkg --opt-level 0 --no-prebuilt-stdlib
+exit 133
+step source-o2
+run run --manifest-path app/typelisp.pkg --opt-level 2 --no-prebuilt-stdlib
+exit 133
+step test
+run test --manifest-path app/typelisp.pkg
+exit 0
+file lsp-frames.sh
+set -eu
+root=$1 name=$2
+text=$(sed 's/"/\\"/g' "$3" | tr '\n' ' ')
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root/app\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/app/src/$name.tl\",\"version\":1,\"text\":\"$text\"}}}"
+frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" "{{each}}" "{{dir}}/app/src/{{each}}.tl" > "{{dir}}/lsp.in"
+step lsp
+run lsp < "{{dir}}/lsp.in"
+exit 0
+stdout contains "method":"textDocument/publishDiagnostics"
+stdout not-contains "severity":1
+
+case library-private-module-import-spellings
+each bare dotted aliased wildcard item
+file pa/typelisp.pkg
+(package (name "pa") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file pa/src/dep.tl
+(defstruct Foo (v i64))
+(define (get) : i64 4)
+end-file
+file pa/src/lib-bare.tl
+(import dep)
+(define (val) : i64 (let [f : dep.Foo (dep.Foo (dep.get))] f.v))
+end-file
+file pa/src/lib-dotted.tl
+(import src.dep)
+(define (val) : i64 (let [f : dep.Foo (dep.Foo (dep.get))] f.v))
+end-file
+file pa/src/lib-aliased.tl
+(import dep as d)
+(define (val) : i64 (let [f : d.Foo (d.Foo (d.get))] f.v))
+end-file
+file pa/src/lib-wildcard.tl
+(import dep.*)
+(define (val) : i64 (let [f : Foo (Foo (get))] f.v))
+end-file
+file pa/src/lib-item.tl
+(import dep.get)
+(define (val) : i64 (get))
+end-file
+file pb/typelisp.pkg
+(package (name "pb") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file pb/src/dep.tl
+(defstruct Foo (v i64))
+(define (get) : i64 7)
+end-file
+file pb/src/lib-bare.tl
+(import dep)
+(define (val) : i64 (let [f : dep.Foo (dep.Foo (dep.get))] f.v))
+end-file
+file pb/src/lib-dotted.tl
+(import src.dep)
+(define (val) : i64 (let [f : dep.Foo (dep.Foo (dep.get))] f.v))
+end-file
+file pb/src/lib-aliased.tl
+(import dep as d)
+(define (val) : i64 (let [f : d.Foo (d.Foo (d.get))] f.v))
+end-file
+file pb/src/lib-wildcard.tl
+(import dep.*)
+(define (val) : i64 (let [f : Foo (Foo (get))] f.v))
+end-file
+file pb/src/lib-item.tl
+(import dep.get)
+(define (val) : i64 (get))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl") (dependencies (pa "../pa") (pb "../pb")))
+end-file
+file app/src/main.tl
+(import pa.src.lib as pa)
+(import pb.src.lib as pb)
+(define (main) : i64 (+ (* 10 (pa.val)) (pb.val)))
+end-file
+sh cp "{{dir}}/pa/src/lib-{{each}}.tl" "{{dir}}/pa/src/lib.tl"
+sh cp "{{dir}}/pb/src/lib-{{each}}.tl" "{{dir}}/pb/src/lib.tl"
+cwd {{dir}}
+step check
+run check --manifest-path app/typelisp.pkg
+exit 0
+step run-o0
+run run --manifest-path app/typelisp.pkg --opt-level 0
+exit 47
+step run-o2
+run run --manifest-path app/typelisp.pkg --opt-level 2
+exit 47
+sh rm -rf pa/target pb/target app/target
+step source-o0
+run run --manifest-path app/typelisp.pkg --opt-level 0 --no-prebuilt-stdlib
+exit 47
+
+case library-private-module-distinct-types
+file pa/typelisp.pkg
+(package (name "pa") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file pa/src/dep.tl
+(defstruct Foo (v i64))
+(define (make [v : i64]) : Foo (Foo v))
+end-file
+file pa/src/lib.tl
+(import dep)
+(define (make-foo [v : i64]) : dep.Foo (dep.make v))
+end-file
+file pb/typelisp.pkg
+(package (name "pb") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file pb/src/dep.tl
+(defstruct Foo (v i64))
+(define (read-foo [f : Foo]) : i64 f.v)
+end-file
+file pb/src/lib.tl
+(import dep)
+(define (get-foo [f : dep.Foo]) : i64 (dep.read-foo f))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl") (dependencies (pa "../pa") (pb "../pb")))
+end-file
+file app/src/main.tl
+(import pa.src.lib as pa)
+(import pb.src.lib as pb)
+(define (main) : i64 (pb.get-foo (pa.make-foo 1)))
+end-file
+cwd {{dir}}
+step check-mismatch
+run check --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0206]:
+stderr contains expected pb.src.dep/Foo, found pa.src.dep/Foo
