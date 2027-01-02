@@ -1,0 +1,122 @@
+# Library packages with cyclic module imports (#12935): 2-node cycles (with and
+# without explicit module declarations), 3-node cycles with a forward chord, and
+# cyclic library modules with runtime global initializers consumed by a bin, at
+# -O0 and -O2 on both the prebuilt and source stdlib routes.
+do none
+target -
+opt 0 2
+
+case library-cycle-two-module
+each none line
+file lib/typelisp.pkg
+(package
+  (name "cyc2")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file lib/src/peer.tl
+(import src.lib as l)
+(define (bump [x : i64]) : i64 (l.add-one x))
+end-file
+sh case {{each}} in line) echo '(module src.lib)' ;; none) ;; esac > "{{dir}}/lib/src/lib.tl"
+sh printf '%s\n' '(import src.peer as p)' '(define (add-one [x : i64]) : i64 (+ x 1))' '(define (answer) : i64 (p.bump 41))' >> "{{dir}}/lib/src/lib.tl"
+file app/typelisp.pkg
+(package
+  (name "app2")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (cyc2 "../lib")))
+end-file
+file app/src/main.tl
+(import cyc2.src.lib as l)
+(define (main) : i64 (l.answer))
+end-file
+step build-source-route
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+stdout contains Built
+stderr empty
+step run-source-route
+exec "{{dir}}/app/target/dev/app2{{exe}}"
+exit 42
+step clear-source-route
+sh rm -rf "{{dir}}/lib/target" "{{dir}}/app/target"
+step build-prebuilt-route
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+stdout contains Built
+stderr empty
+step run-prebuilt-route
+exec "{{dir}}/app/target/dev/app2{{exe}}"
+exit 42
+
+case library-cycle-three-chord-and-inits
+file lib/typelisp.pkg
+(package
+  (name "cyc3")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file lib/src/ext.tl
+(module src.ext)
+(define counter : i64 0)
+(define (tick [n : i64]) : i64 (begin (set! counter (+ counter n)) n))
+(define (seen) : i64 counter)
+(define (base) : i64 10)
+end-file
+file lib/src/lib.tl
+(module src.lib)
+(import src.b as b)
+(import src.c as c)
+(import src.ext as ext)
+(define seed-a : i64 (ext.tick 3))
+(define (from-a) : i64 (+ seed-a (c.val-c)))
+(define (go) : i64 (+ (b.from-b) (c.from-c)))
+end-file
+file lib/src/b.tl
+(module src.b)
+(import src.c as c)
+(import src.ext as ext)
+(define seed-b : i64 (ext.tick 9))
+(define (from-b) : i64 (+ seed-b (c.from-c)))
+end-file
+file lib/src/c.tl
+(module src.c)
+(import src.lib as a)
+(import src.ext as ext)
+(define seed-c : i64 (ext.tick 13))
+(define (val-c) : i64 seed-c)
+(define (from-c) : i64 (+ (ext.base) a.seed-a))
+end-file
+file app/typelisp.pkg
+(package
+  (name "app3")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (cyc3 "../lib")))
+end-file
+file app/src/main.tl
+(import cyc3.src.lib as l)
+(import cyc3.src.ext as ext)
+(define (main) : i64 (+ (+ (l.go) (l.from-a)) (ext.seen)))
+end-file
+step build-source-route
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+stdout contains Built
+stderr empty
+step run-source-route
+exec "{{dir}}/app/target/dev/app3{{exe}}"
+exit 76
+step clear-source-route
+sh rm -rf "{{dir}}/lib/target" "{{dir}}/app/target"
+step build-prebuilt-route
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+stdout contains Built
+stderr empty
+step run-prebuilt-route
+exec "{{dir}}/app/target/dev/app3{{exe}}"
+exit 76

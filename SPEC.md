@@ -4496,10 +4496,9 @@ follow-up specifies their shadowing and re-export rules.
 
 Each module loads once per program: different import spellings that resolve to
 the same module load one instance, and non-macro import cycles terminate
-through that load-once rule rather than being rejected. Cycles through macro
-tables are rejected; see §4.4.4. The modules of a library package may not
-import each other in a cycle yet: building the library reports the two files
-(#12935).
+through that load-once rule rather than being rejected, including across
+modules of the same library package. Cycles through macro tables are rejected;
+see §4.4.4.
 
 String-path imports from earlier revisions are rejected. Filesystem strings
 remain valid for include forms such as `include-str` and `include-bin`.

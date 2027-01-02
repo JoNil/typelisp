@@ -2757,3 +2757,168 @@
       (cast (array-ref row.foreign-callbacks 0).flags : i64)
       3
       "arena and spawn bits")))
+
+(define (tli-extract-test-empty-record
+  [name : String]
+  [src : String]
+  [imports : (__tl_dyn-array tli.TliImport)]) : tli.TliModuleRecord
+  (tli.TliModuleRecord
+    name
+    src
+    (make-array u8 32)
+    (make-array u8 32)
+    0
+    imports
+    (__tl_make-array String 0)
+    (__tl_make-array tli.TliTypeDecl 0)
+    (__tl_make-array tli.TliFnDecl 0)
+    (tli.tli-fn-rows-empty)
+    (__tl_make-array tli.TliValueDecl 0)
+    (__tl_make-array tli.TliMacroHandle 0)
+    (__tl_make-array tli.TliDispatchDecl 0)
+    (__tl_make-array tli.TliType 0)
+    (__tl_make-array (__tl_dyn-array i64) 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+    (__tl_make-array tli.TliGeneratedRow 0)
+    (__tl_make-array tli.TliGlobalWrite 0)
+    (tli.tli-template-payload-empty)))
+
+(define (tli-extract-test-digest-zero? [d : (& (Array u8 32))]) : bool
+  (for [i (iterator.range 0 32)]
+    (when (!= (array-ref (deref d) i) (cast 0 : u8)) (return false)))
+  true)
+
+(define (tli-extract-test-make-cycle-bundle [flip? : bool]) : tli.TliBundle
+  (let
+    [z (make-array u8 32)]
+    [ext
+      (tli-extract-test-empty-record
+        "ext"
+        "ext.tl"
+        (__tl_make-array tli.TliImport 0))]
+    [a-imps : (__tl_dyn-array tli.TliImport) (__tl_make-array tli.TliImport 2)]
+    [c-imps : (__tl_dyn-array tli.TliImport) (__tl_make-array tli.TliImport 2)]
+    [a : tli.TliModuleRecord
+      (begin
+        (set! (array-ref a-imps 0) (tli.TliImport "b" 0 "b" "" z))
+        (set! (array-ref a-imps 1) (tli.TliImport "c" 0 "c" "" z))
+        (tli-extract-test-empty-record "a" "a.tl" a-imps))]
+    [b
+      (tli-extract-test-empty-record
+        "b"
+        "b.tl"
+        (__tl_make-array (tli.TliImport "c" 0 "c" "" z)))]
+    [c : tli.TliModuleRecord
+      (begin
+        (set! (array-ref c-imps 0) (tli.TliImport "a" 0 "a" "" z))
+        (set! (array-ref c-imps 1) (tli.TliImport "ext" 0 "ext" "" z))
+        (tli-extract-test-empty-record "c" "c.tl" c-imps))]
+    [s
+      (tli-extract-test-empty-record
+        "s"
+        "s.tl"
+        (__tl_make-array (tli.TliImport "s" 0 "s" "" z)))]
+    [mods
+      (if flip?
+        (__tl_make-array c b a s ext)
+        (__tl_make-array ext a b c s))]
+    (tli.TliBundle
+      0
+      "build"
+      "target"
+      mods
+      (__tl_make-array tli.TliCompactGlobal 0)
+      (__tl_make-array tli.TliCompactBodyEntry 0))))
+
+(test
+  tli-extract-pin-imports-scc-and-determinism
+  (let
+    [b1 : tli.TliBundle (tli-extract-test-make-cycle-bundle false)]
+    [b2 : tli.TliBundle (tli-extract-test-make-cycle-bundle true)]
+    (match (extract.tli-extract-pin-imports! (&mut b1))
+      [(Ok) unit]
+      [(Err msg) (io.panic msg)])
+    (match (extract.tli-extract-pin-imports! (&mut b2))
+      [(Ok) unit]
+      [(Err msg) (io.panic msg)])
+    ;; In b1: 0=ext, 1=a, 2=b, 3=c, 4=s
+    (test.assert-true
+      (tli-extract-test-digest-zero?
+        (& (array-ref (array-ref b1.modules 1).imports 0).interface-sha256))
+      "a->b intra-SCC edge is zeroed")
+    (test.assert-true
+      (tli-extract-test-digest-zero?
+        (& (array-ref (array-ref b1.modules 1).imports 1).interface-sha256))
+      "a->c intra-SCC chord is zeroed")
+    (test.assert-true
+      (tli-extract-test-digest-zero?
+        (& (array-ref (array-ref b1.modules 2).imports 0).interface-sha256))
+      "b->c intra-SCC edge is zeroed")
+    (test.assert-true
+      (tli-extract-test-digest-zero?
+        (& (array-ref (array-ref b1.modules 3).imports 0).interface-sha256))
+      "c->a intra-SCC edge is zeroed")
+    (test.assert-true
+      (not
+        (tli-extract-test-digest-zero?
+          (& (array-ref (array-ref b1.modules 3).imports 1).interface-sha256)))
+      "c->ext cross-SCC edge stays pinned")
+    (test.assert-true
+      (tli-extract-test-digest-zero?
+        (& (array-ref (array-ref b1.modules 4).imports 0).interface-sha256))
+      "self-loop edge is zeroed")
+    ;; Module order does not affect pinned digests or encoded bundle bytes.
+    (test.assert-true
+      (codec.tli-digest-eq?
+        (& (array-ref (array-ref b1.modules 3).imports 1).interface-sha256)
+        (& (array-ref (array-ref b2.modules 0).imports 1).interface-sha256))
+      "cross-SCC pin matches regardless of module order")
+    (let
+      [w1 : (__tl_dyn-array u8) (codec.tli-encode-bundle (& b1))]
+      [w2 : (__tl_dyn-array u8) (codec.tli-encode-bundle (& b2))]
+      (test.assert-i64-eq
+        (array-length w1)
+        (array-length w2)
+        "encoded bundle lengths match across module order")
+      (test.assert-true
+        (codec.tli-digest-eq?
+          (& (codec.tli-content-digest (& w1)))
+          (& (codec.tli-content-digest (& w2))))
+        "encoded bundle bytes are deterministic across module order")))
+  ;; Acyclic bundle has every in-bundle edge pinned non-zero.
+  (let
+    [z (make-array u8 32)]
+    [leaf
+      (tli-extract-test-empty-record
+        "leaf"
+        "leaf.tl"
+        (__tl_make-array tli.TliImport 0))]
+    [root
+      (tli-extract-test-empty-record
+        "root"
+        "root.tl"
+        (__tl_make-array (tli.TliImport "leaf" 0 "leaf" "" z)))]
+    [acyc-mods : (__tl_dyn-array tli.TliModuleRecord)
+      (__tl_make-array tli.TliModuleRecord 2)]
+    [bundle : tli.TliBundle
+      (begin
+        (set! (array-ref acyc-mods 0) leaf)
+        (set! (array-ref acyc-mods 1) root)
+        (tli.TliBundle
+          0
+          "build"
+          "target"
+          acyc-mods
+          (__tl_make-array tli.TliCompactGlobal 0)
+          (__tl_make-array tli.TliCompactBodyEntry 0)))]
+    (match (extract.tli-extract-pin-imports! (&mut bundle))
+      [(Ok) unit]
+      [(Err msg) (io.panic msg)])
+    (test.assert-true
+      (not
+        (tli-extract-test-digest-zero?
+          (&
+            (array-ref (array-ref bundle.modules 1).imports 0).interface-sha256)))
+      "acyclic edge remains pinned")))
