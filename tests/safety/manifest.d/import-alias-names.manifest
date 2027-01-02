@@ -1,0 +1,23 @@
+# Safety corpus cases: an import alias wins over another loaded module of that name in every effect check, as it does in typing (#13541).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+import_alias_names_arena_store_ok|check-ok|tests/safety/import_alias_names/arena_store_ok.tl|-|-
+import_alias_names_arena_store_reject|check-fail|tests/safety/import_alias_names/arena_store_reject.tl|-|typecheck: cannot call `f` here: it allocates in the active arena and may store an allocation into a global, which would outlive the arena (via f -> replace)
+import_alias_names_call_ok|check-ok|tests/safety/import_alias_names/call_ok.tl|-|-
+import_alias_names_call_reject|check-fail|tests/safety/import_alias_names/call_reject.tl|-|typecheck: cannot call `show` while global `kept.g` is borrowed: it may assign `kept.g` (via show -> f -> replace)
+import_alias_names_close_call_ok|check-ok|tests/safety/import_alias_names/close_call_ok.tl|-|-
+import_alias_names_close_call_reject|check-fail|tests/safety/import_alias_names/close_call_reject.tl|-|typecheck: cannot call `show` while global `kept.g` is borrowed: it may assign `kept.g` (via show -> close -> fin -> replace)
+import_alias_names_foreach_helper_ok|check-ok|tests/safety/import_alias_names/foreach_helper_ok.tl|-|-
+import_alias_names_foreach_helper_reject|check-fail|tests/safety/import_alias_names/foreach_helper_reject.tl|-|typecheck: cannot call `fill` while global `kept.g` is borrowed: it may assign `kept.g` (via fill -> lane -> replace)
+import_alias_names_function_value_ok|check-ok|tests/safety/import_alias_names/function_value_ok.tl|-|-
+import_alias_names_function_value_reject|check-fail|tests/safety/import_alias_names/function_value_reject.tl|-|typecheck: cannot call `show` while global `kept.g` is borrowed: it may assign `kept.g` (via show -> run -> <indirect call/lambda> -> f -> replace)
+import_alias_names_global_read_ok|check-ok|tests/safety/import_alias_names/global_read_ok.tl|-|-
+import_alias_names_global_read_reject|check-fail|tests/safety/import_alias_names/global_read_reject.tl|tests/safety/import_alias_names/pair.tl:15:3|typecheck: cannot call `bump` while global `g` is borrowed: it may read `g` (via bump -> <indirect call/lambda> -> read)
+import_alias_names_lambda_ok|check-ok|tests/safety/import_alias_names/lambda_ok.tl|-|-
+import_alias_names_lambda_reject|check-fail|tests/safety/import_alias_names/lambda_reject.tl|-|typecheck: cannot call `show` while global `kept.g` is borrowed: it may assign `kept.g` (via show -> <indirect call/lambda> -> f -> replace)
+import_alias_names_macro_operand_ok|check-ok|tests/safety/import_alias_names/macro_operand_ok.tl|-|-
+import_alias_names_macro_operand_reject|check-fail|tests/safety/import_alias_names/macro_operand_reject.tl|-|typecheck: cannot call `show` while global `kept.g` is borrowed: it may assign `kept.g` (via show -> f -> replace)
+import_alias_names_spawned_ok|check-ok|tests/safety/import_alias_names/spawned_ok.tl|-|-
+import_alias_names_spawned_reject|check-fail|tests/safety/import_alias_names/spawned_reject.tl|-|typecheck: ti.spawn task cannot write mutable global `g` without synchronization (via <spawn lambda> -> f -> replace)
+import_alias_names_with_cleanup_ok|check-ok|tests/safety/import_alias_names/with_cleanup_ok.tl|-|-
+import_alias_names_with_cleanup_reject|check-fail|tests/safety/import_alias_names/with_cleanup_reject.tl|-|typecheck: cannot call `show` while global `kept.g` is borrowed: it may assign `kept.g` (via show -> close -> fin -> replace)

@@ -110094,13 +110094,24 @@
   (match (tc-dotted-lookup-source ctx name-id)
     [(TcDottedLookupSource.Source source module)
       (when
-        (tc-variant-spelled-dotted-name? ctx source)
+        (and
+          (>= (ci.intern-first-dot source) 0)
+          (not (ci.intern-qualified? source)))
         (let
           [owner : TcContext (tc-dotted-lookup-context ctx module)]
+          (when
+            (tc-variant-spelled-dotted-name? ctx source)
+            (return
+              (match (tc-enum-qualified-variant-lookup-handle owner source)
+                [(Some variant) variant]
+                [(None) (tc-variant-spelled-symbol-handle owner source)])))
+          ;; The symbol table also answers to the full path of a module that is
+          ;; not imported here, which an alias or a global can be named like.
           (return
-            (match (tc-enum-qualified-variant-lookup-handle owner source)
-              [(Some variant) variant]
-              [(None) (tc-variant-spelled-symbol-handle owner source)]))))]
+            (csym.compiler-symbols-lookup-value-id-or
+              (tc-context-symbols ctx)
+              (tc-dotted-module-item-key-id owner source)
+              (csym.compiler-symbols-missing-handle)))))]
     [_ unit])
   (let
     [lookup-id : i64
