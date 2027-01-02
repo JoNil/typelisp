@@ -5575,8 +5575,13 @@
   (let
     [offset : i64 (* word 8)]
     (if (<= (+ offset 8) len)
-      (unsafe
-        (ptr-read (int->ptr (+ base offset) : (Ptr i64))))
+      (let
+        [value : i64 0]
+        (unsafe
+          (ptr-write!
+            (ptr-cast (ptr-addr-of value) : (MutPtr (Array u8 8)))
+            (ptr-read (int->ptr (+ base offset) : (Ptr (Array u8 8))))))
+        value)
       (let
         [value : i64 0]
         [index : i64 (- len 1)]

@@ -127,12 +127,18 @@
     [prime4 : u64 (cast -8796714831421723037 : u64)]
     [a : u64 prime3]
     [b : u64 prime4]
+    [base : (Ptr u8)
+      (unsafe
+        (string-data src))]
     [i : i64 0]
     (while (< i words)
       (let
-        [word : u64
-          (unsafe
-            (ptr-read (ptr-offset (ptr-cast (string-data src) : (Ptr u64)) i)))]
+        [word : u64 0]
+        (unsafe
+          (ptr-write!
+            (ptr-cast (ptr-addr-of word) : (MutPtr (Array u8 8)))
+            (ptr-read
+              (ptr-cast (ptr-offset base (shl i 3)) : (Ptr (Array u8 8))))))
         (set!
           a
           (* (compiler-embedded-stdlib-rotl (+ a (* word prime2)) 31) prime1))

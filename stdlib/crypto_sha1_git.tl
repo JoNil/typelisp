@@ -57,14 +57,21 @@
 ;: Incremental legacy-Git SHA-1 state. Construct only with `new`.
 (defstruct GitSha1State
   (words (Array u32 5))
-  (block (Array u8 64))
+  (block (Array u8 64) (:align 8))
   (block-length i64)
   (byte-length u64)
   (open bool))
 
 ;: Exact public traditional-Git SHA-1 digest bytes in network order.
 (defstruct GitSha1Digest
-  (octets (Array u8 20)))
+  (:align 4)
+  (octets (Array u8 20) (:align 4)))
+
+;: 64-byte block copy, 8-byte aligned for exact volatile word wipes.
+(defstruct AlignedBlock
+  (:repr c)
+  (:align 8)
+  (bytes (Array u8 64) (:align 8)))
 
 ;: Result of extending an incremental legacy-Git digest.
 (defenum GitSha1UpdateResult
@@ -167,7 +174,6 @@
         [w : (MutPtr u32) (ptr-cast (ptr-addr-of schedule) : (MutPtr u32))]
         (while (> blocks 0)
           (let
-            [words : (Ptr u32) (ptr-cast input : (Ptr u32))]
             [index : i64 0]
             [a : u32 (array-ref state.words 0)]
             [b : u32 (array-ref state.words 1)]
@@ -177,14 +183,21 @@
             [round : i64 0]
             (while (< index 16)
               (let
-                [raw : u32 (ptr-read (ptr-offset words index))]
-                [sw : u32
-                  (bit-or (shr raw (cast 16 : u64)) (shl raw (cast 16 : u64)))]
+                [raw : u32 0]
                 (ptr-write!
-                  (ptr-offset w index)
-                  (bit-or
-                    (shr (bit-and sw (cast 0xff00ff00 : u32)) (cast 8 : u64))
-                    (shl (bit-and sw (cast 0x00ff00ff : u32)) (cast 8 : u64)))))
+                  (ptr-cast (ptr-addr-of raw) : (MutPtr (Array u8 4)))
+                  (ptr-read
+                    (ptr-cast
+                      (ptr-offset input (shl index 2))
+                      : (Ptr (Array u8 4)))))
+                (let
+                  [sw : u32
+                    (bit-or (shr raw (cast 16 : u64)) (shl raw (cast 16 : u64)))]
+                  (ptr-write!
+                    (ptr-offset w index)
+                    (bit-or
+                      (shr (bit-and sw (cast 0xff00ff00 : u32)) (cast 8 : u64))
+                      (shl (bit-and sw (cast 0x00ff00ff : u32)) (cast 8 : u64))))))
               (+= index 1))
             (while (< index 80)
               (let
@@ -267,8 +280,8 @@
 (define (compress-state-block! [state : (&mut state GitSha1State)]) : unit
   (unsafe
     (let
-      [block : (Array u8 64) state.block]
-      [data : (MutPtr u64) (ptr-cast (ptr-addr-of block) : (MutPtr u64))]
+      [block : AlignedBlock (AlignedBlock state.block)]
+      [data : (MutPtr u64) (ptr-cast (ptr-addr-of block.bytes) : (MutPtr u64))]
       [index : i64 0]
       (compress! state (ptr-cast data : (Ptr u8)) 1)
       (while (< index 8)

@@ -274,13 +274,8 @@
 ;: Erase the adapter's 12-byte invocation scratch following the synchronous AEAD call.
 (unsafe
   (define (wipe-nonce! [p : (MutPtr gcm.GcmNonce)]) : unit
-    (let
-      [words : (MutPtr u32)
-        (unsafe
-          (ptr-cast p : (MutPtr u32)))]
-      (for [i (iterator.range 0 3)]
-        (unsafe
-          (volatile-store! (ptr-offset words i) (cast 0 : u32)))))))
+    (unsafe
+      (secret.wipe-bytes! (ptr-cast p : (MutPtr u8)) 12))))
 
 ;: Commit after GCM, including the last unique invocation. The low eight
 ;: bytes advance big-endian without ever writing a wrapped invocation.
@@ -457,11 +452,9 @@
                   (match (wire.open-plain-body (buf.as-bytes (& plain)) 4)
                     [(SshBodyErr _)
                       (unsafe
-                        (secret.wipe-words!
-                          (ptr-cast
-                            (buf.bytes-mut-data (buf.as-mut-bytes (&mut plain)))
-                            : (MutPtr u64))
-                          (/ n 8)))
+                        (secret.wipe-bytes!
+                          (buf.bytes-mut-data (buf.as-mut-bytes (&mut plain)))
+                          n))
                       (OpenRejected)]
                     [(SshBodyOk spans)
                       (let

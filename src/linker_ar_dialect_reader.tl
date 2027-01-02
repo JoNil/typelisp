@@ -580,22 +580,28 @@
         [bp : (Ptr u8) (ptr-offset base b-off)]
         (while (<= (+ i 8) scan)
           (let
-            [different
-              (bit-xor
-                (ptr-read (ptr-cast (ptr-offset ap i) : (Ptr i64)))
-                (ptr-read (ptr-cast (ptr-offset bp i) : (Ptr i64))))]
-            (when
-              (!= different 0)
+            [aw : i64 0]
+            [bw : i64 0]
+            (ptr-write!
+              (ptr-cast (ptr-addr-of aw) : (MutPtr (Array u8 8)))
+              (ptr-read (ptr-cast (ptr-offset ap i) : (Ptr (Array u8 8)))))
+            (ptr-write!
+              (ptr-cast (ptr-addr-of bw) : (MutPtr (Array u8 8)))
+              (ptr-read (ptr-cast (ptr-offset bp i) : (Ptr (Array u8 8)))))
+            (let
+              [different (bit-xor aw bw)]
               (when
-                (= (bit-and different 0xffffffff) 0)
-                (+= i 4)
-                (set! different (shr different 32)))
-              (when
-                (= (bit-and different 0xffff) 0)
-                (+= i 2)
-                (set! different (shr different 16)))
-              (when (= (bit-and different 255) 0) (+= i 1))
-              (break)))
+                (!= different 0)
+                (when
+                  (= (bit-and different 0xffffffff) 0)
+                  (+= i 4)
+                  (set! different (shr different 32)))
+                (when
+                  (= (bit-and different 0xffff) 0)
+                  (+= i 2)
+                  (set! different (shr different 16)))
+                (when (= (bit-and different 255) 0) (+= i 1))
+                (break))))
           (+= i 8))
         (while (< i scan)
           (let

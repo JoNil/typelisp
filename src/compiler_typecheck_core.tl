@@ -41100,34 +41100,13 @@
   (let
     [text-len : i64 (string.string-length text)]
     [prefix-len : i64 (string.string-length prefix)]
-    [text-data : (Ptr u8)
-      (unsafe
-        (string-data (& text)))]
-    [prefix-data : (Ptr u8)
-      (unsafe
-        (string-data (& prefix)))]
-    [i : i64 0]
-    [word-end : i64 (- prefix-len 7)]
     (if (< text-len prefix-len)
       false
-      (begin
-        (while (< i word-end)
-          (if (=
-            (unsafe
-              (ptr-read (ptr-cast (ptr-offset text-data i) : (Ptr i64))))
-            (unsafe
-              (ptr-read (ptr-cast (ptr-offset prefix-data i) : (Ptr i64)))))
-            (+= i 8)
-            (return false)))
-        (while (< i prefix-len)
-          (if (=
-            (unsafe
-              (ptr-read (ptr-offset text-data i)))
-            (unsafe
-              (ptr-read (ptr-offset prefix-data i))))
-            (+= i 1)
-            (return false)))
-        true))))
+      (unsafe
+        (let
+          [text-data : (Ptr u8) (string-data (& text))]
+          [prefix-data : (Ptr u8) (string-data (& prefix))]
+          (string.string-bytes-eq text-data prefix-data prefix-len))))))
 
 (define (tc-hygiene-name-base [name : String] [prefix : String]) : String
   (string.substring

@@ -1392,6 +1392,12 @@
     (unsafe
       (secret.nominal-live? (& signer.expanded.handle)))))
 
+;: 64-byte signature scratch, 8-byte aligned for exact volatile word wipes.
+(defstruct CandidateSignature
+  (:repr c)
+  (:align 8)
+  (bytes (Array u8 64) (:align 8)))
+
 ;: Sign the exact message bytes with pure Ed25519. Deterministic; no RNG.
 ;: The completed signature is checked with `verify` against the signer's
 ;: key before release. A failed check releases nothing, wipes the
@@ -1405,10 +1411,11 @@
             [(SecretReadErr _) (Ed25519SignErr (Ed25519SignerUnusable))]
             [(SecretReadOk key)
               (let
-                [candidate : (Array u8 64) (make-array u8 64)]
+                [candidate : CandidateSignature
+                  (CandidateSignature (make-array u8 64))]
                 [out : (MutPtr u8)
                   (unsafe
-                    (ptr-cast (ptr-addr-of candidate) : (MutPtr u8)))]
+                    (ptr-cast (ptr-addr-of candidate.bytes) : (MutPtr u8)))]
                 (match (unsafe
                   (sign-candidate key signer.public message out))
                   [(Ed25519SignErr error)
@@ -1421,16 +1428,16 @@
                       (when
                         (> sign-fault 0)
                         (set!
-                          (array-ref candidate (/ sign-fault 8))
+                          (array-ref candidate.bytes (/ sign-fault 8))
                           (bit-xor
-                            (array-ref candidate (/ sign-fault 8))
+                            (array-ref candidate.bytes (/ sign-fault 8))
                             (cast (shl 1 (% sign-fault 8)) : u8))))
                       unit)
                     (match (verify
                       (Ed25519PublicKey signer.public)
                       message
-                      (__tl_bytes-view candidate 0 64))
-                      [(Ed25519Valid) (Ed25519Signed candidate)]
+                      (__tl_bytes-view candidate.bytes 0 64))
+                      [(Ed25519Valid) (Ed25519Signed candidate.bytes)]
                       [_
                         (unsafe
                           (secret.wipe-words! (ptr-cast out : (MutPtr u64)) 8)

@@ -58,7 +58,14 @@
 
 ;: Exact public SHA-256 digest bytes in network order.
 (defstruct Sha256Digest
-  (octets (Array u8 32)))
+  (:align 4)
+  (octets (Array u8 32) (:align 4)))
+
+;: 64-byte block copy, 4-byte aligned for exact volatile word wipes.
+(defstruct AlignedBlock
+  (:repr c)
+  (:align 4)
+  (bytes (Array u8 64) (:align 4)))
 
 ;: Result of extending an incremental SHA-256 state.
 (defenum Sha256UpdateResult
@@ -342,7 +349,6 @@
     (unsafe
       (let
         [kw : (MutPtr u32) (ptr-offset scratch 16)]
-        [words : (Ptr u32) (ptr-cast block : (Ptr u32))]
         [k : (Ptr u32)
           (ptr-cast
             (ptr-addr-of (array-ref sha256-round-constants 0))
@@ -350,19 +356,24 @@
         [index : i64 0]
         (while (< index 16)
           (let
-            ;; Big-endian word: one load, then swap the byte pairs with two
-            ;; masked rotates.
-            [raw : u32 (ptr-read (ptr-offset words index))]
-            [even : u32 (bit-and raw (cast 0x00ff00ff : u32))]
-            [odd : u32 (bit-xor raw even)]
-            [value : u32
-              (bit-or
-                (bit-or (shr odd (cast 24 : u64)) (shl odd (cast 8 : u64)))
-                (bit-or (shr even (cast 8 : u64)) (shl even (cast 24 : u64))))]
-            (ptr-write! (ptr-offset scratch index) value)
+            [raw : u32 0]
             (ptr-write!
-              (ptr-offset kw index)
-              (+ value (ptr-read (ptr-offset k index)))))
+              (ptr-cast (ptr-addr-of raw) : (MutPtr (Array u8 4)))
+              (ptr-read
+                (ptr-cast (ptr-offset block (shl index 2)) : (Ptr (Array u8 4)))))
+            (let
+              ;; Big-endian word: one load, then swap the byte pairs with two
+              ;; masked rotates.
+              [even : u32 (bit-and raw (cast 0x00ff00ff : u32))]
+              [odd : u32 (bit-xor raw even)]
+              [value : u32
+                (bit-or
+                  (bit-or (shr odd (cast 24 : u64)) (shl odd (cast 8 : u64)))
+                  (bit-or (shr even (cast 8 : u64)) (shl even (cast 24 : u64))))]
+              (ptr-write! (ptr-offset scratch index) value)
+              (ptr-write!
+                (ptr-offset kw index)
+                (+ value (ptr-read (ptr-offset k index))))))
           (+= index 1))
         (expand-schedule! scratch (ptr-offset kw 16) (ptr-offset k 16))
         (expand-schedule! scratch (ptr-offset kw 32) (ptr-offset k 32))
@@ -429,11 +440,11 @@
 ;: bulk rounds, then volatile-wipe the block copy and the scratch.
 (define (compress! [state : (&mut state Sha256State)]) : unit
   (let
-    [block : (Array u8 64) state.block]
+    [block : AlignedBlock (AlignedBlock state.block)]
     [schedule : (Array u32 80) (make-array u32 80)]
     [block-data : (MutPtr u8)
       (unsafe
-        (ptr-addr-of (array-ref block 0)))]
+        (ptr-addr-of (array-ref block.bytes 0)))]
     [scratch : (MutPtr u32)
       (unsafe
         (ptr-cast (ptr-addr-of schedule) : (MutPtr u32)))]

@@ -130,50 +130,15 @@
   (:cold) : bool
   (let
     [len : i64 (line-length old old-index)]
-    (and
-      (= len (line-length new new-index))
+    (if (!= len (line-length new new-index))
+      false
       (unsafe
         (let
           [lp : (Ptr u8)
             (ptr-offset (string-data old.text) (line-start old old-index))]
           [rp : (Ptr u8)
             (ptr-offset (string-data new.text) (line-start new new-index))]
-          (cond
-            [(>= len 8)
-              (let
-                [lw : (Ptr i64) (ptr-cast lp : (Ptr i64))]
-                [rw : (Ptr i64) (ptr-cast rp : (Ptr i64))]
-                [words : i64 (shr len 3)]
-                [index : i64 0]
-                (while (and
-                  (< index words)
-                  (=
-                    (ptr-read (ptr-offset lw index))
-                    (ptr-read (ptr-offset rw index))))
-                  (+= index 1))
-                (and
-                  (= index words)
-                  (=
-                    (ptr-read (ptr-cast (ptr-offset lp (- len 8)) : (Ptr i64)))
-                    (ptr-read (ptr-cast (ptr-offset rp (- len 8)) : (Ptr i64))))))]
-            [(>= len 4)
-              (and
-                (=
-                  (ptr-read (ptr-cast lp : (Ptr u32)))
-                  (ptr-read (ptr-cast rp : (Ptr u32))))
-                (=
-                  (ptr-read (ptr-cast (ptr-offset lp (- len 4)) : (Ptr u32)))
-                  (ptr-read (ptr-cast (ptr-offset rp (- len 4)) : (Ptr u32)))))]
-            [(>= len 2)
-              (and
-                (=
-                  (ptr-read (ptr-cast lp : (Ptr u16)))
-                  (ptr-read (ptr-cast rp : (Ptr u16))))
-                (=
-                  (ptr-read (ptr-cast (ptr-offset lp (- len 2)) : (Ptr u16)))
-                  (ptr-read (ptr-cast (ptr-offset rp (- len 2)) : (Ptr u16)))))]
-            [(= len 1) (= (ptr-read lp) (ptr-read rp))]
-            [else true]))))))
+          (string.string-bytes-eq lp rp len))))))
 
 (define (line-eq?
   [old : (& o (Side a))]
