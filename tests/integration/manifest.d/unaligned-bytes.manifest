@@ -1,1 +1,1 @@
-unaligned_bytes|all|0,2|tests/integration/unaligned_bytes.tl|42|-|-|stdlib/crypto_secret.tl stdlib/string.tl stdlib/text_buf.tl stdlib/text_buf_borrowed.tl stdlib/text_buf_family.tl|stage-stdlib
+unaligned_bytes|all|0,2|tests/integration/unaligned_bytes.tl|42|-|-|stdlib/crypto_ed25519.tl stdlib/crypto_hmac_sha256.tl stdlib/crypto_secret.tl stdlib/crypto_sha1_git.tl stdlib/crypto_sha256.tl stdlib/crypto_sha512.tl stdlib/crypto_x25519.tl stdlib/string.tl stdlib/text_buf.tl stdlib/text_buf_borrowed.tl stdlib/text_buf_family.tl|stage-stdlib

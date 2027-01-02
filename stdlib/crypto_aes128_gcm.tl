@@ -201,7 +201,7 @@
 
 ;: Consume one live exact-16 key; the raw key is wiped by the shared core.
 (defmacro (new [key : Expr]) : GcmKeyResult
-  `(construct-key (aes.RawKey ,key)))
+  `(construct-key (stdlib.crypto_aes_core.RawKey ,key)))
 
 ;: Test seam counts only payload AES calls, so bad tags must leave it zero.
 (cfg

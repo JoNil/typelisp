@@ -983,46 +983,44 @@
   [require-archive : bool]) : unit
   (when
     tli-batch-cache-enabled
-    (let
-      [is-windows : bool
-        (match target
-          [(Windows) true]
-          [(Linux) false])]
-      [effective-cfgs : (__tl_dyn-array String)
-        (__tl_make-array String (+ user-cfg-count 1))]
-      [effective-cfg-count : i64 0]
-      (for [i (iterator.range 0 user-cfg-count)]
-        (let
-          [name : String (string.copy (& (array-ref user-cfg-names i)))]
-          (unless
-            (string.eq (& name) "compiler-backtrace")
-            (set! (array-ref effective-cfgs effective-cfg-count) name)
-            (+= effective-cfg-count 1))))
-      (when
+    (begin
+      (unless
         debug-info?
-        (set!
-          (array-ref effective-cfgs effective-cfg-count)
-          "compiler-backtrace")
-        (+= effective-cfg-count 1))
-      (let
-        [cfg-digest : (Array u8 32)
-          (hydrate.tli-hydrate-stdlib-cfg-digest-for-names
-            is-windows
-            (& effective-cfgs)
-            effective-cfg-count)]
-        (tli-batch-cache-lookup-or-open!
-          (& paths.sysroot)
-          target
-          roots
-          roots-len
-          (& cfg-digest)
-          opt-level
-          require-archive)
-        (for [i (iterator.range 0 (svec.len (& paths.extra-tli-paths)))]
-          (tli-batch-cache-lookup-or-open-extra!
-            (& (array-ref paths.extra-tli-paths.slots i))
-            target)
-          unit))
+        (let
+          [is-windows : bool
+            (match target
+              [(Windows) true]
+              [(Linux) false])]
+          [effective-cfgs : (__tl_dyn-array String)
+            (__tl_make-array String user-cfg-count)]
+          [effective-cfg-count : i64 0]
+          (for [i (iterator.range 0 user-cfg-count)]
+            (let
+              [name : String (string.copy (& (array-ref user-cfg-names i)))]
+              (unless
+                (string.eq (& name) "compiler-backtrace")
+                (set! (array-ref effective-cfgs effective-cfg-count) name)
+                (+= effective-cfg-count 1))))
+          (let
+            [cfg-digest : (Array u8 32)
+              (hydrate.tli-hydrate-stdlib-cfg-digest-for-names
+                is-windows
+                (& effective-cfgs)
+                effective-cfg-count)]
+            (tli-batch-cache-lookup-or-open!
+              (& paths.sysroot)
+              target
+              roots
+              roots-len
+              (& cfg-digest)
+              opt-level
+              require-archive)
+            unit)))
+      (for [i (iterator.range 0 (svec.len (& paths.extra-tli-paths)))]
+        (tli-batch-cache-lookup-or-open-extra!
+          (& (array-ref paths.extra-tli-paths.slots i))
+          target)
+        unit)
       unit)))
 
 ;; InvalidSysroot is the unusable stdlib bundle of a strict build. It carries
@@ -1201,7 +1199,6 @@
 ;; leave the session without one when prebuilt stdlib is inactive.
 (define (tli-open-catalog-for-session!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
-  [debug-link? : bool]
   [target : target_cfg.CompilerTargetCfg]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -1219,7 +1216,10 @@
     (and
       tli-batch-cache-enabled
       (not strict)
-      (not debug-link?)
+      (not
+        (cfg_core.compiler-cfg-enabled?
+          cfgs
+          (hydrate.tli-hydrate-name "compiler-backtrace")))
       (not
         (compiler_load.compiler-load-session-state-force-stdlib-source?
           load-state
@@ -1307,11 +1307,15 @@
           false
           strict
           true
-          debug-link?)]
+          (cfg_core.compiler-cfg-enabled?
+            cfgs
+            (hydrate.tli-hydrate-name "compiler-backtrace")))]
       (when
         (compiler_load.compiler-load-session-state-force-stdlib-source?
           load-state
-          debug-link?)
+          (cfg_core.compiler-cfg-enabled?
+            cfgs
+            (hydrate.tli-hydrate-name "compiler-backtrace")))
         (match opened
           [(Active _ _ _) (set! opened Inactive)]
           [_ unit]))

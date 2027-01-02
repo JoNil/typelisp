@@ -1,0 +1,139 @@
+# Mutable borrowed enum match mutates payloads in place across -O0/-O1/-O2/-Os (#10993).
+target -
+opt 0 1 2 s
+
+file mut_borrowed_enum_match.tl
+(import stdlib.io)
+(import stdlib.string)
+
+(defstruct Payload
+  (n i64)
+  (tag String))
+
+(defstruct Resource
+  (:cleanup close-resource!)
+  (count i64))
+
+;; 2-word register-resident enum (`tag + Box ptr`).
+(defenum RegEnum
+  (Empty)
+  (Boxed (Box i64)))
+
+(defenum ResEnum
+  (:cleanup close-res-enum!)
+  (Empty)
+  (WithRes Resource (:owned)))
+
+(defenum MultiEnum
+  (:lifetimes a)
+  (Empty)
+  (One Payload)
+  (Pair Payload Payload)
+  (Mixed i64 Payload)
+  (WithRef (& a i64) Payload)
+  (NestedMut (&mut a i64)))
+
+(define (mutate-pair! [x : (&mut Payload)] [y : (&mut Payload)]) : unit
+  (set! x.n (+ x.n 10))
+  (set! y.n (+ y.n 20)))
+
+(define (bump-reg! [e : (&mut RegEnum)]) : unit
+  (match e
+    [(RegEnum.Boxed b) (set! (deref (deref b)) (+ (deref (deref b)) 12))]
+    [RegEnum.Empty unit]))
+
+(define (bump-nested! [x : (&mut a i64)]) : unit
+  (let
+    [e : (MultiEnum a) (MultiEnum.NestedMut x)]
+    (match (&mut e)
+      [(NestedMut r) (set! (deref (deref r)) (+ (deref (deref r)) 11))]
+      [_ unit])))
+
+(define (main) : i64
+  (let
+    [ref-base : i64 5]
+    [mut-base : i64 3]
+    [reg : RegEnum (RegEnum.Boxed (box 30))]
+    [e-pair : (MultiEnum ref-base)
+      (MultiEnum.Pair
+        (Payload 1 (string.copy "a"))
+        (Payload 2 (string.copy "b")))]
+    [e-mixed : (MultiEnum ref-base)
+      (MultiEnum.Mixed 7 (Payload 10 (string.copy "m")))]
+    [e-ref : (MultiEnum ref-base)
+      (MultiEnum.WithRef (& ref-base) (Payload 4 (string.copy "r")))]
+    [e-or : (MultiEnum ref-base) (MultiEnum.One (Payload 8 (string.copy "o")))]
+    [e-res : ResEnum (ResEnum.WithRes (Resource 6))]
+    [copy-snap : i64 0]
+    [sum : i64 0]
+    ;; Register-resident enum in-place mutation through (&mut reg) and param.
+    (match (&mut reg)
+      [(RegEnum.Boxed b) (set! (deref (deref b)) (+ (deref (deref b)) 5))]
+      [RegEnum.Empty unit])
+    (bump-reg! (&mut reg))
+    (match (& reg)
+      [(RegEnum.Boxed v) (set! sum (+ sum (deref v)))]
+      [RegEnum.Empty unit])
+    ;; Sibling disjoint &mut payloads mutated simultaneously.
+    (match (&mut e-pair)
+      [(Pair a b) (mutate-pair! a b)]
+      [_ unit])
+    (match (& e-pair)
+      [(Pair a b) (set! sum (+ sum (+ a.n b.n)))]
+      [_ unit])
+    ;; Copy payload snapshot + guarded mutation of sibling &mut payload.
+    (match (&mut e-mixed)
+      [(Mixed c p)
+        (when (> p.n 5)
+          (set! p.n (+ p.n c))
+          (set! p.tag (string.copy "updated")))
+        (set! copy-snap c)]
+      [_ unit])
+    (match (& e-mixed)
+      [(Mixed c p)
+        (set! sum (+ sum (+ copy-snap (+ c (+ p.n (string.string-length (& p.tag)))))))]
+      [_ unit])
+    ;; Copy-with-ref payload (& a i64) + &mut payload.
+    (match (&mut e-ref)
+      [(WithRef r p) (set! p.n (+ p.n (deref r)))]
+      [_ unit])
+    (match (& e-ref)
+      [(WithRef r p) (set! sum (+ sum (+ (deref r) p.n)))]
+      [_ unit])
+    ;; Nested &mut a i64 mutated through &mut b (MultiEnum a).
+    (bump-nested! (&mut mut-base))
+    (set! sum (+ sum mut-base))
+    ;; Binding or-pattern mutating in place.
+    (match (&mut e-or)
+      [(or (One p) (Mixed _ p)) (set! p.n (+ p.n 9))]
+      [_ unit])
+    (match (& e-or)
+      [(One p) (set! sum (+ sum p.n))]
+      [_ unit])
+    ;; Cleanup-owning payload mutated in place, then closed.
+    (match (&mut e-res)
+      [(WithRes r) (set! r.count (+ r.count 4))]
+      [_ unit])
+    (match e-res
+      [(WithRes r)
+        (set! sum (+ sum r.count))
+        (close-resource! r)]
+      [_ unit])
+    ;; Expected:
+    ;; reg: 30+5+12 = 47
+    ;; pair: (1+10)+(2+20) = 33
+    ;; mixed: snap(7) + c(7) + p.n(17) + len("updated")(7) = 38
+    ;; ref: 5 + (4+5) = 14
+    ;; nested: 3+11 = 14
+    ;; or: 8+9 = 17
+    ;; res: 6+4 = 10
+    ;; total = 47 + 33 + 38 + 14 + 14 + 17 + 10 = 173
+    (io.println "{}" sum)
+    0))
+end-file
+
+case mut-borrowed-enum-match
+source {{work}}/mut_borrowed_enum_match.tl
+do build-run
+exit 0
+stdout contains 173

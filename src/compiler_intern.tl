@@ -248,29 +248,7 @@
           [rp : (Ptr u8) (string-data right)]
           (if (= (ptr->int lp) (ptr->int rp))
             true
-            (let
-              [lw : (Ptr i64) (ptr-cast lp : (Ptr i64))]
-              [rw : (Ptr i64) (ptr-cast rp : (Ptr i64))]
-              [words : i64 (shr left-len 3)]
-              [i : i64 0]
-              [same : bool true]
-              (while (and same (< i words))
-                (if (=
-                  (ptr-read (ptr-offset lw i))
-                  (ptr-read (ptr-offset rw i)))
-                  (+= i 1)
-                  (set! same false)))
-              (if same
-                (let
-                  [j : i64 (* words 8)]
-                  (while (and same (< j left-len))
-                    (if (=
-                      (cast (ptr-read (ptr-offset lp j)) : i64)
-                      (cast (ptr-read (ptr-offset rp j)) : i64))
-                      (+= j 1)
-                      (set! same false)))
-                  same)
-                false))))))))
+            (string.string-bytes-eq lp rp left-len)))))))
 
 ;: Capacity must stay a power of two so the bucket index is a mask, not a modulo.
 ;: It bounds one compile's live ids: source ids grow up from 0 and generated
@@ -2477,14 +2455,14 @@
             0
             1)))
       (while (< i words)
-        (set!
-          h
-          (*
-            (bit-xor
-              h
-              (unsafe
-                (ptr-read (ptr-cast (ptr-offset src (+ start i)) : (Ptr i64)))))
-            -7046029254386353131))
+        (let
+          [word : i64 0]
+          (unsafe
+            (ptr-write!
+              (ptr-cast (ptr-addr-of word) : (MutPtr (Array u8 8)))
+              (ptr-read
+                (ptr-cast (ptr-offset src (+ start i)) : (Ptr (Array u8 8))))))
+          (set! h (* (bit-xor h word) -7046029254386353131)))
         (+= i 8))
       (let
         [tail : i64 0]
@@ -2519,14 +2497,13 @@
       [i : i64 0]
       [words : i64 (- len 7)]
       (while (< i words)
-        (set!
-          h
-          (*
-            (bit-xor
-              h
-              (unsafe
-                (ptr-read (ptr-cast (ptr-offset base i) : (Ptr i64)))))
-            -7046029254386353131))
+        (let
+          [word : i64 0]
+          (unsafe
+            (ptr-write!
+              (ptr-cast (ptr-addr-of word) : (MutPtr (Array u8 8)))
+              (ptr-read (ptr-cast (ptr-offset base i) : (Ptr (Array u8 8))))))
+          (set! h (* (bit-xor h word) -7046029254386353131)))
         (+= i 8))
       (let
         [tail : i64 0]
@@ -3786,18 +3763,18 @@
             (if (> i (- n 8))
               (- n 8)
               i)]
-          [x : u64
-            (bit-xor
-              (bit-or
-                (unsafe
-                  (ptr-read (ptr-cast (ptr-offset ptr at) : (Ptr u64))))
-                ones)
-              0x2f2f2f2f2f2f2f2f)]
-          (when
-            (!=
-              (bit-and (- x ones) (bit-and (bit-not x) 0x8080808080808080))
-              (cast 0 : u64))
-            (return true)))
+          [word : u64 0]
+          (unsafe
+            (ptr-write!
+              (ptr-cast (ptr-addr-of word) : (MutPtr (Array u8 8)))
+              (ptr-read (ptr-cast (ptr-offset ptr at) : (Ptr (Array u8 8))))))
+          (let
+            [x : u64 (bit-xor (bit-or word ones) 0x2f2f2f2f2f2f2f2f)]
+            (when
+              (!=
+                (bit-and (- x ones) (bit-and (bit-not x) 0x8080808080808080))
+                (cast 0 : u64))
+              (return true))))
         (+= i 8))
       (return false))
     (while (< i n)

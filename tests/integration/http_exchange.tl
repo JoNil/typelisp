@@ -8,6 +8,7 @@
 (import stdlib.net.http_exchange as exchange)
 (import stdlib.net.http_trailer_policy as policy)
 (import stdlib.net.http_types as http)
+(import stdlib.string)
 (import stdlib.test)
 
 (define script-wire : (Array u8 256)

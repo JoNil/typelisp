@@ -8862,11 +8862,17 @@
               [(LookupFound slot)
                 (ast.ast-decl-path-list-get raw-paths slot "")]
               [(LookupMissing) owned])]
-          (ast.ast-decl-path-list-push-row-as!
+          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
             (&mut out)
             raw
-            checked-paths
-            index)))
+            (ast.ast-decl-path-list-owner-id
+              checked-paths
+              index
+              cbi.compiler-builtin-id-fix-empty)
+            (ast.ast-decl-path-list-provenance-id
+              checked-paths
+              index
+              cbi.compiler-builtin-id-fix-empty))))
       out)))
 
 (cfg
@@ -9036,9 +9042,10 @@
             (ast.ast-decl-path-list-push-with-owner-and-provenance-id
               (&mut out)
               (ast.ast-decl-path-list-get (& paths) row "")
-              (if (= row index)
-                (ast.ast-decl-path-list-owner-id (& paths) row -1)
-                (ast.ast-decl-path-list-marker-owner-id (& paths) decls row))
+              (ast.ast-decl-path-list-owner-id
+                (& paths)
+                row
+                cbi.compiler-builtin-id-fix-empty)
               (ast.ast-decl-path-list-provenance-id
                 (& paths)
                 index
@@ -9065,11 +9072,17 @@
               (build-package-tlci-source-owned? (& owned-sources) (& raw)))
               raw
               "")]
-          (ast.ast-decl-path-list-push-row-as!
+          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
             (&mut out)
             kept
-            checked-raw-paths
-            index)))
+            (ast.ast-decl-path-list-owner-id
+              checked-raw-paths
+              index
+              cbi.compiler-builtin-id-fix-empty)
+            (ast.ast-decl-path-list-provenance-id
+              checked-raw-paths
+              index
+              cbi.compiler-builtin-id-fix-empty))))
       out)))
 
 ;; Every member of the archive needs the guard of this package build. Its
@@ -10801,7 +10814,6 @@
           (load.clone-compiler-pkg-kind (& request.kind)))]
       [req-target : be_state.CompilerBackendTarget
         (be_state.clone-compiler-backend-target (& request.target))]
-      (set! scope.state.debug-stdlib request.root-debug)
       (match (compiler_driver_core.compiler-driver-package-runtime-open-tli!
         (& scope)
         (& request.entry-path)

@@ -11,6 +11,7 @@
 (import stdlib.math)
 (import stdlib.net.http_types as http)
 (import stdlib.net.http_trailer_policy as policy)
+(import stdlib.string)
 
 ;: The request plan's framing and its independently typed chunked authorization.
 (defenum HttpBodyFraming

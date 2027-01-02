@@ -1,5 +1,6 @@
 (cfg test (import stdlib.byte_buf))
 (cfg test (import stdlib.crypto_sha1_git as sha))
+(cfg test (import stdlib.string))
 (cfg test (import stdlib.test))
 
 ;: Return a zero digest after recording an unexpected test failure.

@@ -1,4 +1,5 @@
 (import stdlib.format)
+(import stdlib.string)
 
 (define (main) : i64
   (let

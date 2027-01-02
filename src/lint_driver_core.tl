@@ -4752,7 +4752,6 @@
         [ok false]
         (match (tli_cli.tli-open-catalog-for-session!
           (& (compiler_load.compiler-load-serial-test-session-state))
-          false
           (compiler_check_core.compiler-check-target-from-cfgs cfgs)
           roots
           cfgs

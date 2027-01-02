@@ -2012,6 +2012,33 @@
       (string.substring path 1 (- n 1))
       path)))
 
+(define (lsp-ascii-lower-char [ch : char])
+  (:cold) : char
+  (let
+    [code : i64 (cast ch : i64)]
+    (if (and (>= code 65) (<= code 90))
+      (cast (+ code 32) : char)
+      ch)))
+
+(define (lsp-uri-strip-localhost [raw : String])
+  (:cold) : String
+  (let
+    [n : i64 (string.string-length (& raw))]
+    [host : String "localhost"]
+    (if (< n 9)
+      raw
+      (let
+        [matched : bool true]
+        (for [i (iterator.range 0 9)]
+          (unless
+            (=
+              (lsp-ascii-lower-char (string.string-ref (& raw) i))
+              (string.string-ref (& host) i))
+            (set! matched false)))
+        (if (and matched (or (= n 9) (= (string.string-ref (& raw) 9) '/')))
+          (string.substring (& raw) 9 (- n 9))
+          raw)))))
+
 (define (lsp-file-uri-to-path [uri : (& uri str)])
   (:cold) : LspUriPath
   (if (source_text.starts-with? uri "file://")
@@ -2020,9 +2047,10 @@
         (try
           (lsp-percent-decode
             (string.substring uri 7 (- (string.string-length uri) 7))))]
-      [path : String (lsp-uri-path-strip-windows-leading-slash decoded)]
+      [without-host : String (lsp-uri-strip-localhost decoded)]
+      [path : String (lsp-uri-path-strip-windows-leading-slash without-host)]
       (if (> (string.string-length path) 0)
-        (Ok path)
+        (Ok (lsp-normalized-absolute-path (& path)))
         (Err "unsupported TypeLisp LSP URI: empty file path")))
     (Err "unsupported TypeLisp LSP URI: expected file:// URI")))
 
@@ -2187,6 +2215,35 @@
     [lc : LspLineCol (lsp-line-col-at-offset text offset)]
     (lsp-position lc.line lc.col)))
 
+(define (lsp-virtual-stdlib-path? [path : (& str)])
+  (:cold) : bool
+  (or
+    (compiler_load.compiler-load-embedded-path? path)
+    (source_text.starts-with? path "<tli-stdlib>:")))
+
+(define (lsp-diagnostic-anchor-span
+  [primary : (& cdiag.CompilerDiagnosticSpan)]
+  [labels : (& cdiag.CompilerDiagnosticLabelList)])
+  (:cold) : cdiag.CompilerDiagnosticSpan
+  (let
+    [primary-path : String (cdiag.compiler-diagnostic-span-path primary)]
+    (if (not (lsp-virtual-stdlib-path? (& primary-path)))
+      (cdiag.compiler-diagnostic-copy-span primary)
+      (let
+        [count : i64 (cdiag.compiler-diagnostic-label-list-count labels)]
+        (for [index (iterator.range 0 count)]
+          (let
+            [entry : cdiag.CompilerDiagnosticLabel
+              (cdiag.compiler-diagnostic-label-list-get labels index)]
+            [label-path : String
+              (cdiag.compiler-diagnostic-span-path (& entry.span))]
+            (when
+              (and
+                (not (string.eq (& label-path) ""))
+                (not (lsp-virtual-stdlib-path? (& label-path))))
+              (return entry.span))))
+        (cdiag.CompilerDiagnosticSpan "" 1 1 1 2)))))
+
 (define (lsp-range-from-compiler-span
   [fallback-path : (& str)]
   [fallback-text : (& str)]
@@ -2194,11 +2251,17 @@
   (:cold) : json.Json
   (let
     [path : String (cdiag.compiler-diagnostic-span-path span)]
-    (if (or (string.eq path "") (string.eq path fallback-path))
-      (lsp-range-in-source fallback-text span)
-      (let
-        [text : String (lsp-read-file-text-or (& path) "")]
-        (lsp-range-in-source (& text) span)))))
+    (cond
+      [(string.eq (& path) "") (lsp-range-in-source fallback-text span)]
+      [(lsp-virtual-stdlib-path? (& path)) (lsp-range 1 1)]
+      [(compiler_load.compiler-load-path-eq?
+          (& (lsp-normalized-absolute-path (& path)))
+          (& (lsp-normalized-absolute-path fallback-path)))
+        (lsp-range-in-source fallback-text span)]
+      [else
+        (let
+          [text : String (lsp-read-file-text-or (& path) "")]
+          (lsp-range-in-source (& text) span))])))
 
 (define (lsp-range-in-source
   [text : (& str)]
@@ -2223,18 +2286,6 @@
       "end"
       (lsp-position-from-byte-line-col text safe-end-line safe-end-col))))
 
-(define (lsp-diagnostic-related-uri
-  [fallback-path : String]
-  [span : (& span cdiag.CompilerDiagnosticSpan)])
-  (:cold) : String
-  (let
-    [path : String (cdiag.compiler-diagnostic-span-path span)]
-    [path-arg
-      (if (string.eq path "")
-        fallback-path
-        path)]
-    (lsp-resolved-path-to-file-uri path-arg)))
-
 (define (lsp-diagnostic-related-message
   [label : cdiag.CompilerDiagnosticMaybeString])
   (:cold) : String
@@ -2242,43 +2293,71 @@
     [(CompilerDiagnosticSomeString text) text]
     [CompilerDiagnosticNoString "related location"]))
 
-(define (lsp-diagnostic-related-information
-  [fallback-path : String]
-  [fallback-text : (& str)]
-  [entry : cdiag.CompilerDiagnosticLabel])
-  (:cold) : json.Json
-  (let
-    [span : cdiag.CompilerDiagnosticSpan entry.span]
-    (lsp-json-obj
-      "location"
-      (lsp-json-obj
-        "uri"
-        (JsonString
-          (lsp-diagnostic-related-uri (string.copy (& fallback-path)) span))
-        "range"
-        (lsp-range-from-compiler-span fallback-path fallback-text span))
-      "message"
-      (JsonString (lsp-diagnostic-related-message entry.label)))))
-
-(define (lsp-diagnostic-related-information-list
-  [fallback-path : String]
-  [fallback-text : (& str)]
+(define (lsp-diagnostic-related-information-list-with-doc
+  [primary-path : (& str)]
+  [primary-text : (& str)]
+  [doc-path : (& str)]
+  [doc-text : (& str)]
   [labels : cdiag.CompilerDiagnosticLabelList])
   (:cold) : json.JsonSeq
   (let
     [index : i64 (- (cdiag.compiler-diagnostic-label-list-count labels) 1)]
     [out : json.JsonSeq (json.list-empty)]
     (while (>= index 0)
-      (set!
-        out
-        (lsp-json-list-cons
-          (lsp-diagnostic-related-information
-            (string.copy (& fallback-path))
-            fallback-text
-            (cdiag.compiler-diagnostic-label-list-get labels index))
-          out))
+      (let
+        [entry : cdiag.CompilerDiagnosticLabel
+          (cdiag.compiler-diagnostic-label-list-get labels index)]
+        [entry-path : String
+          (cdiag.compiler-diagnostic-span-path (& entry.span))]
+        [effective-path : String
+          (if (string.eq (& entry-path) "")
+            (string.copy primary-path)
+            entry-path)]
+        (unless
+          (lsp-virtual-stdlib-path? (& effective-path))
+          (let
+            [use-doc? : bool
+              (and
+                (not (string.eq doc-path ""))
+                (not (string.eq (& effective-path) ""))
+                (compiler_load.compiler-load-path-eq?
+                  (& (lsp-normalized-absolute-path (& effective-path)))
+                  (& (lsp-normalized-absolute-path doc-path))))]
+            [item : json.Json
+              (lsp-json-obj
+                "location"
+                (lsp-json-obj
+                  "uri"
+                  (JsonString
+                    (lsp-resolved-path-to-file-uri (& effective-path)))
+                  "range"
+                  (if use-doc?
+                    (lsp-range-from-compiler-span
+                      doc-path
+                      doc-text
+                      (& entry.span))
+                    (lsp-range-from-compiler-span
+                      primary-path
+                      primary-text
+                      (& entry.span))))
+                "message"
+                (JsonString (lsp-diagnostic-related-message entry.label)))]
+            (set! out (lsp-json-list-cons item out))
+            unit)))
       (-= index 1))
     out))
+
+(define (lsp-diagnostic-related-information-list
+  [fallback-path : String]
+  [fallback-text : (& str)]
+  [labels : cdiag.CompilerDiagnosticLabelList])
+  (:cold) : json.JsonSeq
+  (lsp-diagnostic-related-information-list-with-doc
+    (& fallback-path)
+    fallback-text
+    ""
+    ""
+    labels))
 
 (define (lsp-diagnostic-message-tail [message : (& str)])
   (:cold) : json.JsonMemberSeq
@@ -2439,13 +2518,19 @@
         "message"
         (JsonString (cdiag.compiler-diagnostic-message (& diag))))))
   (let
-    [span : cdiag.CompilerDiagnosticSpan
+    [primary-span : cdiag.CompilerDiagnosticSpan
       (cdiag.compiler-diagnostic-primary-span diag)]
-    [path : String (cdiag.compiler-diagnostic-span-path span)]
+    [path : String (cdiag.compiler-diagnostic-span-path (& primary-span))]
     [labels : cdiag.CompilerDiagnosticLabelList
       (cdiag.compiler-diagnostic-secondary-spans diag)]
+    [primary-virtual? : bool (lsp-virtual-stdlib-path? (& path))]
+    [span : cdiag.CompilerDiagnosticSpan
+      (lsp-diagnostic-anchor-span (& primary-span) (& labels))]
+    [anchor-path : String (cdiag.compiler-diagnostic-span-path (& span))]
     [range : json.Json
-      (lsp-range-from-compiler-span fallback-path fallback-text span)]
+      (if (and primary-virtual? (string.eq (& anchor-path) ""))
+        (lsp-range 1 1)
+        (lsp-range-from-compiler-span fallback-path fallback-text (& span)))]
     [message : String (cdiag.compiler-diagnostic-message diag)]
     [code : String (cdiag.compiler-diagnostic-code-or-empty diag)]
     [tail : json.JsonMemberSeq
@@ -2456,21 +2541,42 @@
         (lsp-diagnostic-message-tail message))]
     (if (= (cdiag.compiler-diagnostic-label-list-count labels) 0)
       (lsp-diagnostic-with-range-tail range code tail)
-      (lsp-diagnostic-with-range-tail
-        range
-        code
-        (lsp-json-member
-          "relatedInformation"
-          (lsp-json-array
-            (if (or (string.eq path "") (string.eq path fallback-path))
-              (lsp-diagnostic-related-information-list
-                path
+      (let
+        [related : json.JsonSeq
+          (cond
+            [primary-virtual?
+              (lsp-diagnostic-related-information-list-with-doc
+                (& path)
+                ""
+                fallback-path
                 fallback-text
-                labels)
+                labels)]
+            [(or
+                (string.eq (& path) "")
+                (compiler_load.compiler-load-path-eq?
+                  (& (lsp-normalized-absolute-path (& path)))
+                  (& (lsp-normalized-absolute-path fallback-path))))
+              (lsp-diagnostic-related-information-list-with-doc
+                (& path)
+                fallback-text
+                fallback-path
+                fallback-text
+                labels)]
+            [else
               (let
                 [text : String (lsp-read-file-text-or (& path) "")]
-                (lsp-diagnostic-related-information-list path (& text) labels))))
-          tail)))))
+                (lsp-diagnostic-related-information-list-with-doc
+                  (& path)
+                  (& text)
+                  fallback-path
+                  fallback-text
+                  labels))])]
+        (if (= (json.list-count-ref (& related)) 0)
+          (lsp-diagnostic-with-range-tail range code tail)
+          (lsp-diagnostic-with-range-tail
+            range
+            code
+            (lsp-json-member "relatedInformation" (lsp-json-array related) tail)))))))
 
 (define (lsp-diagnostic-uri
   [root-uri : (& str)]
@@ -2479,9 +2585,33 @@
   (:cold) : String
   (let
     [diag-path : String (cdiag.compiler-diagnostic-path diag)]
-    (if (or (string.eq diag-path "") (string.eq diag-path root-path))
-      (string.copy root-uri)
-      (lsp-resolved-path-to-file-uri diag-path))))
+    (cond
+      [(or
+          (string.eq (& diag-path) "")
+          (and
+            (not (lsp-virtual-stdlib-path? (& diag-path)))
+            (compiler_load.compiler-load-path-eq?
+              (& (lsp-normalized-absolute-path (& diag-path)))
+              (& (lsp-normalized-absolute-path root-path)))))
+        (string.copy root-uri)]
+      [(lsp-virtual-stdlib-path? (& diag-path))
+        (let
+          [primary : cdiag.CompilerDiagnosticSpan
+            (cdiag.compiler-diagnostic-primary-span diag)]
+          [labels : cdiag.CompilerDiagnosticLabelList
+            (cdiag.compiler-diagnostic-secondary-spans diag)]
+          [anchor : cdiag.CompilerDiagnosticSpan
+            (lsp-diagnostic-anchor-span (& primary) (& labels))]
+          [anchor-path : String
+            (cdiag.compiler-diagnostic-span-path (& anchor))]
+          (if (or
+            (string.eq (& anchor-path) "")
+            (compiler_load.compiler-load-path-eq?
+              (& (lsp-normalized-absolute-path (& anchor-path)))
+              (& (lsp-normalized-absolute-path root-path))))
+            (string.copy root-uri)
+            (lsp-resolved-path-to-file-uri (& anchor-path))))]
+      [else (lsp-resolved-path-to-file-uri (& diag-path))])))
 
 (define (lsp-publish-diagnostics [uri : (& str)] [diagnostics : json.JsonSeq])
   (:cold) : unit
@@ -6522,7 +6652,7 @@
               [(Module) true]
               [_ false])
             record.editable
-            (string.eq record.span.path path)
+            (compiler_load.compiler-load-path-eq? (& record.span.path) (& path))
             (>= record.span.start-byte start)
             (<= record.span.end-byte end)
             (> record.span.start-byte best-start))
@@ -6621,7 +6751,7 @@
         (when
           (and
             (lsp-completion-record-is-value-receiver? (& record))
-            (string.eq record.span.path path)
+            (compiler_load.compiler-load-path-eq? (& record.span.path) (& path))
             (>= record.span.start-byte context.form-start)
             (<= record.span.end-byte context.token-start)
             (> record.span.end-byte best-end))
@@ -9806,9 +9936,14 @@
               -1)]
           [candidate : lvf.LspWorkspaceSemanticFact
             (lvf.LspWorkspaceSemanticFact
-              (if (> (string.string-length path) 0)
-                (lsp-path-to-file-uri path)
-                "")
+              (cond
+                [open
+                  (let
+                    [view : (& docs (Slice lvf.LspDocument))
+                      (lsp_document_vec.view docs)]
+                    (string.copy (& (array-ref view doc-index).uri)))]
+                [(> (string.string-length path) 0) (lsp-path-to-file-uri path)]
+                [else ""])
               open
               version
               (match record.role

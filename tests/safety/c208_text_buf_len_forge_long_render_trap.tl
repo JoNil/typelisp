@@ -1,5 +1,6 @@
 ;; #10883: a TextBuf length larger than its chunks' text traps in `render`
 ;; instead of returning bytes the chunks never wrote.
+(import stdlib.string)
 (import stdlib.text_buf)
 
 (define (main) : i64
