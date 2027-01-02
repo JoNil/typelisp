@@ -347,6 +347,11 @@
   (define compiler-typecheck-pipeline-runs : i64
     0))
 
+(cfg
+  test
+  (define (compiler-typecheck-parse-runs) : i64
+    parser.compiler-parse-source-runs))
+
 (define (typecheck-compiler-borrowed-request-checked-with-post-expand
   [request : (TypecheckBorrowedRequest load prefix)]
   [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)])

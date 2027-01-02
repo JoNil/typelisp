@@ -1,0 +1,77 @@
+# Configured lint baseline states, generated origins, parser-recovery, and
+# remapped diagnostic paths (#11444).
+do none
+target -
+opt -
+
+case lint-baseline-states-and-remap
+file pkg/typelisp.pkg
+(package (name "root") (version "1") (kind "bin") (entry "src/main.tl")
+  (lint (rule unused-variable deny) (baseline generate "debt.jsonl")))
+end-file
+file pkg/src/main.tl
+(import helper)
+
+(define (main [old : i64]) : i64 (helper.value 1))
+end-file
+file pkg/src/helper.tl
+(define (value [x : i64]) : i64 x)
+end-file
+file pkg-ratchet.pkg
+(package (name "root") (version "1") (kind "bin") (entry "src/main.tl")
+  (lint (rule unused-variable deny) (baseline ratchet "debt.jsonl")))
+end-file
+file pkg-disabled.pkg
+(package (name "root") (version "1") (kind "bin") (entry "src/main.tl")
+  (lint (rule unused-variable deny) (baseline disabled)))
+end-file
+file clean-main.tl
+(import helper)
+
+(define (main) : i64 (helper.value 1))
+end-file
+file pkg-recovery.pkg
+(package (name "root") (version "1") (kind "lib") (entry "src/main.tl")
+  (lint (rule unused-variable warn) (baseline disabled)))
+end-file
+file broken-main.tl
+(import helper)
+
+(define (main-value) : i64 (let [unused : i64 2] (helper.value 1)))
+(define (broken
+end-file
+file helper-warn.tl
+(define (value [x : i64]) : i64
+  (let [still-reported : i64 2] x))
+end-file
+cwd pkg
+step generate-remapped-generated-origin
+sh CCV_pkg=$(cc_native_path "{{dir}}/pkg")
+exec env TYPELISP_REMAP_PATH_PREFIX="{{pkg}}/src={{pkg}}/logical" "{{compiler}}" lint --message-format json --baseline-generated logical/main.tl > "{{dir}}/gen.json"
+exit 0
+sh jq -e -s 'any(.[]; .kind == "diagnostic" and .phase == "lint" and .code == "unused-variable" and (.primary.path | gsub("\\\\"; "/") == "src/main.tl"))' "{{dir}}/gen.json" >/dev/null
+sh jq -e -s '.[0].package == "root" and any(.[]; .path == "logical/main.tl" and .provenance == "checked-generated")' "{{dir}}/pkg/debt.jsonl" >/dev/null
+step ratchet-matches-debt
+sh cp "{{dir}}/pkg-ratchet.pkg" "{{dir}}/pkg/typelisp.pkg"
+exec env TYPELISP_REMAP_PATH_PREFIX="{{pkg}}/src={{pkg}}/logical" "{{compiler}}" lint --baseline-generated logical/main.tl
+exit 0
+stdout contains new=0 matched-debt=1 stale=0
+step disabled-enforces-finding
+sh cp "{{dir}}/pkg-disabled.pkg" "{{dir}}/pkg/typelisp.pkg"
+exec "{{compiler}}" lint
+exit 1
+stdout contains error[unused-variable]
+step stale-rejected-by-ratchet
+sh cp "{{dir}}/pkg-ratchet.pkg" "{{dir}}/pkg/typelisp.pkg" && cp "{{dir}}/clean-main.tl" "{{dir}}/pkg/src/main.tl"
+exec env TYPELISP_REMAP_PATH_PREFIX="{{pkg}}/src={{pkg}}/logical" "{{compiler}}" lint --baseline-generated logical/main.tl
+exit 1
+stdout contains new=0 matched-debt=0 stale=1
+step stale-reported-by-cli-override
+exec env TYPELISP_REMAP_PATH_PREFIX="{{pkg}}/src={{pkg}}/logical" "{{compiler}}" lint --baseline-ratchet report --baseline-generated logical/main.tl
+exit 0
+stdout contains new=0 matched-debt=0 stale=1
+step parser-recovery-reports-other-source
+sh cp "{{dir}}/pkg-recovery.pkg" "{{dir}}/pkg/typelisp.pkg" && cp "{{dir}}/broken-main.tl" "{{dir}}/pkg/src/main.tl" && cp "{{dir}}/helper-warn.tl" "{{dir}}/pkg/src/helper.tl"
+exec "{{compiler}}" lint --message-format json > "{{dir}}/recovery.json"
+exit 1
+sh jq -e -s 'any(.[]; .kind == "diagnostic" and .phase == "lint" and .code == "unused-variable" and (.message | contains("still-reported")))' "{{dir}}/recovery.json" >/dev/null

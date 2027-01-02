@@ -3875,6 +3875,7 @@
       (io.panic "an allowed unused-unsafe rule ran its classifier or published"))
     (let
       [runs : i64 tc_api.compiler-typecheck-pipeline-runs]
+      [parses : i64 (tc_api.compiler-typecheck-parse-runs)]
       (set!
         state
         (lsp-lint-test-unused-unsafe-open
@@ -3884,6 +3885,9 @@
           job))
       ;; Compiler diagnostics, semantic index, must-use and unused-unsafe
       ;; findings all come from one typecheck of the one parse.
+      (unless
+        (= (- (tc_api.compiler-typecheck-parse-runs) parses) 1)
+        (io.panic "an analysis with unused-unsafe ran more than one parse"))
       (unless
         (= (- tc_api.compiler-typecheck-pipeline-runs runs) 1)
         (io.panic "an analysis with unused-unsafe ran more than one typecheck")))

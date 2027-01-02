@@ -2745,6 +2745,11 @@
 (define (compiler-parse-fetched-source-cfgs [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
   (sym_i64_env.sym-i64-bind-id cfgs compiler-parse-user-source-marker-id 2))
 
+(cfg
+  test
+  (define compiler-parse-source-runs : i64
+    0))
+
 ;; The tokens of SRC. A file marked as user source may not write a private step
 ;; in any position: a macro can turn a mere symbol into the form.
 (define (compiler-parse-source-tokens
@@ -2756,6 +2761,7 @@
       (compiler-parse-env-marker-value
         cfgs
         compiler-parse-user-source-marker-id)]
+    (cfg test (when (>= kind 1) (+= compiler-parse-source-runs 1)) unit)
     (when
       (>= kind 1)
       (let
