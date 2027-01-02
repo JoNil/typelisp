@@ -2,8 +2,8 @@
 ;;
 ;; usage:
 ;;   diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|
-;;     closures|views|cleanup|enums|traps|generic|fill|neg|neg-control>]
-;;   diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|fill|neg|all]
+;;     closures|views|cleanup|enums|traps|generic|fill|select|neg|neg-control>]
+;;   diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|fill|select|neg|all]
 ;;
 ;; Emits valid, bounded, deterministic TypeLisp programs exercising arithmetic,
 ;; if/match, nested while/for with continue/break (including multi-latch loops),
@@ -15,8 +15,8 @@
 ;; implicit cleanups (with across early-return/if/match/loop, let discharge),
 ;; SPMD foreach/spmd-reduce kernels, enums with owning payloads moved through
 ;; match arms, runtime traps (division, shift count, bounds), comptime-type
-;; template functions over owned and borrowed arguments, and counted fills of
-;; fresh vectors.
+;; template functions over owned and borrowed arguments, counted fills of
+;; fresh vectors, and functions that instruction selection has to look around in.
 ;;
 ;; The negative mode (`neg`) takes a valid arena or closures seed and injects
 ;; one probe function committing exactly one named ownership violation; the
@@ -2280,6 +2280,1030 @@
     (emit-ln! g "    (when (!= after before) (write-str \"leak=1\\n\"))")
     (emit-ln! g "    (bit-and acc 63)))")))
 
+;; Profile 13: What instruction selection decides from the code around an
+;; instruction. Functions take up to ten parameters of all integer types and
+;; Strings, some through a pointer too, and hand them on exchanged; values are
+;; read before a store and compared behind it; differences and conditions are
+;; used twice.
+;; Globals, and the fields and elements of a `Cell`, are operands in memory: of a
+;; compare on either side, of arithmetic, and read and written back. Sign tests
+;; follow sums and differences that may overflow.
+;; A third of the functions are short: they leave early, calls decide, and some
+;; parameters are read by one compare only.
+;; A function's `types` has a letter for each parameter.
+(define (select-type [letter : char]) : String
+  (cond
+    [(= letter 'i') "i32"]
+    [(= letter 'u') "u32"]
+    [(= letter 'b') "u8"]
+    [(= letter 'c') "i8"]
+    [(= letter 'w') "u16"]
+    [(= letter 's') "i16"]
+    [(= letter 'q') "u64"]
+    [(= letter 't') "String"]
+    [(= letter 'f') "f64"]
+    [(= letter 'g') "f32"]
+    [else "i64"]))
+
+(define (select-float? [letter : char]) : bool
+  (or (= letter 'f') (= letter 'g')))
+
+;; Functions from this one on take a `Cell`, `m`.
+(define select-first-cell : i64
+  2)
+
+;; A word in memory: how it is written, and the letter of its type.
+(defstruct SelectPlace
+  (text String)
+  (letter char))
+
+;; `held` has a `p` for each parameter that `pK` points to, and see `select-held`.
+(defstruct SelectFn
+  (index i64)
+  ;; How many i64 `hK` there are, computed once before the steps. Nothing but
+  ;; the right-hand side of operations and compares reads them.
+  (limits i64)
+  ;; It neither loops nor calls itself, and may leave early.
+  (straight? bool)
+  (types String)
+  (held String)
+  ;; The types of the function before this one, for calls; empty for none.
+  (below String))
+
+;; `text`, which is an i64, as a value of the type of parameter `k`.
+(define (select-narrow [types : (& str)] [k : i64] [text : String]) : String
+  (cond
+    [(= (string.string-ref types k) 'l') text]
+    [(= (string.string-ref types k) 't') (str_cat.str-cat "(text-of " text ")")]
+    ;; Small enough that no sum of a few rounds.
+    [(select-float? (string.string-ref types k))
+      (str_cat.str-cat
+        "(cast (bit-and "
+        text
+        " (cast 65535 : i64)) : "
+        (select-type (string.string-ref types k))
+        ")")]
+    [else
+      (str_cat.str-cat
+        "(cast "
+        text
+        " : "
+        (select-type (string.string-ref types k))
+        ")")]))
+
+(define (select-place [g : (&mut g GenState)] [f : (& f SelectFn)]) : SelectPlace
+  (let
+    [pick : i64
+      (gen-range!
+        g
+        0
+        (if (>= f.index select-first-cell)
+          18
+          5))]
+    (cond
+      [(< pick 5)
+        (SelectPlace
+          (str_cat.str-cat "g" (string.int->string pick))
+          (string.string-ref "libqs" pick))]
+      [(< pick 12)
+        (SelectPlace
+          (str_cat.str-cat "m.w" (string.int->string (- pick 5)))
+          (string.string-ref "liubqsw" (- pick 5)))]
+      [else
+        (SelectPlace
+          (str_cat.str-cat
+            (if (< pick 15)
+              "(array-ref m.longs "
+              "(array-ref m.ints ")
+            (if (= (gen-range! g 0 3) 0)
+              (string.int->string (gen-range! g 0 8))
+              (str_cat.str-cat
+                "(bit-and "
+                (select-param g f)
+                " (cast 7 : i64))"))
+            ")")
+          (if (< pick 15)
+            'l'
+            'i'))])))
+
+(define (select-place-wide [place : (& SelectPlace)]) : String
+  (if (= place.letter 'l')
+    (string.copy (& place.text))
+    (str_cat.str-cat "(cast " (string.copy (& place.text)) " : i64)")))
+
+;; A word in memory changes: to `text`, or by it where the word is.
+(define (select-place-write
+  [g : (&mut g GenState)]
+  [f : (& f SelectFn)]
+  [text : String]) : String
+  (let
+    [place : SelectPlace (select-place g f)]
+    [letter : String (select-letter place.letter)]
+    [value : String (select-narrow (& letter) 0 text)]
+    [pick : i64 (gen-range! g 0 7)]
+    (str_cat.str-cat
+      "(set! "
+      (string.copy (& place.text))
+      " "
+      (if (= pick 0)
+        value
+        (str_cat.str-cat
+          (cond
+            [(<= pick 2) "(+ "]
+            [(= pick 3) "(- "]
+            [(= pick 4) "(bit-and "]
+            [(= pick 5) "(bit-or "]
+            [else "(bit-xor "])
+          (string.copy (& place.text))
+          " "
+          value
+          ")"))
+      ")")))
+
+(define (select-letter [letter : char]) : String
+  (let
+    [all : String "liubcqsw"]
+    [k : i64 0]
+    (while (and (< k 7) (!= (string.string-ref (& all) k) letter))
+      (+= k 1))
+    (string.substring (& all) k 1)))
+
+;; A word in memory against a value of its type, on either side.
+(define (select-memory-condition [g : (&mut g GenState)] [f : (& f SelectFn)]) : String
+  (let
+    [place : SelectPlace (select-place g f)]
+    [letter : String (select-letter place.letter)]
+    [k : i64 (select-any g f)]
+    [relation : String (select-relation g)]
+    [other : String
+      (cond
+        [(= (string.string-ref (& f.types) k) place.letter) (select-raw g f k)]
+        [(= (gen-range! g 0 5) 0)
+          (select-narrow (& letter) 0 (select-constant g))]
+        [else (select-narrow (& letter) 0 (select-param g f))])]
+    (if (= (gen-range! g 0 2) 0)
+      (str_cat.str-cat
+        "("
+        relation
+        " "
+        (string.copy (& place.text))
+        " "
+        other
+        ")")
+      (str_cat.str-cat
+        "("
+        relation
+        " "
+        other
+        " "
+        (string.copy (& place.text))
+        ")"))))
+
+;; A number close to either end of the i64 or i32 range.
+(define (select-extreme [g : (&mut g GenState)] [int? : bool]) : String
+  (let
+    [near : i64 (gen-range! g 0 3)]
+    (select-i64
+      (cond
+        [(= (gen-range! g 0 2) 0)
+          (string.int->string
+            (if int?
+              (+ -2147483648 near)
+              (+ -9223372036854775807 (- near 1))))]
+        [else
+          (string.int->string
+            (if int?
+              (- 2147483647 near)
+              (- 9223372036854775807 near)))]))))
+
+;; A sum or difference against zero. Most overflow for about half of the values,
+;; and most relations are the two that then tell the sign from the order.
+(define (select-sign-condition [g : (&mut g GenState)] [f : (& f SelectFn)]) : String
+  (let
+    [int? : bool (= (gen-range! g 0 3) 0)]
+    [type : String
+      (if int?
+        "i"
+        "l")]
+    [a : String (select-read g f)]
+    [how : i64 (gen-range! g 0 4)]
+    [which : i64 (gen-range! g 0 5)]
+    [b : String
+      (cond
+        [(= how 0) (select-read g f)]
+        [(= how 1) (select-constant g)]
+        [else (select-extreme g int?)])]
+    [swap? : bool (= (gen-range! g 0 2) 0)]
+    [x : String (select-narrow (& type) 0 a)]
+    [y : String (select-narrow (& type) 0 b)]
+    (str_cat.str-cat
+      "("
+      (cond [(< which 2) "<"] [(< which 4) ">="] [else (select-relation g)])
+      (if (= (gen-range! g 0 4) 0)
+        " (+ "
+        " (- ")
+      (if swap?
+        (str_cat.str-cat y " " x)
+        (str_cat.str-cat x " " y))
+      ") (cast 0 : "
+      (select-type (string.string-ref (& type) 0))
+      "))")))
+
+;; Parameter `k` as it is, by its name or its pointer.
+(define (select-raw [g : (&mut g GenState)] [f : (& f SelectFn)] [k : i64]) : String
+  (if (and (= (string.string-ref (& f.held) k) 'p') (= (gen-range! g 0 2) 0))
+    (str_cat.str-cat "(unsafe (ptr-read p" (string.int->string k) "))")
+    (str_cat.str-cat "v" (string.int->string k))))
+
+;; Parameter `k` as an i64: a String by its length.
+(define (select-wide [g : (&mut g GenState)] [f : (& f SelectFn)] [k : i64]) : String
+  (let
+    [letter : char (string.string-ref (& f.types) k)]
+    (cond
+      [(= letter 't')
+        (str_cat.str-cat "(size (& v" (string.int->string k) ") n)")]
+      [(= letter 'l') (select-raw g f k)]
+      [else (str_cat.str-cat "(cast " (select-raw g f k) " : i64)")])))
+
+;; Any parameter as an i64. A String's home in the frame is of interest while only
+;; the way out reads it: here `n` stands for it.
+(define (select-param [g : (&mut g GenState)] [f : (& f SelectFn)]) : String
+  (let
+    [k : i64 (select-any g f)]
+    (if (= (string.string-ref (& f.types) k) 't')
+      "n"
+      (select-wide g f k))))
+
+;; Any parameter or word in memory as an i64.
+(define (select-read [g : (&mut g GenState)] [f : (& f SelectFn)]) : String
+  (if (= (gen-range! g 0 5) 0)
+    (select-place-wide (& (select-place g f)))
+    (select-param g f)))
+
+;; A number that stays an i64 where a narrower type is expected.
+(define (select-i64 [number : String]) : String
+  (str_cat.str-cat "(cast " number " : i64)"))
+
+(define (select-constant [g : (&mut g GenState)]) : String
+  (select-i64 (select-number g)))
+
+(define (select-number [g : (&mut g GenState)]) : String
+  (let
+    [pick : i64 (gen-range! g 0 19)]
+    (cond
+      [(= pick 0) "0"]
+      [(= pick 1) "1"]
+      [(= pick 2) "-1"]
+      [(= pick 3) "127"]
+      [(= pick 4) "128"]
+      [(= pick 5) "255"]
+      [(= pick 6) "2147483647"]
+      [(= pick 7) "2147483648"]
+      [(= pick 8) "-2147483648"]
+      [(= pick 9) "4294967295"]
+      [(= pick 10) "81985529216486895"]
+      [(<= pick 12) "-9223372036854775808"]
+      [(= pick 13) "9223372036854775807"]
+      [(= pick 14) "-9223372036854775807"]
+      [(= pick 15) "9223372036854775806"]
+      [else (string.int->string (- (gen-range! g 0 200) 100))])))
+
+(define (select-limit [g : (&mut g GenState)] [f : (& f SelectFn)]) : String
+  (str_cat.str-cat "h" (string.int->string (gen-range! g 0 f.limits))))
+
+(define (select-expr [g : (&mut g GenState)] [f : (& f SelectFn)] [depth : i64]) : String
+  (if (<= depth 0)
+    (if (= (gen-range! g 0 4) 0)
+      (select-constant g)
+      (select-read g f))
+    (let
+      [op : i64 (gen-range! g 0 20)]
+      [a : String (select-expr g f (- depth 1))]
+      [b : String
+        (if (and (> f.limits 0) (= (gen-range! g 0 4) 0))
+          (select-limit g f)
+          (select-expr g f (gen-range! g 0 depth)))]
+      (cond
+        [(<= op 2) (str_cat.str-cat "(+ " a " " b ")")]
+        [(<= op 4) (str_cat.str-cat "(- " a " " b ")")]
+        [(= op 5) (str_cat.str-cat "(* " a " " b ")")]
+        [(= op 6) (str_cat.str-cat "(* " a " " (select-constant g) ")")]
+        [(= op 7) (str_cat.str-cat "(bit-and " a " " b ")")]
+        [(= op 8) (str_cat.str-cat "(bit-or " a " " b ")")]
+        [(= op 9) (str_cat.str-cat "(bit-xor " a " " b ")")]
+        [(= op 10)
+          (str_cat.str-cat
+            "(shl "
+            a
+            " "
+            (select-i64 (string.int->string (gen-range! g 0 64)))
+            ")")]
+        [(= op 11)
+          (str_cat.str-cat
+            "(shr "
+            a
+            " "
+            (select-i64 (string.int->string (gen-range! g 0 64)))
+            ")")]
+        [(= op 12)
+          (str_cat.str-cat "(shl " a " (bit-and " b " (cast 63 : i64)))")]
+        [(= op 13)
+          (str_cat.str-cat
+            "(% "
+            a
+            " "
+            (select-i64 (string.int->string (gen-range! g 2 90)))
+            ")")]
+        [(and (>= op 14) (<= op 16))
+          (str_cat.str-cat
+            "(cast (cast "
+            a
+            " : "
+            (select-type (string.string-ref "iiuuuubcwsq" (gen-range! g 0 11)))
+            ") : i64)")]
+        [(= op 17)
+          (str_cat.str-cat
+            "(+ (+ "
+            a
+            " (* "
+            b
+            " (cast 8 : i64))) (cast 24 : i64))")]
+        [(= op 18) (str_cat.str-cat "(mixed " a " " b " n)")]
+        [else (str_cat.str-cat "(if " (select-condition g f 1) " " a " " b ")")]))))
+
+(define (select-relation [g : (&mut g GenState)]) : String
+  (let
+    [pick : i64 (gen-range! g 0 6)]
+    (cond
+      [(= pick 0) "<"]
+      [(= pick 1) "<="]
+      [(= pick 2) ">"]
+      [(= pick 3) ">="]
+      [(= pick 4) "="]
+      [else "!="])))
+
+(define (select-condition
+  [g : (&mut g GenState)]
+  [f : (& f SelectFn)]
+  [depth : i64]) : String
+  (let
+    [pick : i64 (gen-range! g 0 15)]
+    ;; Calls, one behind the other, decide.
+    (when
+      (or (= pick 14) (and f.straight? (< (gen-range! g 0 5) 2)))
+      (return
+        (str_cat.str-cat
+          (if (= (gen-range! g 0 2) 0)
+            "(and ("
+            "(or (")
+          (select-relation g)
+          " (mixed "
+          (select-read g f)
+          " "
+          (select-read g f)
+          " n) "
+          (select-expr g f 0)
+          ") "
+          (if (> depth 0)
+            (select-condition g f (- depth 1))
+            (select-memory-condition g f))
+          ")")))
+    (when (>= pick 11) (return (select-memory-condition g f)))
+    (when (>= pick 9) (return (select-sign-condition g f)))
+    (when
+      (and (> f.limits 0) (<= pick 2))
+      (return
+        (str_cat.str-cat
+          "("
+          (select-relation g)
+          " "
+          (select-expr g f (gen-range! g 0 2))
+          " "
+          (select-limit g f)
+          ")")))
+    (let
+      [relation : String (select-relation g)]
+      [a : String (select-expr g f (gen-range! g 0 (+ depth 1)))]
+      (cond
+        [(<= pick 1)
+          (str_cat.str-cat "(" relation " " a " " (select-constant g) ")")]
+        [(= pick 2)
+          (str_cat.str-cat
+            "("
+            relation
+            " (bit-and "
+            a
+            " "
+            (select-constant g)
+            ") (cast 0 : i64))")]
+        [(= pick 3)
+          (str_cat.str-cat
+            "("
+            relation
+            " (cast "
+            a
+            " : u64) (cast "
+            (select-expr g f 0)
+            " : u64))")]
+        ;; In the type of a parameter.
+        [(<= pick 5)
+          (let
+            [k : i64 (gen-range! g 0 (string.string-length (& f.types)))]
+            (if (= (string.string-ref (& f.types) k) 't')
+              (str_cat.str-cat "(" relation " n " a ")")
+              (str_cat.str-cat
+                "("
+                relation
+                " "
+                (select-raw g f k)
+                " "
+                (select-narrow (& f.types) k a)
+                ")")))]
+        [(and (= pick 6) (> depth 0))
+          (str_cat.str-cat
+            (if (= (gen-range! g 0 2) 0)
+              "(and "
+              "(or ")
+            (select-condition g f (- depth 1))
+            " "
+            (select-condition g f (- depth 1))
+            ")")]
+        [else (str_cat.str-cat "(" relation " " a " " (select-expr g f 1) ")")]))))
+
+;; One pair after the other decides, as in an order of records: a call compares
+;; some, and a pair is often compared for less and for equal.
+(define (select-order
+  [g : (&mut g GenState)]
+  [f : (& f SelectFn)]
+  [depth : i64]) : String
+  (let
+    [x : String
+      (if (= (gen-range! g 0 2) 0)
+        (str_cat.str-cat
+          "(mixed "
+          (select-param g f)
+          " "
+          (select-param g f)
+          " n)")
+        (select-param g f))]
+    [y : String
+      (if (and (> f.limits 0) (= (gen-range! g 0 2) 0))
+        (select-limit g f)
+        (select-param g f))]
+    [pair : String (str_cat.str-cat " " x " " y ")")]
+    [first : String
+      (str_cat.str-cat "(" (select-relation g) (string.copy (& pair)))]
+    (when (<= depth 0) (return first))
+    (let
+      [rest : String (select-order g f (- depth 1))]
+      [pick : i64 (gen-range! g 0 4)]
+      (cond
+        [(= pick 0) (str_cat.str-cat "(and " first " " rest ")")]
+        [(= pick 1) (str_cat.str-cat "(or " first " " rest ")")]
+        [else
+          (str_cat.str-cat
+            "(or "
+            first
+            " (and ("
+            (if (= pick 2)
+              "= "
+              "!= ")
+            pair
+            " "
+            rest
+            "))")]))))
+
+;; Parameter `k` becomes `text`, an i64.
+(define (select-write
+  [g : (&mut g GenState)]
+  [f : (& f SelectFn)]
+  [k : i64]
+  [text : String]) : String
+  (let
+    [value : String (select-narrow (& f.types) k text)]
+    (when
+      (and
+        (select-float? (string.string-ref (& f.types) k))
+        (!= (gen-range! g 0 3) 0))
+      (set!
+        value
+        (str_cat.str-cat
+          (if (= (gen-range! g 0 2) 0)
+            "(+ v"
+            "(- v")
+          (string.int->string k)
+          " "
+          value
+          ")")))
+    (if (and (= (string.string-ref (& f.held) k) 'p') (= (gen-range! g 0 2) 0))
+      (str_cat.str-cat
+        "(unsafe (ptr-write! p"
+        (string.int->string k)
+        " "
+        value
+        "))")
+      (str_cat.str-cat "(set! v" (string.int->string k) " " value ")"))))
+
+(define (select-any [g : (&mut g GenState)] [f : (& f SelectFn)]) : i64
+  (gen-range! g 0 (string.string-length (& f.types))))
+
+(define (select-statement
+  [g : (&mut g GenState)]
+  [f : (& f SelectFn)]
+  [depth : i64]) : String
+  (let
+    [pick : i64
+      (gen-range!
+        g
+        0
+        (if (> depth 0)
+          15
+          4))]
+    [k : i64 (select-any g f)]
+    (when
+      (and f.straight? (= (gen-range! g 0 2) 0))
+      (return
+        (str_cat.str-cat
+          "(when "
+          (if (= (gen-range! g 0 3) 0)
+            (select-condition g f 1)
+            (select-order g f (gen-range! g 1 4)))
+          " (return "
+          (select-expr g f 1)
+          "))")))
+    (cond
+      [(<= pick 2) (select-write g f k (select-expr g f 2))]
+      [(or (= pick 3) (>= pick 13))
+        (select-place-write g f (select-expr g f 1))]
+      ;; Read, store, and compare what was read.
+      [(or (= pick 4) (= pick 12))
+        (str_cat.str-cat
+          "(let [t : i64 "
+          (select-read g f)
+          "] "
+          (select-write g f k (select-expr g f 1))
+          " (if ("
+          (select-relation g)
+          " t "
+          (select-expr g f 0)
+          ") "
+          (select-statement g f (- depth 1))
+          " "
+          (select-statement g f (- depth 1))
+          "))")]
+      ;; One difference, compared with zero twice.
+      [(= pick 5)
+        (str_cat.str-cat
+          "(let [d : i64 "
+          (if (= (gen-range! g 0 2) 0)
+            "(- "
+            "(bit-and ")
+          (select-expr g f 1)
+          " "
+          (select-expr g f 0)
+          ")] (when ("
+          (select-relation g)
+          " d 0) "
+          (select-write g f k "d")
+          ") (if ("
+          (select-relation g)
+          " d 0) "
+          (select-statement g f (- depth 1))
+          " "
+          (select-statement g f (- depth 1))
+          "))")]
+      [(= pick 6)
+        (str_cat.str-cat
+          "(let [c : bool "
+          (select-condition g f 1)
+          "] (when c "
+          (select-statement g f (- depth 1))
+          ") "
+          (select-write
+            g
+            f
+            k
+            (str_cat.str-cat
+              "(if c "
+              (select-expr g f 1)
+              " "
+              (select-expr g f 0)
+              ")"))
+          ")")]
+      ;; Exchange two, through the first one's type.
+      [(= pick 7)
+        (let
+          [j : i64 (select-any g f)]
+          (str_cat.str-cat
+            "(let [t : i64 "
+            (select-wide g f k)
+            "] "
+            (select-write g f k (select-wide g f j))
+            " "
+            (select-write g f j "t")
+            ")"))]
+      ;; A table of ways.
+      [(>= pick 10)
+        (let
+          [ways : i64 (gen-range! g 5 9)]
+          [out : String
+            (str_cat.str-cat
+              "(let [t : i64 (bit-and "
+              (select-expr g f 1)
+              " (cast 15 : i64))] (cond")]
+          [way : i64 0]
+          (while (< way ways)
+            (set!
+              out
+              (str_cat.str-cat
+                out
+                " [(= t "
+                (string.int->string way)
+                ") "
+                (if (= (gen-range! g 0 4) 0)
+                  "unit"
+                  (select-statement g f 0))
+                "]"))
+            (+= way 1))
+          (str_cat.str-cat out " [else unit]))"))]
+      [(and (= pick 8) (> (string.string-length (& f.below)) 0))
+        (select-write
+          g
+          f
+          k
+          (select-call
+            g
+            f
+            (- f.index 1)
+            (& f.below)
+            "(bit-and n (cast 3 : i64))"))]
+      [else
+        (str_cat.str-cat
+          "(when "
+          (select-condition g f 1)
+          " "
+          (select-statement g f (- depth 1))
+          ")")])))
+
+;; The String parameter `turn` behind parameter `k`, around the end.
+(define (select-turned [types : (& str)] [k : i64] [turn : i64]) : i64
+  (let
+    [at : i64 k]
+    [left : i64 turn]
+    (while (> left 0)
+      (set! at (% (+ at 1) (string.string-length types)))
+      (when (= (string.string-ref types at) 't') (-= left 1)))
+    at))
+
+;; A call of function `callee`, whose parameters have `types`. Many arguments are
+;; parameters as they are, in another place.
+(define (select-call
+  [g : (&mut g GenState)]
+  [f : (& f SelectFn)]
+  [callee : i64]
+  [types : (& str)]
+  [steps : String]) : String
+  (let
+    [out : String
+      (str_cat.str-cat
+        "(s"
+        (string.int->string callee)
+        " "
+        steps
+        (if (>= callee select-first-cell)
+          " m"
+          ""))]
+    [n : i64 (string.string-length types)]
+    [k : i64 0]
+    [turn : i64 (gen-range! g 1 4)]
+    (while (< k n)
+      (let
+        [from : i64 (select-any g f)]
+        [tries : i64 3]
+        (while (and
+          (> tries 0)
+          (!= (string.string-ref (& f.types) from) (string.string-ref types k)))
+          (set! from (select-any g f))
+          (-= tries 1))
+        (set!
+          out
+          (str_cat.str-cat
+            out
+            " "
+            (cond
+              ;; A String moves, so each goes to one place.
+              [(and (= callee f.index) (= (string.string-ref types k) 't'))
+                (str_cat.str-cat
+                  "v"
+                  (string.int->string (select-turned types k turn)))]
+              [(= (gen-range! g 0 4) 0)
+                (select-narrow types k (select-expr g f 1))]
+              [(and
+                  (!= (string.string-ref types k) 't')
+                  (=
+                    (string.string-ref (& f.types) from)
+                    (string.string-ref types k)))
+                (select-raw g f from)]
+              [else (select-narrow types k (select-read g f))])))
+        (+= k 1)))
+    (str_cat.str-cat out ")")))
+
+;; Whether a parameter is reached by a pointer too, `p`, or lent once the last step
+;; is done, `r`. A function that takes no address calls itself in a loop.
+(define (select-held [g : (&mut g GenState)] [pointers? : bool] [letter : char]) : String
+  (cond
+    [(and pointers? (and (!= letter 't') (= (gen-range! g 0 3) 0))) "p"]
+    [(and (not pointers?) (and (= letter 'l') (= (gen-range! g 0 2) 0))) "r"]
+    [else "-"]))
+
+;; Function `index` runs `n` steps, in a loop or by calling itself last, or its
+;; steps once.
+(define (emit-select-function!
+  [g : (&mut g GenState)]
+  [index : i64]
+  [below : String]) : String
+  (let
+    [n : i64 (gen-range! g 2 10)]
+    [types : String ""]
+    [held : String ""]
+    [k : i64 0]
+    [way : i64 (gen-range! g 0 3)]
+    [loop? : bool (= way 0)]
+    [straight? : bool (= way 1)]
+    [pointers? : bool (= (gen-range! g 0 2) 0)]
+    [floats? : bool (= (gen-range! g 0 5) 0)]
+    [result : String "n"]
+    (while (< k n)
+      (set!
+        types
+        (str_cat.str-cat
+          types
+          (if (and floats? (= (gen-range! g 0 3) 0))
+            (string.substring "ffg" (gen-range! g 0 3) 1)
+            (string.substring "lllllliubcwsqttt" (gen-range! g 0 16) 1))))
+      (set!
+        held
+        (str_cat.str-cat
+          held
+          (select-held g pointers? (string.string-ref (& types) k))))
+      (+= k 1))
+    (emit!
+      g
+      (str_cat.str-cat "(define (s" (string.int->string index) " [n : i64]"))
+    (when (>= index select-first-cell) (emit! g " [m : (&mut m Cell)]"))
+    (set! k 0)
+    (while (< k n)
+      (emit!
+        g
+        (str_cat.str-cat
+          " [v"
+          (string.int->string k)
+          " : "
+          (select-type (string.string-ref (& types) k))
+          "]"))
+      ;; A parameter that the result leaves out may be read by one step only.
+      (unless
+        (and straight? (!= (gen-range! g 0 4) 0))
+        (set!
+          result
+          (str_cat.str-cat
+            "(bit-xor (* "
+            result
+            " 31) "
+            (cond
+              [(= (string.string-ref (& types) k) 't')
+                (str_cat.str-cat "(size (& v" (string.int->string k) ") n))")]
+              [(= (string.string-ref (& held) k) 'r')
+                (str_cat.str-cat "(lent (& v" (string.int->string k) ") n))")]
+              [else
+                (str_cat.str-cat "(cast v" (string.int->string k) " : i64))")]))))
+      (+= k 1))
+    (emit-ln! g ") : i64")
+    (emit! g "  (let")
+    (set! k 0)
+    (while (< k n)
+      (when
+        (= (string.string-ref (& held) k) 'p')
+        (emit!
+          g
+          (str_cat.str-cat
+            " [p"
+            (string.int->string k)
+            " : (MutPtr "
+            (select-type (string.string-ref (& types) k))
+            ") (unsafe (ptr-addr-of v"
+            (string.int->string k)
+            "))]")))
+      (+= k 1))
+    (emit! g " [z : i64 0]")
+    (let
+      [limits
+        : i64
+        ;; More of them than there are registers at times.
+        (let
+          [pick : i64 (gen-range! g 0 6)]
+          (cond
+            [(< pick 2) 0]
+            [(< pick 4) (gen-range! g 1 4)]
+            [else (gen-range! g 6 14)]))]
+      [f : SelectFn
+        (SelectFn
+          index
+          0
+          straight?
+          (string.copy (& types))
+          held
+          (string.copy below))]
+      [count : i64
+        (if straight?
+          (gen-range! g 2 6)
+          (gen-range! g 1 5))]
+      [again : String (select-call g (& f) index (& types) "(- n 1)")]
+      (for [h (iterator.range 0 limits)]
+        (emit!
+          g
+          (str_cat.str-cat
+            " [h"
+            (string.int->string h)
+            " : i64 "
+            (select-expr g (& f) 1)
+            "]")))
+      (emit-ln! g "")
+      (set! f.limits limits)
+      (cond
+        [loop? (emit-ln! g "    (while (< z n) (+= z 1)")]
+        [straight? unit]
+        [else
+          (emit-ln!
+            g
+            (str_cat.str-cat "    (when (<= n z) (return " result "))"))])
+      (while (> count 0)
+        (emit-ln! g (str_cat.str-cat "      " (select-statement g (& f) 2)))
+        (-= count 1))
+      (cond
+        [loop? (emit-ln! g (str_cat.str-cat "    ) " result "))"))]
+        [straight? (emit-ln! g (str_cat.str-cat "    " result "))"))]
+        ;; Some end in a call of the function below instead.
+        [(and (= (gen-range! g 0 4) 0) (> (string.string-length (& below)) 0))
+          (emit-ln!
+            g
+            (str_cat.str-cat
+              "    (if (= (bit-and n 1) 0) "
+              (select-call g (& f) (- index 1) (& below) "(- n 1)")
+              " "
+              again
+              ")))"))]
+        [else (emit-ln! g (str_cat.str-cat "    " again "))"))]))
+    (emit-ln! g "")
+    types))
+
+(define (emit-profile-select [g : (&mut g GenState)]) : unit
+  (let
+    [functions : i64 6]
+    [signatures : svec.Vec (svec.new)]
+    [below : String ""]
+    [k : i64 0]
+    (emit-report-helper g)
+    (while (< k 5)
+      (emit-ln!
+        g
+        (str_cat.str-cat
+          "(define g"
+          (string.int->string k)
+          " : "
+          (select-type (string.string-ref "libqs" k))
+          " 1)"))
+      (+= k 1))
+    (emit!
+      g
+      "(defstruct Cell (longs (__tl_dyn-array i64)) (ints (Array i32 8))")
+    (set! k 0)
+    (while (< k 7)
+      (emit!
+        g
+        (str_cat.str-cat
+          " (w"
+          (string.int->string k)
+          " "
+          (select-type (string.string-ref "liubqsw" k))
+          ")"))
+      (+= k 1))
+    (emit-ln! g ")")
+    (emit-ln! g "")
+    (set! k 0)
+    (emit-ln! g "(define (size [s : (& s str)] [n : i64]) : i64")
+    (emit-ln! g "  (if (> n 1000) (size s (- n 1)) (runtime.string-length s)))")
+    (emit-ln! g "")
+    (emit-ln! g "(define (text-of [n : i64]) : String")
+    (emit-ln! g "  (cond")
+    (emit-ln! g "    [(= (bit-and n 3) 0) \"a\"]")
+    (emit-ln! g "    [(= (bit-and n 3) 1) \"bcd\"]")
+    (emit-ln! g "    [(= (bit-and n 3) 2) \"efghi\"]")
+    (emit-ln! g "    [else \"jklmnop\"]))")
+    (emit-ln! g "")
+    ;; What it may call keeps its callers from holding values in registers.
+    (emit-ln! g "(define (mixed [x : i64] [y : i64] [n : i64]) : i64")
+    (emit-ln!
+      g
+      "  (cond [(> n 1000) (report-out x y) (mixed y x (- n 1))] [else (- (* x 3) y)]))")
+    (emit-ln! g "")
+    (emit-ln! g "(define (lent [x : (& i64)] [n : i64]) : i64")
+    (emit-ln! g "  (if (> n 1000) (lent x (- n 1)) (deref x)))")
+    (emit-ln! g "")
+    (while (< k functions)
+      (set! below (emit-select-function! g k (string.copy (& below))))
+      (svec.push-ref! (&mut signatures) (string.copy (& below)))
+      (+= k 1))
+    (emit-ln! g "(define (main) : i64")
+    (emit! g "  (let [out : i64 0] [i : i64 0] [cell : Cell (Cell")
+    (emit! g " (__tl_make-array i64 8) (make-array i32 8)")
+    (set! k 0)
+    (while (< k 7)
+      (emit!
+        g
+        (str_cat.str-cat
+          " (cast "
+          (select-constant g)
+          " : "
+          (select-type (string.string-ref "liubqsw" k))
+          ")"))
+      (+= k 1))
+    (emit-ln! g ")]")
+    (set! k 0)
+    (while (< k 8)
+      (emit-ln!
+        g
+        (str_cat.str-cat
+          "    (set! (array-ref cell.longs "
+          (string.int->string k)
+          ") "
+          (select-constant g)
+          ") (set! (array-ref cell.ints "
+          (string.int->string k)
+          ") (cast "
+          (select-constant g)
+          " : i32))"))
+      (+= k 1))
+    (emit-ln! g "    (while (< i 6)")
+    (set! k 0)
+    ;; Each from two places, or it would become part of this function.
+    (while (< k (* functions 2))
+      (let
+        [callee : i64 (% k functions)]
+        [types : String (svec.get (& signatures) callee "")]
+        [n : i64 (string.string-length (& types))]
+        [j : i64 0]
+        (emit!
+          g
+          (str_cat.str-cat
+            "      (set! out (bit-xor (* out 131) (s"
+            (string.int->string callee)
+            " (bit-and i 3)"
+            (if (>= callee select-first-cell)
+              " (&mut cell)"
+              "")))
+        (while (< j n)
+          (emit!
+            g
+            (str_cat.str-cat
+              " "
+              (select-narrow
+                (& types)
+                j
+                (str_cat.str-cat
+                  "(+ "
+                  (select-constant g)
+                  " (* i "
+                  (select-i64 (string.int->string (gen-range! g 0 50)))
+                  "))"))))
+          (+= j 1))
+        (emit-ln! g ")))"))
+      (+= k 1))
+    (emit-ln! g "      (+= i 1))")
+    (set! k 0)
+    (while (< k 12)
+      (emit-ln!
+        g
+        (str_cat.str-cat
+          "    (set! out (bit-xor (* out 131) (cast "
+          (if (< k 5)
+            "g"
+            "cell.w")
+          (string.int->string
+            (if (< k 5)
+              k
+              (- k 5)))
+          " : i64)))"))
+      (+= k 1))
+    (emit-ln! g "    (set! i 0)")
+    (emit-ln! g "    (while (< i 8)")
+    (emit-ln!
+      g
+      "      (set! out (bit-xor (* out 131) (+ (array-ref cell.longs i) (cast (array-ref cell.ints i) : i64))))")
+    (emit-ln! g "      (+= i 1))")
+    (emit-ln! g "    (report-out out 0)")
+    (emit-ln! g "    (bit-and out 63)))")))
+
 ;; Negative (mutation) mode: a valid arena or closures seed plus one injected
 ;; probe function that commits exactly one named violation. The same plan with
 ;; the violation removed is the control program and must be accepted.
@@ -2727,13 +3751,15 @@
 
 (define profile-fill : i64
   12)
-(define profile-neg : i64
+(define profile-select : i64
   13)
-(define profile-neg-control : i64
+(define profile-neg : i64
   14)
+(define profile-neg-control : i64
+  15)
 
 ;; `classic` keeps the original nine-profile seed mapping; `valid` cycles the
-;; thirteen valid profiles; `fill` is one of them alone; `neg` mutates every
+;; fourteen valid profiles; `fill` and `select` are each one of them alone; `neg` mutates every
 ;; seed; `all` mutates every fourth seed and cycles the valid profiles over the
 ;; rest.
 (define (profile-for-campaign [seed : i64] [campaign : (& campaign str)]) : i64
@@ -2743,13 +3769,14 @@
         (neg seed)
         seed)]
     (cond
-      [(string.eq campaign "valid") (% s 13)]
+      [(string.eq campaign "valid") (% s 14)]
       [(string.eq campaign "fill") profile-fill]
+      [(string.eq campaign "select") profile-select]
       [(string.eq campaign "neg") profile-neg]
       [(string.eq campaign "all")
         (if (= (% s 4) 3)
           profile-neg
-          (% (- s (/ s 4)) 13))]
+          (% (- s (/ s 4)) 14))]
       [else (% s 9)])))
 
 (define (profile-for-seed [seed : i64] [mode : (& mode str)]) : i64
@@ -2767,6 +3794,7 @@
     [(string.eq mode "traps") 10]
     [(string.eq mode "generic") 11]
     [(string.eq mode "fill") profile-fill]
+    [(string.eq mode "select") profile-select]
     [(string.eq mode "neg") profile-neg]
     [(string.eq mode "neg-control") profile-neg-control]
     [else (profile-for-campaign seed "classic")]))
@@ -2786,6 +3814,7 @@
     [(= profile 10) "traps"]
     [(= profile 11) "generic"]
     [(= profile profile-fill) "fill"]
+    [(= profile profile-select) "select"]
     [else "neg"]))
 
 (define (generate-state [seed : i64] [profile : i64]) : GenState
@@ -2806,6 +3835,7 @@
         [(= profile 9) (emit-profile-enums (&mut g))]
         [(= profile 10) (emit-profile-traps (&mut g))]
         [(= profile profile-fill) (emit-profile-fill (&mut g))]
+        [(= profile profile-select) (emit-profile-select (&mut g))]
         [else (emit-profile-generic (&mut g))])
       (when
         (= (string.string-length (& g.label)) 0)
@@ -2837,7 +3867,7 @@
 
 (define (usage) : i64
   (io.print-error
-    "usage:\n  diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|closures|views|cleanup|enums|traps|generic|fill|neg|neg-control>]\n  diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|fill|neg|all]\n  diff-fuzzer --vector <seed> <stem> <none|wrong|drop> <scalar|sse2|avx2|avx512> [\" id... \"]\n  diff-fuzzer --vector-each <seed> <stem> none <scalar|sse2|avx2|avx512> \" id... \"\n")
+    "usage:\n  diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|closures|views|cleanup|enums|traps|generic|fill|select|neg|neg-control>]\n  diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|fill|select|neg|all]\n  diff-fuzzer --vector <seed> <stem> <none|wrong|drop> <scalar|sse2|avx2|avx512> [\" id... \"]\n  diff-fuzzer --vector-each <seed> <stem> none <scalar|sse2|avx2|avx512> \" id... \"\n")
   2)
 
 ;; The vector bytes of a backend mode, 0 for `scalar`.
@@ -3001,6 +4031,7 @@
               (string.eq (& campaign) "classic")
               (string.eq (& campaign) "valid")
               (string.eq (& campaign) "fill")
+              (string.eq (& campaign) "select")
               (string.eq (& campaign) "neg")
               (string.eq (& campaign) "all")))
             (run-batch

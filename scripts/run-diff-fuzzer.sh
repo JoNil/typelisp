@@ -12,7 +12,7 @@ SCRIPT_PATH="$ROOT/scripts/$(basename -- "$0")"
 . "$ROOT/scripts/lib-simd-execution.sh"
 
 # Seeds divisible by this must compile to the same output without --verify-ir.
-# It is coprime to the generator's cycles of 4, 9 and 13, so no kind is missed.
+# It is coprime to the generator's cycles of 4, 9 and 14, so no kind is missed.
 UNFLAGGED_SHARE=5
 
 usage() {
@@ -28,7 +28,8 @@ Options:
   --verify-ir         Enable --verify-ir checks (default)
   --no-verify-ir      Disable --verify-ir checks
   --out-dir DIR       Disposable output directory (default: target/exp/diff-fuzzer)
-  --campaign NAME     classic|valid|fill|neg|all|vector (default: all)
+  --campaign NAME     classic|valid|fill|select|neg|all|vector
+                      (default: all)
   --target TARGET     vector: linux-x86_64 or windows-x86_64 (default: the host's)
   --runner COMMAND    vector: runs programs of another target, e.g. wine. Without
                       it they are only compiled
@@ -787,7 +788,7 @@ fi
 case "$SEEDS" in '' | 0 | *[!0-9]*) echo "diff-fuzzer: --seeds must be a positive integer" >&2; exit 2 ;; esac
 case "$SEED_START" in '' | *[!0-9]*) echo "diff-fuzzer: --seed-start must be a non-negative integer" >&2; exit 2 ;; esac
 case "$JOBS" in '' | 0 | *[!0-9]*) echo "diff-fuzzer: --jobs must be a positive integer" >&2; exit 2 ;; esac
-case "$CAMPAIGN" in classic | valid | fill | neg | all | vector) ;; *) echo "diff-fuzzer: --campaign must be classic, valid, fill, neg, all or vector" >&2; exit 2 ;; esac
+case "$CAMPAIGN" in classic | valid | fill | select | neg | all | vector) ;; *) echo "diff-fuzzer: --campaign must be classic, valid, fill, select, neg, all or vector" >&2; exit 2 ;; esac
 
 case "$COMPILER" in
     /*) ;;
