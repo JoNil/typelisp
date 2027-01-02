@@ -1,0 +1,69 @@
+# A gang of SSE2 that changes the width of its lanes would put them together in memory, one
+# by one. The scalar loop is faster, except from 64 to 32 bits. AVX2 and AVX-512 insert
+# each lane from memory.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file lane_width.tl
+(define (widen [a : (& (Slice i32))] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref o i) (cast (array-ref a i) : i64))))
+(define (widen-bytes [a : (& (Slice u8))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref o i) (cast (array-ref a i) : i32))))
+(define (narrow [a : (& (Slice i64))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref o i) (cast (array-ref a i) : i32))))
+(define (choose [a : (& (Slice i32))] [o : (&mut (Slice u8))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (when (> (array-ref a i) 0) (set! (array-ref o i) 7))))
+(define (main) : i64
+  (let [a (make-array i32 41)] [b (make-array u8 41)] [w (make-array i64 41)] [v (make-array i32 41)] [k : i64 0] [bad : i64 0]
+    (while (< k 41)
+      (set! (array-ref a k) (cast (- (* k 90000001) 1000000000) : i32))
+      (set! (array-ref b k) (cast (* k 6) : u8))
+      (+= k 1))
+    (widen (& a) (&mut w) 41)
+    (set! k 0)
+    (while (< k 41) (when (!= (array-ref w k) (cast (array-ref a k) : i64)) (+= bad 1)) (+= k 1))
+    (widen-bytes (& b) (&mut v) 41)
+    (set! k 0)
+    (while (< k 41) (when (!= (array-ref v k) (cast (array-ref b k) : i32)) (+= bad 1)) (+= k 1))
+    (narrow (& w) (&mut v) 41)
+    (set! k 0)
+    (while (< k 41) (when (!= (array-ref v k) (array-ref a k)) (+= bad 1)) (+= k 1))
+    (choose (& a) (&mut b) 41)
+    (set! k 0)
+    (while (< k 41)
+      (when (!= (cast (array-ref b k) : i64) (if (> (array-ref a k) 0) 7 (bit-and (* k 6) 255))) (+= bad 1))
+      (+= k 1))
+    bad))
+end-file
+
+case lane-width
+source {{work}}/lane_width.tl
+do link-run
+exit 0
+stderr empty
+
+case lane-width-sse2
+source {{work}}/lane_width.tl
+do compile
+opt 2
+mode sse2
+in fn _tl_lane_width_widen
+not-contains foreach_gang_ready
+in fn _tl_lane_width_widen_bytes
+not-contains foreach_gang_ready
+in fn _tl_lane_width_choose
+not-contains foreach_gang_ready
+in fn _tl_lane_width_narrow
+contains foreach_gang_ready
+
+case lane-width-avx2
+source {{work}}/lane_width.tl
+do compile
+opt 2
+mode avx2
+in fn _tl_lane_width_widen
+contains foreach_gang_ready
+contains vpblendd
+in fn _tl_lane_width_widen_bytes
+contains vpblendd

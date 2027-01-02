@@ -1771,10 +1771,9 @@
         [(Err _) false])]
     [(Err _) false]))
 
-;; A declaration's fallback error span is the first source-span wrapper around
-;; its body, found through unary, annotation, cast and borrow nodes. With two
-;; wrappers the outer span survives as the outer wrapper's ReSpan view, while
-;; the node-owned canonical span is the inner one.
+;; A declaration's fallback error span is the first span its body shows, found
+;; through unary, annotation, cast and borrow nodes. Of two views the outer one
+;; counts, and the inner one keeps its own.
 (define (compiler-symbols-span-is?
   [found : parser.CompilerParseMaybeDeclSpan]
   [want : ast.AstSourceSpan]) : bool
@@ -1805,7 +1804,7 @@
         (& (ast.ast-decl-def-id name No bare)))
         [(Some _) false]
         [(None) true])
-      (match (ast.ast-expr-canonical-span outer)
+      (match (ast.ast-expr-view-span inner)
         [(Some span) (ast.ast-source-span-eq? span inner-span)]
         [(No) false]))))
 

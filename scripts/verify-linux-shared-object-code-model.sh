@@ -189,7 +189,9 @@ run_shared_object_job() {
     _job=$1
     case "$_job" in
         batch-*)
-            TYPELISP_BACKEND_CODE_MODEL=shared-object "$COMPILER" compile \
+            # Each object must also match what its printed assembly assembles to.
+            TYPELISP_VERIFY_MIR_PRINT=1 \
+                TYPELISP_BACKEND_CODE_MODEL=shared-object "$COMPILER" compile \
                 --batch "$COMPILE_CHUNKS_DIR/$_job.txt" \
                 --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" \
                 > "$COMPILE_CHUNKS_DIR/$_job.stdout" 2> "$COMPILE_CHUNKS_DIR/$_job.stderr" || return "$?"
@@ -728,7 +730,7 @@ for level in 0 1 2; do
                 fail "shared-object arithmetic fault wrote to stdout at $level$suffix"
             grep -Fx 'stack backtrace:' "$fault_case.fault.stderr" > /dev/null || \
                 fail "shared-object arithmetic fault printed no backtrace at $level$suffix"
-            grep -F "tl: $ROOT/tests/shared-object/backtrace_fault.tl:7:6: integer division or remainder error: dividend=42 divisor=0" \
+            grep -F "tl: $ROOT/tests/shared-object/backtrace_fault.tl:7:3: integer division or remainder error: dividend=42 divisor=0" \
                 "$fault_case.fault.stderr" > /dev/null || \
                 fail "shared-object arithmetic fault lost its source location at $level$suffix"
             grep -F "backtrace_fault.tl::fault at $ROOT/tests/shared-object/backtrace_fault.tl:7:3" \

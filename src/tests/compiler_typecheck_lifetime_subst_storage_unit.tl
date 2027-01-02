@@ -75,7 +75,7 @@
   (let
     [formal : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
     [actual : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
-    [visits : i64 tc_core.tc-lifetime-subst-lookup-visits]
+    [visits : i64 (deref tc_core.tc-worker).lifetime-subst-lookup-visits]
     (for [index (iterator.range 0 128)]
       (ast.ast-lifetime-list-push (&mut formal) index)
       (ast.ast-lifetime-list-push (&mut actual) (- 127 index)))
@@ -92,7 +92,7 @@
             (io.panic "ordered lifetime binding")))]
       [(Err message) (io.panic message)])
     (unless
-      (<= (- tc_core.tc-lifetime-subst-lookup-visits visits) 257)
+      (<= (- (deref tc_core.tc-worker).lifetime-subst-lookup-visits visits) 257)
       (io.panic "ordered lifetime lookup bound"))
     (ast.ast-lifetime-list-push (&mut formal) 0)
     (ast.ast-lifetime-list-push (&mut actual) 0)
@@ -261,8 +261,8 @@
     (let
       [before : i64
         (+
-          tc_core.tc-call-lifetime-solve-steps
-          tc_core.tc-lifetime-subst-lookup-visits)]
+          (deref tc_core.tc-worker).call-lifetime-solve-steps
+          (deref tc_core.tc-worker).lifetime-subst-lookup-visits)]
       [solved : tc_core.TcLifetimeSubst
         (tc_core.tc-call-lifetime-solve env (& lifetimes) log)]
       [applied : ast.AstTypeList
@@ -270,8 +270,8 @@
       [steps : i64
         (-
           (+
-            tc_core.tc-call-lifetime-solve-steps
-            tc_core.tc-lifetime-subst-lookup-visits)
+            (deref tc_core.tc-worker).call-lifetime-solve-steps
+            (deref tc_core.tc-worker).lifetime-subst-lookup-visits)
           before)]
       [ok : bool true]
       (for [index (iterator.range 0 count)]
@@ -321,10 +321,11 @@
             name
             (tc_core.TcVariance.TcVarianceCovariant)))))
     (let
-      [before : i64 tc_core.tc-call-lifetime-solve-steps]
+      [before : i64 (deref tc_core.tc-worker).call-lifetime-solve-steps]
       [solved : tc_core.TcLifetimeSubst
         (tc_core.tc-call-lifetime-solve env (& lifetimes) log)]
-      [steps : i64 (- tc_core.tc-call-lifetime-solve-steps before)]
+      [steps : i64
+        (- (deref tc_core.tc-worker).call-lifetime-solve-steps before)]
       (if (tc-lifetime-subst-lookup-eq? solved 7 (array-ref names 0))
         steps
         -1))))
@@ -361,7 +362,7 @@
     (for [index (iterator.range 0 count)]
       (ast.ast-lifetime-list-push (&mut lifetimes) (+ 1000 index)))
     (let
-      [before : i64 tc_core.tc-call-lifetime-solve-steps]
+      [before : i64 (deref tc_core.tc-worker).call-lifetime-solve-steps]
       (for [index (iterator.range 0 count)]
         (set!
           log
@@ -383,7 +384,7 @@
           [(Region instance _) (unless (= instance 70) (set! ok false))]
           [_ (set! ok false)]))
       (if ok
-        (- tc_core.tc-call-lifetime-solve-steps before)
+        (- (deref tc_core.tc-worker).call-lifetime-solve-steps before)
         -1))))
 
 (test

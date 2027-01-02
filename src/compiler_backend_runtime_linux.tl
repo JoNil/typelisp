@@ -72,14 +72,17 @@
         [null : i64 (mir_obj.mir-data-sink-begin-unit sink)]
         (mir_obj.mir-data-sink-push-align! sink 8)
         (cell! "__tl_null_arena")
-        (runtime_common.compiler-backend-runtime-null-arena-words! sink)
+        (runtime_common.compiler-backend-runtime-null-arena-words!
+          sink
+          "__tl_null_arena")
         (runtime_common.compiler-backend-runtime-end-data!
           sink
-          (ElfSectionedRodata "tl_null_arena")
+          (Named ".data.rel.ro.tl_null_arena" 1 3 "")
           null))
       (runtime_common.compiler-backend-runtime-emit-null-arena!
         sink
-        (and freestanding (not features.arena-debug))))
+        (and freestanding (not features.arena-debug))
+        (not freestanding)))
     (runtime_common.compiler-backend-runtime-emit-poison-data! sink features)))
 
 (define (compiler-backend-current-arena-load [dst : String]) : String
@@ -88,18 +91,12 @@
 (define (compiler-backend-current-arena-store [src : String]) : String
   (str_cat.str-cat "    movq " src ", %fs:tl_current_arena@tpoff\n"))
 
-;; Offset in an arena segment header of the bound an inline bump allocation
-;; must stay below: the segment's fixed end.
-(define (compiler-backend-runtime-usable-end-offset) : String
-  "24")
-
 (define (compiler-backend-runtime-fast-alloc-functions
   [size-reg : String]
   [next-reg : String]
   [profile : bool]) : String
   (runtime_common.compiler-backend-runtime-fast-alloc-functions
     (& (compiler-backend-current-arena-load "%r8"))
-    (& (compiler-backend-runtime-usable-end-offset))
     (& size-reg)
     (& next-reg)
     profile
@@ -132,10 +129,11 @@
     features
     member?))
 
-;; `tl_alloc` keeps only the ordinary bump inline. A shared or null arena, an
-;; exhausted segment and every `tl_alloc_aligned` call share
+;; `tl_alloc` bumps a private or shared segment that has room. A request above
+;; 2 GiB (below it, no sum of a cursor and a size can turn negative), the null
+;; arena, an exhausted segment and every `tl_alloc_aligned` call share
 ;; `.L_tl_alloc_slow`: arena in %r8, rounded payload in %rdi, alignment mask in
-;; %r11 (0 for `tl_alloc`); an exhausted private segment goes straight to
+;; %r11 (0 for `tl_alloc`); the null arena goes on to
 ;; `.L_tl_alloc_map`. It bumps the current segment by CAS (also correct for a
 ;; private arena); a full segment of a shared arena takes the 1/3
 ;; spinlock (%esi = 3 while held) and retries once before mapping. A new
@@ -143,8 +141,8 @@
 ;; is cleared last. A mapping is page aligned, so its first slot aligned to at
 ;; most 4096 bytes is past the 64-byte header at `mask & -64`. Profiling charges the payload to `total` and the claimed
 ;; bytes, padding included, to `live`.
-;; `.L_tl_arena_map_chunk` maps the segment: previous segment in %rdi (zero for
-;; the null arena), space needed in %rsi; it leaves the mapping in %rax and its
+;; `.L_tl_arena_map_chunk` maps the segment: previous segment in %rdi (its end is
+;; 0 for the null arena), space needed in %rsi; it leaves the mapping in %rax and its
 ;; page-rounded length in %rsi, and a failed or overflowing request aborts. The
 ;; implicit thread arena starts at its steady-state 64 MiB; explicit arenas
 ;; double their previous mapping, up to 64 MiB. fd -1 in %r8 is for
@@ -158,28 +156,29 @@
     "    .globl tl_alloc
     .type tl_alloc,@function
 tl_alloc:
+    cmpq $0x7fffffff, %rdi
+    ja .L_tl_alloc_large
+    addq $7, %rdi
+    andq $-8, %rdi
+    movq %fs:tl_current_arena@tpoff, %r8
+    movq 56(%r8), %r9
+    movq 16(%r9), %rax
+.L_tl_alloc_retry:
+    leaq (%rax,%rdi), %rcx
+"
+    (runtime_common.compiler-backend-runtime-bump
+      ".L_tl_alloc"
+      "%rcx"
+      ".L_tl_alloc_exhausted"
+      "%rdi"
+      profile
+      "")
+    ".L_tl_alloc_large:
     addq $7, %rdi
     jc .L_tl_alloc_abort
     andq $-8, %rdi
     movq %fs:tl_current_arena@tpoff, %r8
-    testq $1, 48(%r8)
-    jnz .L_tl_alloc_atomic
-    movq 56(%r8), %r9
-    movq 16(%r9), %rcx
-    movq %rcx, %rax
-    addq %rdi, %rcx
-    jc .L_tl_alloc_abort
-    cmpq 24(%r9), %rcx
-    ja .L_tl_alloc_new_arena
-    movq %rcx, 16(%r9)
-"
-    (runtime_common.compiler-backend-runtime-profile-alloc-account
-      "%rdi"
-      ".L_tl_alloc_profile_fast_done"
-      profile
-      "")
-    "    ret
-.L_tl_alloc_atomic:
+.L_tl_alloc_exhausted:
     xorl %r11d, %r11d
 .L_tl_alloc_slow:
     testb $16, 48(%r8)
@@ -197,7 +196,7 @@ tl_alloc:
     movq %rcx, %r10
     addq %rdi, %r10
     jc .L_tl_alloc_abort
-    cmpq 24(%r9), %r10
+    cmpq 8(%r9), %r10
     ja .L_tl_alloc_full
     lock cmpxchgq %r10, 16(%r9)
     jne .L_tl_alloc_cas
@@ -228,8 +227,6 @@ tl_alloc:
     je .L_tl_alloc_bump
     pause
     jmp .L_tl_alloc_lock
-.L_tl_alloc_new_arena:
-    xorl %r11d, %r11d
 .L_tl_alloc_map:
     leaq 64(%r11), %rsi
     addq %rdi, %rsi
@@ -238,12 +235,14 @@ tl_alloc:
     pushq %r11
     movq 56(%r8), %rdi
 .L_tl_arena_map_chunk:
-    testq %rdi, %rdi
+    movq 8(%rdi), %rcx
+    testq %rcx, %rcx
     jnz .L_tl_arena_map_grow
     cmpq $0x4000000, %rsi
     ja .L_tl_arena_map_round
     movl $0x4000000, %esi
 .L_tl_arena_mmap:
+    xorl %edi, %edi
     movl $3, %edx
     movl $0x22, %r10d
     movq $-1, %r8
@@ -278,9 +277,11 @@ tl_alloc:
     movl 48(%r8), %r9d
     andl $1, %r9d
     movq %r9, 48(%rax)
-    movq %rcx, 24(%rax)
-    leaq 64(%rax), %rcx
     movq %rcx, 8(%rax)
+    negq %r9
+    orq %rcx, %r9
+    movq %r9, 24(%rax)
+    leaq 64(%rax), %rcx
     andq $-64, %r11
     addq %r11, %rcx
     leaq (%rcx,%rdx), %rdi
@@ -289,7 +290,7 @@ tl_alloc:
     andb $-3, 48(%r8)
 "
     (if profile
-      "    subq 8(%rax), %rdi\n"
+      "    subq %rax, %rdi\n    subq $64, %rdi\n"
       "")
     (runtime_common.compiler-backend-runtime-profile-aligned-alloc-account
       "%rdx"
@@ -303,9 +304,7 @@ tl_alloc:
     ret
 .L_tl_arena_map_grow:
     movl $0x4000000, %eax
-    movq 24(%rdi), %rcx
     subq %rdi, %rcx
-    xorl %edi, %edi
     cmpq $0x2000000, %rcx
     jae .L_tl_arena_map_len
     leaq (%rcx,%rcx), %rax
@@ -381,11 +380,13 @@ tl_alloc_aligned:
         "")
       "    movq %rax, 56(%rax)
     leaq 64(%rax), %rcx
-    movq %rcx, 8(%rax)
     movq %rcx, 16(%rax)
     leaq (%rax,%rsi), %rcx
-    movq %rcx, 24(%rax)
+    movq %rcx, 8(%rax)
 "
+      (if atomic?
+        "    movq $-1, 24(%rax)\n"
+        "    movq %rcx, 24(%rax)\n")
       (compiler-backend-runtime-linux-register-root-hook arena-debug)
       "    ret
 ABORT:
@@ -415,14 +416,14 @@ ABORT:
     [poison : String
       "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
     je PFX_unmap
-    movq 8(CUR), %rdi
-    movq 24(CUR), %rcx
+    leaq 64(CUR), %rdi
+    movq 8(CUR), %rcx
     subq %rdi, %rcx
     jbe PFX_unmap
     movb $0xA5, %al
     rep stosb
 PFX_unmap:
-    movq 24(CUR), %rsi
+    movq 8(CUR), %rsi
     subq CUR, %rsi
     movq CUR, %rdi
 "]
@@ -451,7 +452,6 @@ PFX_unmap:
           (if (and destroy? (not retired?))
             (runtime_common.compiler-backend-runtime-arena-keep-spare
               "%rbx"
-              (& (compiler-backend-runtime-usable-end-offset))
               "0x40000"
               ".L_tl_arena_destroy_loop")
             "")
@@ -611,10 +611,10 @@ tl_region_reset:
     "    movq %r8, %r12
     movq 56(%r12), %r8
 .L_tl_region_reset_find:
-    movq 8(%r8), %r9
+    leaq 64(%r8), %r9
     cmpq %r9, %rbx
     jb .L_tl_region_reset_next
-    movq 24(%r8), %r9
+    movq 8(%r8), %r9
     cmpq %r9, %rbx
     jbe .L_tl_region_reset_found
 .L_tl_region_reset_next:
@@ -638,7 +638,7 @@ tl_region_reset:
       "")
     "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
     jne .L_tl_region_reset_drop_newer_poison
-    movq 24(%r9), %rsi
+    movq 8(%r9), %rsi
     subq %r9, %rsi
     movq %r9, %rdi
     movq $11, %rax
@@ -646,8 +646,8 @@ tl_region_reset:
     movq %r10, %r9
     jmp .L_tl_region_reset_drop_newer
 .L_tl_region_reset_drop_newer_poison:
-    movq 8(%r9), %rdi
-    movq 24(%r9), %rcx
+    leaq 64(%r9), %rdi
+    movq 8(%r9), %rcx
     subq %rdi, %rcx
     jbe .L_tl_region_reset_drop_newer_retire
     movb $0xA5, %al
@@ -729,270 +729,22 @@ tl_region_reset:
 
 "))
 
-;; `tl_memcpy` is memmove: it copies BACKWARD when the destination overlaps and
-;; sits above the source. `tl_mem_copy_fwd` is deliberately NOT that. It is the
-;; exact machine equivalent of the source-level forward byte loop
-;; `for (i = 0; i < n; i += 1) dst[i] = src[i]`, for EVERY argument triple,
-;; which is what licenses the copy_call rewrite (compiler_optimize.tl) to
-;; replace such a loop with a call to it without proving the ranges disjoint.
-;; The three cases:
-;;   * `dst <= src`  -- every read at src+k precedes the only write that could
-;;     clobber it (the write to dst+j = src+k lands at j = k + (src - dst) >= k,
-;;     and within a wide chunk all reads precede all writes), so the wide
-;;     forward copy is byte-for-byte the loop's result.
-;;   * `dst >= src + n` -- the ranges are disjoint; likewise exact.
-;;   * `src < dst < src + n` -- the loop PROPAGATES (it re-reads bytes it just
-;;     wrote), which neither a wide copy nor memmove reproduces. `rep movsb` is
-;;     forward and byte-granular, so it is that propagation exactly.
-;; A non-positive count writes nothing: `rep movsb` reads %rcx as UNSIGNED, so
-;; a negative count would run ~2^64 copies; the explicit `jle` is load-bearing.
-;; Arguments are SysV: %rdi = dst, %rsi = src, %rdx = count (bytes).
-;;
-;; `tl_mem_copy8_fwd` is the same helper one element width up: it is the exact
-;; machine equivalent of the forward EIGHT-BYTE loop
-;; `for (i = 0; i < n; i += 1) dst[i] = src[i]` over i64/u64 elements, and its
-;; count is SLOTS, not bytes (%rdx = slots; the window is 8*%rdx bytes wide).
-;; It is a separate symbol rather than `tl_mem_copy_fwd` with the byte count
-;; 8*n because the two disagree on exactly one case: when the ranges overlap
-;; in the propagating direction (`src < dst < src + 8n`) the source loop copies
-;; each EIGHT-BYTE element atomically, which a byte-granular forward copy does
-;; not reproduce unless `dst - src` happens to be a multiple of eight. So the
-;; wide `rep movsq` runs only on the two cases where reading ahead of the write
-;; cannot matter -- `dst <= src`, and disjoint -- and the propagating case gets
-;; a scalar eight-byte forward loop that IS the source loop, instruction for
-;; instruction. The scalar arm also keeps the helper independent of whether
-;; `rep movsq` preserves element granularity under fast-string operation, which
-;; the architecture does not promise for overlapping regions.
-;; Arguments are SysV: %rdi = dst, %rsi = src, %rdx = count (8-byte slots).
-;;
-;; For tl_memcpy/tl_memcpy_fresh, the 1-byte shortcut avoids dispatch overhead
-;; for text-buffer appends, `>64 B` bulk copies use `rep movsq` (`1.00 Ir/8B`,
-;; zero loop branches) plus an overlap-safe 8-byte tail pre-loaded from
-;; `-8(%rsi,%rdx)` before `rep movsq` so `dst <= src` overlap with
-;; `src - dst < 8` never re-reads overwritten bytes and `rep movsb` startup
-;; latency is avoided. `src < dst < src+n` keeps the exact overlap-safe backward
-;; path (`dst == src` returns immediately). Counts `<=64 B` dispatch into size
-;; classes that load their entire source before the first store, preserving
-;; memmove semantics. Zero touches neither pointer. Only SysV caller-saved GPRs
-;; and XMM0..3 are used. The forward-loop helpers retain their separate
-;; propagation semantics.
-(define (compiler-backend-runtime-memcpy-functions) : String
-  "    .globl tl_memcpy
-    .type tl_memcpy,@function
-tl_memcpy:
-    cmpq $1, %rdx
-    je .Ltl_memcpy_one
-    movq %rdx, %rcx
-    cmpq $64, %rcx
-    jbe .Ltl_memcpy_small
-    movq %rdi, %rax
-    subq %rsi, %rax
-    cmpq %rcx, %rax
-    jb .Ltl_memcpy_overlap
-.Ltl_memcpy_fwd_bulk:
-    movq -8(%rsi,%rdx), %r8
-    leaq -8(%rdi,%rdx), %r9
-    shrq $3, %rcx
-    rep movsq
-    movq %r8, (%r9)
-    ret
-.Ltl_memcpy_overlap:
-    testq %rax, %rax
-    je .Ltl_memcpy_small_done
-    leaq -1(%rdi,%rcx), %rdi
-    leaq -1(%rsi,%rcx), %rsi
-    std
-    rep movsb
-    cld
-    ret
-.Ltl_memcpy_small:
-    cmpq $16, %rcx
-    ja .Ltl_memcpy_above_16
-    cmpq $8, %rcx
-    jae .Ltl_memcpy_small_16
-    cmpq $4, %rcx
-    jae .Ltl_memcpy_small_8
-    cmpq $2, %rcx
-    jae .Ltl_memcpy_small_4
-    testq %rcx, %rcx
-    je .Ltl_memcpy_small_done
-.Ltl_memcpy_one:
-    movzbl (%rsi), %eax
-    movb %al, (%rdi)
-.Ltl_memcpy_small_done:
-    ret
-.Ltl_memcpy_small_4:
-    movzwl (%rsi), %eax
-    movzwl -2(%rsi,%rcx), %edx
-    movw %ax, (%rdi)
-    movw %dx, -2(%rdi,%rcx)
-    ret
-.Ltl_memcpy_small_8:
-    movl (%rsi), %eax
-    movl -4(%rsi,%rcx), %edx
-    movl %eax, (%rdi)
-    movl %edx, -4(%rdi,%rcx)
-    ret
-.Ltl_memcpy_small_16:
-    movq (%rsi), %rax
-    movq -8(%rsi,%rcx), %rdx
-    movq %rax, (%rdi)
-    movq %rdx, -8(%rdi,%rcx)
-    ret
-.Ltl_memcpy_small_32:
-    movups (%rsi), %xmm0
-    movups -16(%rsi,%rcx), %xmm1
-    movups %xmm0, (%rdi)
-    movups %xmm1, -16(%rdi,%rcx)
-    ret
-.Ltl_memcpy_above_16:
-    cmpq $32, %rcx
-    jbe .Ltl_memcpy_small_32
-    movups (%rsi), %xmm0
-    movups 16(%rsi), %xmm1
-    movups -32(%rsi,%rcx), %xmm2
-    movups -16(%rsi,%rcx), %xmm3
-    movups %xmm0, (%rdi)
-    movups %xmm1, 16(%rdi)
-    movups %xmm2, -32(%rdi,%rcx)
-    movups %xmm3, -16(%rdi,%rcx)
-    ret
-    .size tl_memcpy, . - tl_memcpy
-    .globl tl_memcpy_fresh
-    .type tl_memcpy_fresh,@function
-tl_memcpy_fresh:
-    cmpq $1, %rdx
-    je .Ltl_memcpy_one
-    movq %rdx, %rcx
-    cmpq $64, %rcx
-    jbe .Ltl_memcpy_small
-    jmp .Ltl_memcpy_fwd_bulk
-.Ltl_memcpy_fwd:
-    cmpq $8, %rcx
-    jae .Ltl_memcpy_fwd_bulk
-    rep movsb
-    ret
-    .size tl_memcpy_fresh, . - tl_memcpy_fresh
-")
-
-(define (compiler-backend-runtime-copy-fwd-functions) : String
-  "    .globl tl_mem_copy_fwd
-    .type tl_mem_copy_fwd,@function
-tl_mem_copy_fwd:
-    testq %rdx, %rdx
-    jle .Ltl_mem_copy_fwd_done
-    movq %rdx, %rcx
-    cmpq %rsi, %rdi
-    jbe .Ltl_memcpy_fwd
-    movq %rsi, %rax
-    addq %rdx, %rax
-    cmpq %rax, %rdi
-    jae .Ltl_memcpy_fwd
-    rep movsb
-.Ltl_mem_copy_fwd_done:
-    ret
-    .size tl_mem_copy_fwd, . - tl_mem_copy_fwd
-")
-
-(define (compiler-backend-runtime-copy8-fwd-functions) : String
-  "    .globl tl_mem_copy8_fwd
-    .type tl_mem_copy8_fwd,@function
-tl_mem_copy8_fwd:
-    testq %rdx, %rdx
-    jle .Ltl_mem_copy8_fwd_done
-    movq %rdx, %rcx
-    cmpq %rsi, %rdi
-    jbe .Ltl_mem_copy8_fwd_wide
-    leaq (%rsi,%rdx,8), %rax
-    cmpq %rax, %rdi
-    jae .Ltl_mem_copy8_fwd_wide
-.Ltl_mem_copy8_fwd_loop:
-    movq (%rsi), %rax
-    movq %rax, (%rdi)
-    addq $8, %rsi
-    addq $8, %rdi
-    subq $1, %rcx
-    jne .Ltl_mem_copy8_fwd_loop
-    ret
-.Ltl_mem_copy8_fwd_wide:
-    rep movsq
-.Ltl_mem_copy8_fwd_done:
-    ret
-    .size tl_mem_copy8_fwd, . - tl_mem_copy8_fwd
-")
-
-(define (compiler-backend-runtime-memchr-functions) : String
-  (str_cat.str-cat
-    "    .globl tl_memchr
-    .type tl_memchr,@function
-"
-    (runtime_common.compiler-backend-runtime-memchr-body "%rdi" "%rsi" "%dl")
-    "    .size tl_memchr, . - tl_memchr
-"))
-
-(define (compiler-backend-runtime-mem-fill8-functions) : String
-  (runtime_common.compiler-backend-runtime-mem-fill8-body true))
-
-(define (compiler-backend-runtime-array-zero-functions) : String
-  (runtime_common.compiler-backend-runtime-array-zero-body
-    true
-    "    movq %fs:tl_current_arena@tpoff, %r8\n"))
-
-(define (compiler-backend-runtime-tlci-entry-functions) : String
-  "    .globl tl_tlci_call_image_entry
-    .type tl_tlci_call_image_entry,@function
-tl_tlci_call_image_entry:
-    movq %rdi, %rax
-    movq %rsi, %rdi
-    movq %rdx, %rsi
-    subq $8, %rsp
-    call *%rax
-    addq $8, %rsp
-    ret
-    .size tl_tlci_call_image_entry, . - tl_tlci_call_image_entry
-
-")
-
-(define (compiler-backend-runtime-tlci-macro-entry-functions) : String
-  "    .globl tl_tlci_call_macro_entry
-    .type tl_tlci_call_macro_entry,@function
-tl_tlci_call_macro_entry:
-    movq %rdi, %rax
-    movq %rsi, %rdi
-    movq %rdx, %rsi
-    movq %rcx, %rdx
-    movq %r8, %rcx
-    movq %r9, %r8
-    movq 8(%rsp), %r9
-    subq $8, %rsp
-    call *%rax
-    addq $8, %rsp
-    ret
-    .size tl_tlci_call_macro_entry, . - tl_tlci_call_macro_entry
-
-")
-
 ;; `tl_alloc_tail(end, delta)` (see runtime_common). A segment's usable end is
 ;; its fixed end, so a claim past it fails and the caller copies into a fresh
 ;; segment.
 (define (compiler-backend-runtime-linux-alloc-tail-functions [profile : bool]) : String
   (runtime_common.compiler-backend-runtime-alloc-tail-function
     (& (compiler-backend-current-arena-load "%r8"))
-    (& (compiler-backend-runtime-usable-end-offset))
-    (& "%rdi")
-    (& "%rsi")
+    "%rdi"
+    "%rsi"
     true
     profile
-    (& ".L_tl_alloc_tail_fail")
     ""))
 
 ;; `tl_alloc_zeroed(bytes)`: the backend fuses an allocation and its zero fill
-;; into this one entry. An exhausted segment tail-jumps into `tl_alloc`'s
-;; new-segment path: its buffer comes from a fresh, zero-filled mapping, so it
-;; needs no fill. A shared or null arena calls `tl_alloc`'s slow path, keeping
-;; the byte count on the stack (which also keeps that entry at `tl_alloc`'s
-;; stack alignment), and then clears the buffer or skips a virgin segment like
-;; `tl_array_zero`.
+;; into this one entry. Its slow path calls `tl_alloc`, keeping the byte count on
+;; the stack (which also keeps that entry at `tl_alloc`'s stack alignment), and
+;; then clears the buffer or skips a virgin segment like `tl_array_zero`.
 (define (compiler-backend-runtime-linux-alloc-zeroed-functions [profile : bool]) : String
   (str_cat.str-cat
     "    .globl tl_alloc_zeroed
@@ -1000,18 +752,14 @@ tl_tlci_call_macro_entry:
 "
     (runtime_common.compiler-backend-runtime-alloc-zeroed-function
       (& (compiler-backend-current-arena-load "%r8"))
-      (& (compiler-backend-runtime-usable-end-offset))
       (& "%rdi")
       false
       profile
       false
-      (& ".L_tl_alloc_abort")
-      (& ".L_tl_alloc_zeroed_atomic")
-      (& ".L_tl_alloc_new_arena")
       (str_cat.str-cat
-        ".L_tl_alloc_zeroed_atomic:
+        ".L_tl_alloc_zeroed_slow:
     pushq %rdx
-    call .L_tl_alloc_atomic
+    call tl_alloc
     popq %rdx
 "
         (compiler-backend-current-arena-load "%r9")
@@ -1077,41 +825,11 @@ tl_alloc_zeroed:
       (runtime_common.compiler-backend-runtime-arena-debug-text? arena-debug)]
     (str_cat.str-cat
       (compiler-backend-runtime-bundle
-        closed
-        (compiler-backend-runtime-memcpy-functions))
-      (if (runtime_common.compiler-backend-runtime-features-leaf? features 4)
-        (compiler-backend-runtime-copy-fwd-functions)
-        "")
-      (if (runtime_common.compiler-backend-runtime-features-leaf? features 8)
-        (compiler-backend-runtime-copy8-fwd-functions)
-        "")
-      (if (runtime_common.compiler-backend-runtime-features-leaf? features 1)
-        (compiler-backend-runtime-memchr-functions)
-        "")
-      (compiler-backend-runtime-bundle
-        closed
-        (compiler-backend-runtime-array-zero-functions))
-      (if (runtime_common.compiler-backend-runtime-features-leaf? features 16)
-        (compiler-backend-runtime-mem-fill8-functions)
-        "")
-      (if (runtime_common.compiler-backend-runtime-features-leaf? features 2)
-        (compiler-backend-runtime-tlci-entry-functions)
-        "")
-      (if features.tlci-macro-entry
-        (compiler-backend-runtime-tlci-macro-entry-functions)
-        "")
-      (compiler-backend-runtime-bundle
         (and plain? (not sanitize?))
         (if sanitize?
           (sanitize.runtime-sanitize-linux-arena
             (compiler-backend-runtime-linux-arena-functions profile debug-text))
           (compiler-backend-runtime-linux-arena-functions profile debug-text)))
-      (if profile
-        (runtime_common.compiler-backend-runtime-profile-functions false)
-        "")
-      (if features.startup-profile
-        (runtime_common.compiler-backend-runtime-startup-profile-functions true)
-        "")
       (if features.alloc
         (compiler-backend-runtime-bundle
           plain?

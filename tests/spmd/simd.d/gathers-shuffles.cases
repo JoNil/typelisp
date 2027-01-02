@@ -26,6 +26,15 @@ match ^[[:space:]]+vpbroadcastd [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,4\), %ymm
 contains vaddps
 not-match vp?gather
 
+# An offset for each lane.
+case gather-reduce-lane-offsets
+source benchmarks/ispc/perfbench_gathers/bench.tl
+mode avx2 avx512
+in fn _tl_bench_gathers
+match ^[[:space:]]+vpbroadcastd [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,4\), %ymm
+contains vaddps
+not-match vp?gather
+
 # Gather safety is a runtime property: a full gang with several invalid active
 # lanes takes the ordinary bounds abort in every mode, because each
 # lane's index is checked, in lane order, before that lane is loaded.

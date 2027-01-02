@@ -7,7 +7,7 @@ ubound_self_call_mid_abort|all|0,1,2|tests/integration/ubound_self_loop_call.tl|
 ubound_self_call_negative_abort|all|0,1,2|tests/integration/ubound_self_loop_call.tl|134|-|2 2 2 -1 1|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:22:52: array index out of bounds: index=-1 length=2\n
 ubound_self_call_zero|all|0,1,2|tests/integration/ubound_self_loop_call.tl|42|0\n|0 0 2 1 0|stdlib/io.tl stdlib/string.tl|-
 ubound_self_call_negative_bound|all|0,1,2|tests/integration/ubound_self_loop_call.tl|42|0\n|0 -1 2 1 0|stdlib/io.tl stdlib/string.tl|-
-ubound_self_call_division|all|0,1,2|tests/integration/ubound_self_loop_call.tl|135|-|3 2 2 1 0|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:13:8: integer division or remainder error: dividend=2 divisor=0\n
+ubound_self_call_division|all|0,1,2|tests/integration/ubound_self_loop_call.tl|135|-|3 2 2 1 0|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:13:5: integer division or remainder error: dividend=2 divisor=0\n
 ubound_entry_inbounds|all|0,1,2|tests/integration/ubound_entry_location.tl|42|2\n|3 3 1 1|stdlib/io.tl stdlib/string.tl|-
 ubound_entry_first_abort|all|0,1,2|tests/integration/ubound_entry_location.tl|134|-|0 1 1 0|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:17:53: array index out of bounds: index=0 length=0\n
 ubound_entry_mid_abort|all|0,1,2|tests/integration/ubound_entry_location.tl|134|-|2 3 1 1|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:17:53: array index out of bounds: index=2 length=2\n
@@ -19,7 +19,7 @@ invariant_loop_call_negative|all|0,2|tests/integration/invariant_loop_call.tl|0|
 invariant_loop_call_zero|all|0,2|tests/integration/invariant_loop_call.tl|0|0\n|1|-|stage-stdlib
 invariant_loop_call_skipped|all|0,2|tests/integration/invariant_loop_call.tl|0|5\n|2|-|stage-stdlib
 invariant_loop_call_delayed|all|0,2|tests/integration/invariant_loop_call.tl|0|59\n|3|-|stage-stdlib
-invariant_loop_call_division|all|0,2|tests/integration/invariant_loop_call.tl|135|-|4|-|stage-stdlib+expected-stderr:tl: $SRC:15:10: integer division or remainder error: dividend=36 divisor=0\n
+invariant_loop_call_division|all|0,2|tests/integration/invariant_loop_call.tl|135|-|4|-|stage-stdlib+expected-stderr:tl: $SRC:15:7: integer division or remainder error: dividend=36 divisor=0\n
 invariant_loop_call_trap_order|all|0,2|tests/integration/invariant_loop_call.tl|129|-|5|-|stage-stdlib+expected-stderr:tl: $SRC:29:32: shift count out of range: count=-1 width=64\n
 invariant_loop_call_write|all|0,2|tests/integration/invariant_loop_call.tl|0|190\n|6|-|stage-stdlib
 invariant_loop_call_nested|all|0,2|tests/integration/invariant_loop_call.tl|0|438\n|7|-|stage-stdlib
@@ -115,7 +115,7 @@ range_loop_shapes_fields_abort|all|-,2|tests/integration/range_loop_shapes.tl|13
 range_loop_shapes_advance_first_abort|all|-,2|tests/integration/range_loop_shapes.tl|134|-|16 3|stdlib/io.tl stdlib/iterator.tl stdlib/string.tl|expected-stderr:tl: $SRC:116:48: array index out of bounds: index=16 length=16\n
 guarded_loop_call|all|0,2|tests/integration/guarded_loop_call.tl|0|0 0 37 78957 5040933774284876412\n|-|-|stage-stdlib
 invariant_call_sum|all|0,2,1|tests/integration/invariant_call_sum.tl|0|-6073119532877662048 7 9 171 192 132\n|-|-|stage-stdlib
-invariant_call_sum_trap|all|0,1,2|tests/integration/invariant_call_sum.tl|135|-|trap|-|stage-stdlib+expected-stderr:tl: $SRC:12:10: integer division or remainder error: dividend=44 divisor=0\n
+invariant_call_sum_trap|all|0,1,2|tests/integration/invariant_call_sum.tl|135|-|trap|-|stage-stdlib+expected-stderr:tl: $SRC:12:7: integer division or remainder error: dividend=44 divisor=0\n
 guarded_call_div_first|all|0,1,2|tests/integration/guarded_loop_call_traps.tl|135|-|0 0|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:21:17: integer division or remainder error: dividend=60 divisor=0\n
 guarded_call_div_later|all|0,1,2|tests/integration/guarded_loop_call_traps.tl|135|-|0 3|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:21:17: integer division or remainder error: dividend=60 divisor=0\n
 guarded_call_rem_first|all|0,1,2|tests/integration/guarded_loop_call_traps.tl|135|-|1 0|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:31:18: integer division or remainder error: dividend=60 divisor=0\n

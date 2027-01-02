@@ -3,6 +3,8 @@
 (import compiler_assemble_windows_x64 as win_asm)
 (import compiler_backend_debug_tables as be_debug)
 (import compiler_backend_state as state)
+(import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_print as mir_print)
 (import linker_coff_object_reader as coff)
 (import linker_elf_object_reader as reader)
 (import linker_elf_static as elf)
@@ -29,13 +31,17 @@
         (state.CompilerBackendTarget.Windows)
         (state.CompilerBackendTarget.Linux))]
     [rows (text_buf.empty)]
+    [sink (mir_obj.mir-data-sink-new windows? false)]
+    (be_debug.compiler-backend-emit-abort-bounds! sink target false)
     (for [i (iterator.range 0 count)]
       (text_buf.append!
         rows
         "    .tl_abort_row f, .L_tl_abort_site_a, .L_tl_abort_path_l1_A, \"A\", 8194, tl_shift_abort_at\n    .tl_abort_row f, .L_tl_abort_site_b, .L_tl_abort_path_l1_A, \"A\", 4097, tl_shift_abort_at\n"))
-    (cat.str-cat
-      (be_debug.compiler-backend-abort-table-prefix target false false)
-      "    .text
+    (let
+      [text
+        (cat.str-cat
+          (be_debug.compiler-backend-abort-table-prefix target false false)
+          "    .text
     .globl _tl_start
 _tl_start:
     jmp .Lrun
@@ -48,15 +54,15 @@ _tl_start:
     ud2
 .Lrun:
 "
-      (if windows?
-        "    subq $40, %rsp\n    movq $-1, %rdx\n    movl $64, %r8d\n    movl $1, %r9d\n"
-        "    call .Lleaf\n    ud2\n.Lleaf:\n    movq $-1, %rsi\n    movl $64, %edx\n    movl $1, %ecx\n")
-      "    call .L_tl_abort_tl_shift_abort_at
+          (if windows?
+            "    subq $40, %rsp\n    movq $-1, %rdx\n    movl $64, %r8d\n    movl $1, %r9d\n"
+            "    call .Lleaf\n    ud2\n.Lleaf:\n    movq $-1, %rsi\n    movl $64, %edx\n    movl $1, %ecx\n")
+          "    call .L_tl_abort_tl_shift_abort_at
 .L_tl_abort_site_hit:
     ud2
 "
-      (text_buf.render rows)
-      "    .tl_abort_row f, .L_tl_abort_site_hit, .L_tl_abort_path_l1_A, \"A\", 4294963327, tl_shift_abort_at
+          (text_buf.render rows)
+          "    .tl_abort_row f, .L_tl_abort_site_hit, .L_tl_abort_path_l1_A, \"A\", 4294963327, tl_shift_abort_at
     .tl_abort_row f, .L_tl_abort_site_hit, .L_tl_abort_path_l1_A, \"A\", 0, tl_shift_abort_at
 tl_shift_abort_at:
     movq %rsp, %rax
@@ -64,10 +70,10 @@ tl_shift_abort_at:
     cmpl $8, %eax
     jne .Lbad
 "
-      (if windows?
-        "    cmpq $-1, %rdx\n    jne .Lbad\n    cmpq $64, %r8\n    jne .Lbad\n    cmpq $1, %r9\n    jne .Lbad\n    movq %rcx, %rax\n"
-        "    cmpq $-1, %rsi\n    jne .Lbad\n    cmpq $64, %rdx\n    jne .Lbad\n    cmpq $1, %rcx\n    jne .Lbad\n    movq %rdi, %rax\n")
-      "    cmpq $1048575, 16(%rax)
+          (if windows?
+            "    cmpq $-1, %rdx\n    jne .Lbad\n    cmpq $64, %r8\n    jne .Lbad\n    cmpq $1, %r9\n    jne .Lbad\n    movq %rcx, %rax\n"
+            "    cmpq $-1, %rsi\n    jne .Lbad\n    cmpq $64, %rdx\n    jne .Lbad\n    cmpq $1, %rcx\n    jne .Lbad\n    movq %rdi, %rax\n")
+          "    cmpq $1048575, 16(%rax)
     jne .Lbad
     cmpq $127, 24(%rax)
     jne .Lbad
@@ -82,17 +88,21 @@ tl_shift_abort_at:
     movl $1, %eax
 .Lexit:
 "
-      (if windows?
-        "    movl %eax, %ecx\n    subq $40, %rsp\n    call ExitProcess\n"
-        "    movl %eax, %edi\n    movl $60, %eax\n    syscall\n")
-      (be_debug.compiler-backend-abort-table-trailer
-        target
-        false
-        1
-        4
-        false
-        false
-        compact?))))
+          (if windows?
+            "    movl %eax, %ecx\n    subq $40, %rsp\n    call ExitProcess\n"
+            "    movl %eax, %edi\n    movl $60, %eax\n    syscall\n")
+          (be_debug.compiler-backend-abort-table-trailer
+            target
+            false
+            4
+            false
+            false
+            compact?))]
+      (mir_print.mir-object-unit-print-asm
+        (&
+          (mir_obj.mir-data-sink-finish
+            sink
+            (text_buf.append (text_buf.empty) text)))))))
 
 (define (object [windows? : bool] [source : (& str)]) : String
   (if windows?

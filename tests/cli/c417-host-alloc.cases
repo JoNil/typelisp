@@ -50,7 +50,7 @@ file main.c
 typedef long long (*export)(long long);
 long long c417_plain(long long), c417_reset(long long), c417_used_reset(long long),
     c417_scratch(long long), c417_arena(long long), c417_panic(long long), c417_bounds(long long);
-extern unsigned char __tl_null_arena[64];
+extern long long __tl_null_arena[8];
 static const struct { const char *name; export call; } exports[] = {
     {"plain", c417_plain}, {"reset", c417_reset}, {"used-reset", c417_used_reset},
     {"scratch", c417_scratch}, {"arena", c417_arena}, {"panic", c417_panic}, {"bounds", c417_bounds}};
@@ -74,14 +74,15 @@ int main(int argc, char **argv) {
     int threads = atoi(argv[2]);
     pthread_t thread[32];
     (void)argc;
-    if (!strcmp(argv[1], "poke")) { *(volatile unsigned char *)&__tl_null_arena[48] = 0; return 2; }
+    if (!strcmp(argv[1], "poke")) { *(volatile long long *)&__tl_null_arena[6] = 0; return 2; }
     for (unsigned i = 0; i < sizeof exports / sizeof *exports; i++)
         if (!strcmp(argv[1], exports[i].name)) call = exports[i].call;
     if (!read_only()) return 3;
     if (!threads) use((void *)1234L);
     for (int i = 0; i < threads; i++) if (pthread_create(&thread[i], 0, use, (void *)(1000L + i))) return 4;
     for (int i = 0; i < threads; i++) pthread_join(thread[i], 0);
-    for (int i = 0; i < 64; i++) if (__tl_null_arena[i] != (i == 48 ? 17 : 0)) return 5;
+    for (int i = 0; i < 8; i++)
+        if (__tl_null_arena[i] != (i == 3 ? -1 : i == 6 ? 17 : i == 7 ? (long long)__tl_null_arena : 0)) return 5;
     return wrong ? 6 : 42;
 }
 end-file

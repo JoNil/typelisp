@@ -1,0 +1,32 @@
+# Safety corpus cases: macro-introduced local binders in thread spawn and
+# lambda capture checks keep hygienic key identity (#13503).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_spawn_captures_box_reject|check-fail|tests/safety/macro_spawn_captures/macro_box_reject.tl|-|error[E0217]: typecheck: spawn cannot capture `b` of type (Box i64); owned heap storage needs a static/program or spanning atomic owner proof
+macro_spawn_captures_ordinary_arena_reject|check-fail|tests/safety/macro_spawn_captures/macro_ordinary_arena_reject.tl|-|error[E0217]: typecheck: spawn cannot capture ordinary arena handle `a`; use arena-make-atomic for a spanning owner
+macro_spawn_captures_raw_ptr_reject|check-fail|tests/safety/macro_spawn_captures/macro_raw_ptr_reject.tl|-|error[E0217]: typecheck: spawn cannot capture `p` of type (Ptr i64); raw pointers cannot cross thread boundaries in safe code
+macro_spawn_captures_string_reject|check-fail|tests/safety/macro_spawn_captures/macro_string_reject.tl|-|error[E0217]: typecheck: spawn cannot capture `s` of type String; owned heap storage needs a static/program or spanning atomic owner proof
+macro_spawn_captures_vec_reject|check-fail|tests/safety/macro_spawn_captures/macro_vec_reject.tl|-|error[E0217]: typecheck: spawn-i64-vec cannot capture `items` of type stdlib.vector.generated.i64/Vec; owned heap storage needs a static/program or spanning atomic owner proof
+macro_spawn_captures_match_reject|check-fail|tests/safety/macro_spawn_captures/macro_match_reject.tl|-|error[E0217]: typecheck: spawn cannot capture `p` of type (Ptr i64); raw pointers cannot cross thread boundaries in safe code
+macro_spawn_captures_with_cleanup_reject|check-fail|tests/safety/macro_spawn_captures/macro_with_cleanup_reject.tl|-|error[E0211]: typecheck: lambda cannot capture cleanup-required resource; resource value would escape
+macro_spawn_captures_with_ordinary_arena_reject|check-fail|tests/safety/macro_spawn_captures/macro_with_ordinary_arena_reject.tl|-|error[E0205]: typecheck: lambda cannot capture immutable reference; reference value would escape lexical scope
+macro_spawn_captures_nested_reject|check-fail|tests/safety/macro_spawn_captures/macro_nested_reject.tl|-|error[E0217]: typecheck: spawn cannot capture `p` of type (Ptr i64); raw pointers cannot cross thread boundaries in safe code
+macro_spawn_captures_mutation_set_reject|check-fail|tests/safety/macro_spawn_captures/macro_mutation_set_reject.tl|-|error[E0217]: typecheck: spawn lambda cannot assign captured binding
+macro_spawn_captures_mutation_replace_reject|check-fail|tests/safety/macro_spawn_captures/macro_mutation_replace_reject.tl|-|error[E0217]: typecheck: spawn lambda cannot assign captured binding
+macro_spawn_captures_shadow_caller_ptr_reject|check-fail|tests/safety/macro_spawn_captures/macro_shadow_caller_ptr_reject.tl|-|error[E0217]: typecheck: spawn cannot capture `x` of type (Ptr i64); raw pointers cannot cross thread boundaries in safe code
+macro_spawn_captures_shadow_macro_ptr_reject|check-fail|tests/safety/macro_spawn_captures/macro_shadow_macro_ptr_reject.tl|-|error[E0217]: typecheck: spawn cannot capture `x` of type (Ptr i64); raw pointers cannot cross thread boundaries in safe code
+macro_spawn_captures_atomic_unjoined_destroy_reject|check-fail|tests/safety/macro_spawn_captures/macro_atomic_unjoined_destroy_reject.tl|-|error[E0212]: typecheck: arena.destroy-safe!/rewind-safe! requires atomic arena user `h` to be joined or released before invalidating `a`
+macro_spawn_captures_lambda_ref_param_shadow_reject|check-fail|tests/safety/macro_spawn_captures/macro_lambda_ref_param_shadow_reject.tl|-|error[E0205]: typecheck: lambda cannot capture immutable reference; reference value would escape lexical scope
+macro_spawn_captures_ordinary_arena_alias_reject|check-fail|tests/safety/macro_spawn_captures/macro_ordinary_arena_alias_reject.tl|-|error[E0208]: typecheck: use of moved value `s`
+macro_spawn_captures_atomic_arena_alias_destroy_reject|check-fail|tests/safety/macro_spawn_captures/macro_atomic_arena_alias_destroy_reject.tl|-|error[E0212]: typecheck: arena.destroy-safe!/rewind-safe! requires atomic arena user `h` to be joined or released before invalidating `b`
+macro_spawn_captures_cross_module_ordinary_arena_alias_reject|check-fail|tests/safety/macro_spawn_captures/macro_cross_module_ordinary_arena_alias_reject.tl|tests/safety/macro_spawn_captures/macro_arena_provider.tl|error[E0208]: typecheck: use of moved value `s`
+macro_spawn_captures_cross_module_atomic_destroy_reject|check-fail|tests/safety/macro_spawn_captures/macro_cross_module_atomic_destroy_reject.tl|tests/safety/macro_spawn_captures/macro_arena_provider.tl|error[E0212]: typecheck: arena.destroy-safe!/rewind-safe! requires atomic arena user `h` to be joined or released before invalidating `b`
+macro_spawn_captures_let_closure_ref_escape_reject|check-fail|tests/safety/macro_spawn_captures/macro_let_closure_ref_escape_reject.tl|-|error[E0205]: typecheck: reference-capturing closure value would escape lexical scope
+macro_spawn_captures_let_closure_consuming_escape_reject|check-fail|tests/safety/macro_spawn_captures/macro_let_closure_consuming_escape_reject.tl|-|error[E0211]: typecheck: closure capability would be erased by escaping the direct local binding
+macro_spawn_captures_sendable_i64_ok|run-exit|tests/safety/macro_spawn_captures/macro_sendable_i64_ok.tl|42|-
+macro_spawn_captures_atomic_arena_ok|run-exit|tests/safety/macro_spawn_captures/macro_atomic_arena_ok.tl|42|-
+macro_spawn_captures_shadow_safe_ok|run-exit|tests/safety/macro_spawn_captures/macro_shadow_safe_ok.tl|42|-
+macro_spawn_captures_lambda_ref_shadow_ok|run-exit|tests/safety/macro_spawn_captures/macro_lambda_ref_shadow_ok.tl|42|-
+macro_spawn_captures_ordinary_arena_alias_ok|run-exit|tests/safety/macro_spawn_captures/macro_ordinary_arena_alias_ok.tl|42|-
+macro_spawn_captures_cross_module_atomic_ok|run-exit|tests/safety/macro_spawn_captures/macro_cross_module_atomic_ok.tl|42|-
+macro_spawn_captures_let_closure_ref_shadow_ok|run-exit|tests/safety/macro_spawn_captures/macro_let_closure_ref_shadow_ok.tl|42|-

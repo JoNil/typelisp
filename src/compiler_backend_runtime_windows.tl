@@ -2,6 +2,7 @@
 (import compiler_abi as abi)
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_sanitize as sanitize)
+(import compiler_x64_mir_helpers as helpers)
 (import compiler_x64_mir_object as mir_obj)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
@@ -13,18 +14,12 @@
 (define (compiler-backend-current-arena-store [src : String]) : String
   (str_cat.str-cat "    movq " src ", %gs:0x28\n"))
 
-;; Offset in an arena segment header of the bound an inline bump allocation
-;; must stay below: the end of the committed part of the segment.
-(define (compiler-backend-runtime-usable-end-offset) : String
-  "64")
-
 (define (compiler-backend-runtime-fast-alloc-functions
   [size-reg : String]
   [next-reg : String]
   [profile : bool]) : String
   (runtime_common.compiler-backend-runtime-fast-alloc-functions
     (& (compiler-backend-current-arena-load "%r8"))
-    (& (compiler-backend-runtime-usable-end-offset))
     (& size-reg)
     (& next-reg)
     profile
@@ -53,7 +48,8 @@
     member?)
   (runtime_common.compiler-backend-runtime-emit-null-arena!
     sink
-    (and freestanding (not features.arena-debug)))
+    (and freestanding (not features.arena-debug))
+    false)
   (runtime_common.compiler-backend-runtime-emit-message!
     sink
     ".L_tl_main_stack_reservation_msg"
@@ -365,13 +361,15 @@ _tl_start:
 "
       "")
     "    call tl_setup_argv
+    leaq .L_tl_null_arena(%rip), %rax
 "
     (if init-null-arena
-      "    movb $17, .L_tl_null_arena+48(%rip)
+      "    movq $-1, 24(%rax)
+    movb $17, 48(%rax)
+    movq %rax, 56(%rax)
 "
       "")
-    "    leaq .L_tl_null_arena(%rip), %rax
-    movq %rax, %gs:0x28
+    "    movq %rax, %gs:0x28
 "
     (if profile
       "    call TlsAlloc
@@ -499,7 +497,7 @@ tl_boot_pool:
     xchgq %rbx, .L_tl_arena_spare(%rip)
     testq %rbx, %rbx
     jz .L_tl_arena_make_win_map
-    movq 24(%rbx), %rsi
+    movq 8(%rbx), %rsi
     subq %rbx, %rsi
     movq %rsi, 40(%rsp)
     jmp .L_tl_arena_make_win_ready
@@ -531,17 +529,20 @@ PREFIX_ready:
         "    movq $0, 48(%rbx)\n")
       "    movq %rbx, 56(%rbx)
     leaq 72(%rbx), %rcx
-    movq %rcx, 8(%rbx)
     movq %rcx, 16(%rbx)
     movq %rbx, %rsi
     addq $0x400000, %rsi
     movq %rsi, 64(%rbx)
-    movq %rbx, %rcx
+"
+      (if atomic?
+        "    movq $-1, 24(%rbx)\n"
+        "    movq %rsi, 24(%rbx)\n")
+      "    movq %rbx, %rcx
 "
       (if atomic?
         "    addq $0x4000000, %rcx\n"
         "    addq 40(%rsp), %rcx\n")
-      "    movq %rcx, 24(%rbx)\n"
+      "    movq %rcx, 8(%rbx)\n"
       (if arena-debug
         "    movq %rbx, %rcx
     call .L_tl_arena_debug_register_root
@@ -681,7 +682,6 @@ tl_arena_destroy:
       ".L_tl_arena_destroy_win_profile_done")
     (runtime_common.compiler-backend-runtime-arena-keep-spare
       "%rsi"
-      (& (compiler-backend-runtime-usable-end-offset))
       "0x400000"
       ".L_tl_arena_destroy_win_loop")
     "    movq %rsi, %rcx
@@ -958,12 +958,6 @@ UNLOCK    movq $1, %rdx
         ".L_tl_alloc_profile_win_fast_done"
         profile
         "%r8")]
-    [atomic-fast-profile : String
-      (runtime_common.compiler-backend-runtime-profile-alloc-account
-        "%r11"
-        ".L_tl_alloc_profile_win_atomic_fast_done"
-        profile
-        "%r8")]
     [atomic-locked-profile : String
       (runtime_common.compiler-backend-runtime-profile-alloc-account
         "%r11"
@@ -1000,9 +994,9 @@ UNLOCK    movq $1, %rdx
     andq $-0x400000, %rsi
     addq %rbx, %rsi
     jc .L_tl_alloc_win_commit_fail
-    cmpq 24(%rbx), %rsi
+    cmpq 8(%rbx), %rsi
     jbe .L_tl_alloc_win_commit_end_ready
-    movq 24(%rbx), %rsi
+    movq 8(%rbx), %rsi
 .L_tl_alloc_win_commit_end_ready:
     movq 64(%rbx), %rcx
     cmpq %rcx, %rsi
@@ -1015,6 +1009,9 @@ UNLOCK    movq $1, %rdx
     testq %rax, %rax
     jz .L_tl_alloc_win_commit_os_fail
     movq %rsi, 64(%rbx)
+    testb $1, 48(%rbx)
+    jnz .L_tl_alloc_win_commit_done
+    movq %rsi, 24(%rbx)
 .L_tl_alloc_win_commit_done:
     movq $1, %rax
     jmp .L_tl_alloc_win_commit_return
@@ -1027,7 +1024,7 @@ UNLOCK    movq $1, %rdx
     movq %rax, 32(%rsp)
     movq %rsi, %r8
     subq 64(%rbx), %r8
-    movq 24(%rbx), %r9
+    movq 8(%rbx), %r9
     subq %rbx, %r9
     movq 48(%rbx), %rcx
     andq $1, %rcx
@@ -1044,49 +1041,50 @@ UNLOCK    movq $1, %rdx
 
     .globl tl_alloc
 tl_alloc:
-    testq %rcx, %rcx
-    jnz .L_tl_alloc_win_size_ready
-    movq $1, %rcx
-.L_tl_alloc_win_size_ready:
+    cmpq $0x7fffffff, %rcx
+    ja .L_tl_alloc_win_large
+    cmpq $1, %rcx
+    adcq $7, %rcx
+    andq $-8, %rcx
+    movq %gs:0x28, %r8
+    movq 56(%r8), %r9
+    movq 16(%r9), %rax
+.L_tl_alloc_win_retry:
+    leaq (%rax,%rcx), %r10
+"
+      (runtime_common.compiler-backend-runtime-bump
+        ".L_tl_alloc_win"
+        "%r10"
+        ".L_tl_alloc_win_slow"
+        "%rcx"
+        profile
+        "%r8")
+      ".L_tl_alloc_win_large:
     addq $7, %rcx
     jc .L_tl_alloc_enter_abort
     andq $-8, %rcx
-    movq %rcx, %r11
     movq %gs:0x28, %r8
     movq 56(%r8), %r9
-    testq $1, 48(%r8)
-    jnz .L_tl_alloc_win_atomic
+.L_tl_alloc_win_slow:
+    movq %rcx, %r11
+    testb $16, 48(%r8)
+    jnz .L_tl_alloc_new_arena_entry
+    testb $1, 48(%r8)
+    jz .L_tl_alloc_win_ordinary_retry
+    movq %r8, %r9
+    jmp .L_tl_alloc_atomic_new_arena_entry
 .L_tl_alloc_win_ordinary_retry:
     movq 16(%r9), %r10
     movq %r10, %rax
     addq %r11, %r10
     jc .L_tl_alloc_enter_abort
-    cmpq 24(%r9), %r10
+    cmpq 8(%r9), %r10
     ja .L_tl_alloc_new_arena_entry
     cmpq 64(%r9), %r10
     ja .L_tl_alloc_commit_arena_entry
     movq %r10, 16(%r9)
 "
       fast-profile
-      "    ret
-.L_tl_alloc_win_atomic:
-    testb $16, 48(%r8)
-    jnz .L_tl_alloc_new_arena_entry
-    movq %r8, %r9
-    movq 56(%r9), %r8
-    movq 16(%r8), %rax
-.L_tl_alloc_win_atomic_cas:
-    movq %rax, %r10
-    addq %r11, %r10
-    jc .L_tl_alloc_enter_abort
-    cmpq 24(%r8), %r10
-    ja .L_tl_alloc_atomic_new_arena_entry
-    cmpq 64(%r8), %r10
-    ja .L_tl_alloc_atomic_new_arena_entry
-    lock cmpxchgq %r10, 16(%r8)
-    jne .L_tl_alloc_win_atomic_cas
-"
-      atomic-fast-profile
       "    ret
 .L_tl_alloc_commit_arena_entry:
     push %rbp
@@ -1126,7 +1124,7 @@ tl_alloc:
       "    movq %rax, %r10
     addq %r11, %r10
     jc .L_tl_alloc_atomic_abort_locked
-    cmpq 24(%r8), %r10
+    cmpq 8(%r8), %r10
     ja .L_tl_alloc_atomic_map
     cmpq 64(%r8), %r10
     ja .L_tl_alloc_atomic_commit
@@ -1169,9 +1167,9 @@ tl_alloc:
     movq 56(%r9), %r8
     movq %r8, 0(%rax)
     leaq 72(%rax), %r8
-    movq %r8, 8(%rax)
     movq %r8, 16(%rax)
-    movq %rcx, 24(%rax)
+    movq %rcx, 8(%rax)
+    movq $-1, 24(%rax)
     movq $0, 32(%rax)
     movq %r9, 40(%rax)
     movq $1, 48(%rax)
@@ -1203,10 +1201,7 @@ tl_alloc:
     jc .L_tl_alloc_abort
     movq %gs:0x28, %r8
     movq %r8, -48(%rbp)
-    leaq 72(%rax), %r8
-    movq %r8, 8(%rax)
-    movq %r8, 16(%rax)
-    movq %rcx, 24(%rax)
+    movq %rcx, 8(%rax)
     movq $0, 32(%rax)
     movq -48(%rbp), %r8
     testb $16, 48(%r8)
@@ -1227,7 +1222,8 @@ tl_alloc:
     movq -40(%rbp), %rdx
     addq %rax, %rdx
     movq %rdx, 64(%rax)
-    movq 8(%rax), %r8
+    movq %rdx, 24(%rax)
+    leaq 72(%rax), %r8
     movq %r8, %r10
     addq %r11, %r10
     jc .L_tl_alloc_abort
@@ -1324,7 +1320,7 @@ tl_alloc_aligned:
     movq 16(%r9), %r11
 "
       (win-aligned-round "%r11" "%rax" false)
-      "    cmpq 24(%r9), %r10
+      "    cmpq 8(%r9), %r10
     ja .L_tl_alloc_aligned_win_new_arena
     cmpq 64(%r9), %r10
     ja .L_tl_alloc_aligned_win_commit
@@ -1355,7 +1351,7 @@ tl_alloc_aligned:
 .L_tl_alloc_aligned_win_atomic_cas:
 "
       (win-aligned-round "%rax" "%r11" false)
-      "    cmpq 24(%r8), %r10
+      "    cmpq 8(%r8), %r10
     ja .L_tl_alloc_aligned_win_atomic_slow
     cmpq 64(%r8), %r10
     ja .L_tl_alloc_aligned_win_atomic_slow
@@ -1376,7 +1372,7 @@ tl_alloc_aligned:
           ".L_tl_alloc_aligned_win_atomic"
           true)
         (win-aligned-round "%rax" "%r11" true)
-        "    cmpq 24(%r8), %r10
+        "    cmpq 8(%r8), %r10
     ja .L_tl_alloc_aligned_win_atomic_map
     cmpq 64(%r8), %r10
     ja .L_tl_alloc_aligned_win_atomic_commit
@@ -1423,12 +1419,12 @@ tl_alloc_aligned:
     movq $0, 32(%rax)
     movq $0, 56(%rax)
     leaq 72(%rax), %rcx
-    movq %rcx, 8(%rax)
     movq -64(%rbp), %r10
-    movq %r10, 24(%rax)
+    movq %r10, 8(%rax)
     movq -48(%rbp), %r10
     addq %rax, %r10
     movq %r10, 64(%rax)
+    movq $-1, 24(%rax)
 "
         (win-aligned-round "%rcx" "%r11" true)
         "    movq %r10, 16(%rax)
@@ -1469,12 +1465,12 @@ tl_alloc_aligned:
     movq $0, 32(%rax)
     movq %rax, 56(%r8)
     leaq 72(%rax), %rcx
-    movq %rcx, 8(%rax)
     movq -64(%rbp), %r10
-    movq %r10, 24(%rax)
+    movq %r10, 8(%rax)
     movq -48(%rbp), %r10
     addq %rax, %r10
     movq %r10, 64(%rax)
+    movq %r10, 24(%rax)
 "
           (win-aligned-round "%rcx" "%r11" false)
           "    movq %r10, 16(%rax)
@@ -1536,10 +1532,10 @@ tl_region_reset:
     "    movq %r13, %r11
     movq 56(%r11), %r13
 .L_tl_region_reset_win_find:
-    movq 8(%r13), %rax
+    leaq 72(%r13), %rax
     cmpq %rax, %r12
     jb .L_tl_region_reset_win_next
-    movq 24(%r13), %rax
+    movq 8(%r13), %rax
     cmpq %rax, %r12
     jbe .L_tl_region_reset_win_found
 .L_tl_region_reset_win_next:
@@ -1614,6 +1610,9 @@ tl_region_reset:
     testq %rax, %rax
     jz .L_tl_region_reset_win_decommit_done
     movq %rbx, 64(%r13)
+    testb $1, 48(%r13)
+    jnz .L_tl_region_reset_win_decommit_done
+    movq %rbx, 24(%r13)
 .L_tl_region_reset_win_decommit_done:
     movq 40(%r13), %r11
     testq $1, 48(%r13)
@@ -1807,291 +1806,12 @@ tl_thread_entry_ptr:
       sink
       "tl_backtrace_string_end"
       "tl_backtrace_string_data_end"))
+  (helpers.commit-runtime-helpers!
+    sink
+    features
+    (& (helpers.HelperTarget true false false true))
+    false)
   (compiler-backend-runtime-windows-commit-stack-probe! sink true))
-
-;; This is a standalone private runtime function body with its own Win64-local
-;; volatile-register plan. Its XMM0-XMM3 uses cannot overlap allocator-assigned
-;; homes in a compiler-emitted user function: the only boundary is the call,
-;; whose ABI regmask already clobbers all four registers.
-;;
-;; `tl_mem_copy_fwd` is emitted alongside and is deliberately NOT memmove: it is
-;; the machine equivalent of the source-level forward byte loop
-;; `for (i = 0; i < n; i += 1) dst[i] = src[i]` for EVERY argument triple,
-;; including the propagating `src < dst < src + n` overlap that neither a wide
-;; copy nor memmove reproduces (there `rep movsb`, forward and byte-granular, is
-;; that propagation exactly). That total equivalence is what licenses the
-;; copy_call rewrite in compiler_optimize.tl to replace such a loop with a call
-;; without proving the ranges disjoint; see the Linux runtime for the full case
-;; analysis. Win64 passes %rcx = dst, %rdx = src, %r8 = count, and %rdi/%rsi are
-;; callee-saved, so they are shuttled through %rax/%r10 exactly as tl_memcpy does.
-;;
-;; `tl_mem_copy8_fwd` is the same helper for EIGHT-BYTE elements, with the count
-;; in SLOTS: wide `rep movsq` when `dst <= src` or the ranges are disjoint, and
-;; a scalar eight-byte forward loop for the propagating overlap, which a
-;; byte-granular copy does not reproduce unless `dst - src` is a multiple of
-;; eight. See the Linux runtime for the full case analysis.
-(define (compiler-backend-runtime-memcpy-functions) : String
-  "    .globl tl_memcpy
-tl_memcpy:
-    cmpq $64, %r8
-    jbe .Ltl_memcpy_small
-.Ltl_memcpy_setup:
-    movq %rdi, %rax
-    movq %rsi, %r10
-    movq %rcx, %rdi
-    movq %rdx, %rsi
-    movq %r8, %rcx
-    cmpq %rsi, %rdi
-    jbe .Ltl_memcpy_fwd
-    movq %rsi, %r9
-    addq %rcx, %r9
-    cmpq %r9, %rdi
-    jae .Ltl_memcpy_fwd
-.Ltl_memcpy_bwd_64:
-    cmpq $64, %rcx
-    jb .Ltl_memcpy_bwd_32
-    subq $64, %rcx
-    movups (%rsi,%rcx), %xmm0
-    movups 16(%rsi,%rcx), %xmm1
-    movups 32(%rsi,%rcx), %xmm2
-    movups 48(%rsi,%rcx), %xmm3
-    movups %xmm0, (%rdi,%rcx)
-    movups %xmm1, 16(%rdi,%rcx)
-    movups %xmm2, 32(%rdi,%rcx)
-    movups %xmm3, 48(%rdi,%rcx)
-    jmp .Ltl_memcpy_bwd_64
-.Ltl_memcpy_bwd_32:
-    cmpq $32, %rcx
-    jb .Ltl_memcpy_bwd_16
-    subq $32, %rcx
-    movups (%rsi,%rcx), %xmm0
-    movups 16(%rsi,%rcx), %xmm1
-    movups %xmm0, (%rdi,%rcx)
-    movups %xmm1, 16(%rdi,%rcx)
-.Ltl_memcpy_bwd_16:
-    cmpq $16, %rcx
-    jb .Ltl_memcpy_bwd_tail
-    subq $16, %rcx
-    movups (%rsi,%rcx), %xmm0
-    movups %xmm0, (%rdi,%rcx)
-.Ltl_memcpy_bwd_tail:
-    testq %rcx, %rcx
-    je .Ltl_memcpy_done
-    leaq -1(%rdi,%rcx), %rdi
-    leaq -1(%rsi,%rcx), %rsi
-    std
-    rep movsb
-    cld
-.Ltl_memcpy_done:
-    movq %rax, %rdi
-    movq %r10, %rsi
-    ret
-.Ltl_memcpy_fwd:
-.Ltl_memcpy_fwd_64:
-    cmpq $64, %rcx
-    jb .Ltl_memcpy_fwd_32
-    movups (%rsi), %xmm0
-    movups 16(%rsi), %xmm1
-    movups 32(%rsi), %xmm2
-    movups 48(%rsi), %xmm3
-    movups %xmm0, (%rdi)
-    movups %xmm1, 16(%rdi)
-    movups %xmm2, 32(%rdi)
-    movups %xmm3, 48(%rdi)
-    addq $64, %rsi
-    addq $64, %rdi
-    subq $64, %rcx
-    jmp .Ltl_memcpy_fwd_64
-.Ltl_memcpy_fwd_32:
-    cmpq $32, %rcx
-    jb .Ltl_memcpy_fwd_16
-    movups (%rsi), %xmm0
-    movups 16(%rsi), %xmm1
-    movups %xmm0, (%rdi)
-    movups %xmm1, 16(%rdi)
-    addq $32, %rsi
-    addq $32, %rdi
-    subq $32, %rcx
-.Ltl_memcpy_fwd_16:
-    cmpq $16, %rcx
-    jb .Ltl_memcpy_fwd_tail
-    movups (%rsi), %xmm0
-    movups %xmm0, (%rdi)
-    addq $16, %rsi
-    addq $16, %rdi
-    subq $16, %rcx
-.Ltl_memcpy_fwd_tail:
-    rep movsb
-    movq %rax, %rdi
-    movq %r10, %rsi
-    ret
-.Ltl_memcpy_small:
-    cmpq $1, %r8
-    je .Ltl_memcpy_one
-    cmpq $16, %r8
-    ja .Ltl_memcpy_above_16
-    cmpq $8, %r8
-    jae .Ltl_memcpy_small_16
-    cmpq $4, %r8
-    jae .Ltl_memcpy_small_8
-    cmpq $2, %r8
-    jb .Ltl_memcpy_small_done
-.Ltl_memcpy_small_4:
-    movzwl (%rdx), %eax
-    movzwl -2(%rdx,%r8), %r9d
-    movw %ax, (%rcx)
-    movw %r9w, -2(%rcx,%r8)
-    ret
-.Ltl_memcpy_one:
-    movzbl (%rdx), %eax
-    movb %al, (%rcx)
-.Ltl_memcpy_small_done:
-    ret
-.Ltl_memcpy_small_8:
-    movl (%rdx), %eax
-    movl -4(%rdx,%r8), %r9d
-    movl %eax, (%rcx)
-    movl %r9d, -4(%rcx,%r8)
-    ret
-.Ltl_memcpy_small_16:
-    movq (%rdx), %rax
-    movq -8(%rdx,%r8), %r9
-    movq %rax, (%rcx)
-    movq %r9, -8(%rcx,%r8)
-    ret
-.Ltl_memcpy_small_32:
-    movups (%rdx), %xmm0
-    movups -16(%rdx,%r8), %xmm1
-    movups %xmm0, (%rcx)
-    movups %xmm1, -16(%rcx,%r8)
-    ret
-.Ltl_memcpy_above_16:
-    cmpq $32, %r8
-    jbe .Ltl_memcpy_small_32
-    movups (%rdx), %xmm0
-    movups 16(%rdx), %xmm1
-    movups -32(%rdx,%r8), %xmm2
-    movups -16(%rdx,%r8), %xmm3
-    movups %xmm0, (%rcx)
-    movups %xmm1, 16(%rcx)
-    movups %xmm2, -32(%rcx,%r8)
-    movups %xmm3, -16(%rcx,%r8)
-    ret
-    .globl tl_memcpy_fresh
-tl_memcpy_fresh:
-    cmpq $64, %r8
-    jbe .Ltl_memcpy_small
-.Ltl_memcpy_fresh_setup:
-    movq %rdi, %rax
-    movq %rsi, %r10
-    movq %rcx, %rdi
-    movq %rdx, %rsi
-    movq %r8, %rcx
-    jmp .Ltl_memcpy_fwd
-    .globl tl_mem_copy_fwd
-tl_mem_copy_fwd:
-    testq %r8, %r8
-    jle .Ltl_mem_copy_fwd_done
-    movq %rdi, %rax
-    movq %rsi, %r10
-    movq %rcx, %rdi
-    movq %rdx, %rsi
-    movq %r8, %rcx
-    cmpq %rsi, %rdi
-    jbe .Ltl_memcpy_fwd
-    movq %rsi, %rdx
-    addq %r8, %rdx
-    cmpq %rdx, %rdi
-    jae .Ltl_memcpy_fwd
-    rep movsb
-    movq %rax, %rdi
-    movq %r10, %rsi
-.Ltl_mem_copy_fwd_done:
-    ret
-    .globl tl_mem_copy8_fwd
-tl_mem_copy8_fwd:
-    testq %r8, %r8
-    jle .Ltl_mem_copy8_fwd_done
-    movq %rdi, %rax
-    movq %rsi, %r10
-    movq %rcx, %rdi
-    movq %rdx, %rsi
-    movq %r8, %rcx
-    cmpq %rsi, %rdi
-    jbe .Ltl_mem_copy8_fwd_wide
-    leaq (%rsi,%r8,8), %rdx
-    cmpq %rdx, %rdi
-    jae .Ltl_mem_copy8_fwd_wide
-.Ltl_mem_copy8_fwd_loop:
-    movq (%rsi), %r9
-    movq %r9, (%rdi)
-    addq $8, %rsi
-    addq $8, %rdi
-    subq $1, %rcx
-    jne .Ltl_mem_copy8_fwd_loop
-    jmp .Ltl_mem_copy8_fwd_restore
-.Ltl_mem_copy8_fwd_wide:
-    rep movsq
-.Ltl_mem_copy8_fwd_restore:
-    movq %rax, %rdi
-    movq %r10, %rsi
-.Ltl_mem_copy8_fwd_done:
-    ret
-")
-
-(define (compiler-backend-runtime-memchr-functions) : String
-  (str_cat.str-cat
-    "    .globl tl_memchr
-"
-    (runtime_common.compiler-backend-runtime-memchr-body "%rcx" "%rdx" "%r8b")))
-
-(define (compiler-backend-runtime-mem-fill8-functions) : String
-  (runtime_common.compiler-backend-runtime-mem-fill8-body false))
-
-(define (compiler-backend-runtime-array-zero-functions) : String
-  (runtime_common.compiler-backend-runtime-array-zero-body
-    false
-    "    movq %gs:0x28, %r8\n"))
-
-(define (compiler-backend-runtime-tlci-entry-functions) : String
-  "    .globl tl_tlci_call_image_entry
-    .seh_proc tl_tlci_call_image_entry
-tl_tlci_call_image_entry:
-    subq $40, %rsp
-    .seh_stackalloc 40
-    .seh_endprologue
-    movq %rcx, %rax
-    movq %rdx, %rcx
-    movq %r8, %rdx
-    call *%rax
-    addq $40, %rsp
-    ret
-    .seh_endproc
-
-")
-
-(define (compiler-backend-runtime-tlci-macro-entry-functions) : String
-  "    .globl tl_tlci_call_macro_entry
-    .seh_proc tl_tlci_call_macro_entry
-tl_tlci_call_macro_entry:
-    subq $56, %rsp
-    .seh_stackalloc 56
-    .seh_endprologue
-    movq %rcx, %rax
-    movq %rdx, %rcx
-    movq %r8, %rdx
-    movq %r9, %r8
-    movq 96(%rsp), %r9
-    movq 104(%rsp), %r10
-    movq 112(%rsp), %r11
-    movq %r10, 32(%rsp)
-    movq %r11, 40(%rsp)
-    call *%rax
-    addq $56, %rsp
-    ret
-    .seh_endproc
-
-")
 
 ;; `tl_alloc_tail(end, delta)` (see runtime_common). An ordinary arena claim
 ;; past the committed end but within the reserved one is exactly the bump
@@ -2101,17 +1821,17 @@ tl_tlci_call_macro_entry:
 (define (compiler-backend-runtime-windows-alloc-tail-functions [profile : bool]) : String
   (runtime_common.compiler-backend-runtime-alloc-tail-function
     (& (compiler-backend-current-arena-load "%r8"))
-    (& (compiler-backend-runtime-usable-end-offset))
-    (& "%rcx")
-    (& "%rdx")
+    "%rcx"
+    "%rdx"
     false
     profile
-    (& ".L_tl_alloc_tail_commit")
-    ".L_tl_alloc_tail_commit:
-    cmpq 24(%r9), %r10
-    ja .L_tl_alloc_tail_fail
+    "    cmpq 64(%r9), %r10
+    jbe .L_tl_alloc_tail_committed
+    testb $1, 48(%r8)
+    jnz .L_tl_alloc_tail_fail
     movq %rdx, %rcx
     jmp tl_alloc
+.L_tl_alloc_tail_committed:
 "))
 
 ;; `tl_alloc_zeroed(bytes)`: the backend fuses an allocation and its zero fill
@@ -2127,14 +1847,10 @@ tl_tlci_call_macro_entry:
 "
     (runtime_common.compiler-backend-runtime-alloc-zeroed-function
       (& (compiler-backend-current-arena-load "%r8"))
-      (& (compiler-backend-runtime-usable-end-offset))
       (& "%rcx")
       true
       profile
       true
-      (& ".L_tl_alloc_zeroed_slow")
-      (& ".L_tl_alloc_zeroed_slow")
-      (& ".L_tl_alloc_zeroed_slow")
       ".L_tl_alloc_zeroed_slow:
     movq %rdx, %rcx
     pushq %rcx
@@ -2171,24 +1887,10 @@ tl_tlci_call_macro_entry:
     [debug-text : bool
       (runtime_common.compiler-backend-runtime-arena-debug-text? arena-debug)]
     (str_cat.str-cat
-      (compiler-backend-runtime-memcpy-functions)
-      (compiler-backend-runtime-memchr-functions)
-      (compiler-backend-runtime-array-zero-functions)
-      (compiler-backend-runtime-mem-fill8-functions)
-      (compiler-backend-runtime-tlci-entry-functions)
-      (if features.tlci-macro-entry
-        (compiler-backend-runtime-tlci-macro-entry-functions)
-        "")
       (if sanitize?
         (sanitize.runtime-sanitize-windows-arena
           (compiler-backend-runtime-windows-arena-functions profile debug-text))
         (compiler-backend-runtime-windows-arena-functions profile debug-text))
-      (if profile
-        (runtime_common.compiler-backend-runtime-profile-functions true)
-        "")
-      (if features.startup-profile
-        (runtime_common.compiler-backend-runtime-startup-profile-functions true)
-        "")
       (if features.alloc
         (str_cat.str-cat
           (compiler-backend-runtime-windows-alloc-functions-base

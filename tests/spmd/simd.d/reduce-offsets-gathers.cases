@@ -4,6 +4,43 @@ target -
 opt 0 2
 mode scalar sse2 avx2 avx512
 
+# Sums of k * k, k * (k - 3) and k + (k - 3), and the sum and the extremes of elements
+# behind an index, for k below 40.
+file plain.tl
+(define (squares [n : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (* i i)))
+(define (scaled [a : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (* (array-ref a i) i)))
+(define (gathered [a : (& (Slice i32))] [x : (& (Slice i32))] [n : i64]) (:cold) : i32
+  (spmd-reduce sum ([i : i64 0 n]) (cast 0 : i32) (array-ref a (cast (array-ref x i) : i64))))
+(define (ramp [a : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (+ (array-ref a i) i)))
+(define (least [a : (& (Slice i64))] [x : (& (Slice i32))] [n : i64]) (:cold) : i64
+  (spmd-reduce min ([i : i64 0 n]) 0 (array-ref a (cast (array-ref x i) : i64))))
+(define (most [a : (& (Slice i32))] [x : (& (Slice i32))] [n : i64]) (:cold) : i32
+  (spmd-reduce max ([i : i64 0 n]) (cast 0 : i32) (array-ref a (cast (array-ref x i) : i64))))
+(define (below [a : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (spmd-reduce min ([i : i64 0 n]) 0 (array-ref a i)))
+(define (main) : i64
+  (let [a (make-array i64 40)] [b (make-array i32 40)] [x (make-array i32 40)] [k : i64 0]
+    (while (< k 40)
+      (set! (array-ref a k) (- k 3))
+      (set! (array-ref b k) (cast (- k 20) : i32))
+      (set! (array-ref x k) (cast (- 39 k) : i32))
+      (set! k (+ k 1)))
+    (when (!= (squares 40) 20540) (return 1))
+    (when (!= (scaled (& a) 40) 18200) (return 2))
+    (when (!= (cast (gathered (& b) (& x) 40) : i64) -20) (return 3))
+    (when (!= (ramp (& a) 40) 1440) (return 4))
+    (when (!= (least (& a) (& x) 40) -3) (return 5))
+    (when (!= (cast (most (& b) (& x) 40) : i64) 19) (return 6))
+    (set! k 0)
+    (while (<= k 40)
+      (when (!= (below (& a) k) (if (= k 0) 0 -3)) (return 7))
+      (set! k (+ k 1)))
+    42))
+end-file
+
 case reduce-offsets-gathers
 source tests/spmd/reduce_offsets_gathers.tl
 do link-run
@@ -18,3 +55,68 @@ args --cfg trap-shift
 exit 129
 in stderr
 contains tests/spmd/reduce_offsets_gathers.tl:35:40: shift count out of range: count=64 width=64
+
+case reduce-unused-gather-traps
+source tests/spmd/reduce_offsets_gathers.tl
+do link-run
+args --cfg trap-index
+exit 134
+in stderr
+contains tests/spmd/reduce_offsets_gathers.tl:49:
+contains array index out of bounds: index=100 length=100
+
+case reduce-plain-loops
+source {{work}}/plain.tl
+do link-run
+exit 42
+in stderr
+empty
+
+# The scalar loop is faster than two lanes with an index among them, and than the least of
+# two lanes that come one by one. Four lanes of indexes are read one by one, not out of a
+# register.
+case reduce-plain-loops-sse2
+source {{work}}/plain.tl
+opt 2
+mode sse2
+in fn _tl_plain_squares
+not-match foreach_(avx2|group)_body
+in fn _tl_plain_scaled
+not-match foreach_(avx2|group)_body
+in fn _tl_plain_ramp
+not-match foreach_(avx2|group)_body
+in fn _tl_plain_least
+not-match foreach_(avx2|group)_body
+in fn _tl_plain_below
+match foreach_group_body
+in fn _tl_plain_gathered
+match foreach_group_body
+not-match pmovmskb|\(%rsp\)
+in fn _tl_plain_most
+match foreach_group_body
+not-match pmovmskb|\(%rsp\)
+
+# A loop for one extreme that stays scalar is not unrolled.
+case reduce-plain-loops-scalar
+source {{work}}/plain.tl
+opt 2
+mode scalar
+in fn _tl_plain_least
+not-match unroll
+match ^[[:space:]]+cmov
+in fn _tl_plain_most
+not-match unroll
+match ^[[:space:]]+cmov
+in fn _tl_plain_below
+not-match unroll
+
+case reduce-plain-loops-gangs
+source {{work}}/plain.tl
+opt 2
+mode avx2
+in fn _tl_plain_squares
+match foreach_(avx2|group)_body
+in fn _tl_plain_scaled
+match foreach_(avx2|group)_body
+in fn _tl_plain_gathered
+match foreach_(avx2|group)_body

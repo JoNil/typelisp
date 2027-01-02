@@ -28,6 +28,7 @@
 (import compiler_x64_mir_shrink as mir_shrink)
 (import compiler_x64_mir_wrap as wrap)
 (import linker_coff_object_reader as coff)
+(import linker_coff_unwind_rows as unwind_rows)
 (import linker_elf_object_reader as elf_reader)
 (import linker_elf_static as elf_link)
 (import linker_pe_manifest as manifest)
@@ -1389,8 +1390,8 @@
           (unwrap-object (mir_obj.mir-object-unit-assemble (& mir-out) false))]
         (test.assert-i64-eq
           mir-out.fn-units.len
-          8
-          "all 3 leaf IR functions plus main, the entry and three thread functions must emit via MIR")
+          10
+          "all 3 leaf IR functions plus main, the entry, two memory helpers and three thread functions must emit via MIR")
         (let
           [_mk (fs.mkdir-status "target")]
           [_mk2 (fs.mkdir-status "target/exp")]
@@ -1795,12 +1796,12 @@
                         (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
                     (if (= opt-lvl 1)
                       (test.assert-true
-                        (>= fn-cnt 12)
-                        "framed/calling/phi/alloc/tailcall/indirect functions plus main and the entry must route through -O1 MIR")
+                        (>= fn-cnt 14)
+                        "framed/calling/phi/alloc/tailcall/indirect functions plus main, the entry and two memory helpers must route through -O1 MIR")
                       (test.assert-i64-eq
                         fn-cnt
-                        14
-                        "-O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, the program entry, and three thread functions through MIR"))
+                        16
+                        "-O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, the program entry, two memory helpers and three thread functions through MIR"))
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -1843,9 +1844,9 @@
                         (mir_obj.mir-object-unit-assemble (& mir-win) false))]
                     (test.assert-true
                       (if (= opt-lvl 1)
-                        (>= win-cnt 9)
-                        (= win-cnt 11))
-                      "Win64 -O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, and the stack probe through MIR")
+                        (>= win-cnt 16)
+                        (= win-cnt 18))
+                      "Win64 -O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, seven helpers and the stack probe through MIR")
                     (test.assert-true
                       (string.contains (& obj-win.bytes) ".pdata")
                       "Win64 framed COFF64 must emit .pdata")
@@ -2133,13 +2134,13 @@
       (test.assert-i64-eq
         u.fn-units.len
         (if (= i 0)
-          6
-          3)
-        "typed function, main, and the Linux entry and thread functions or the Win64 stack probe")
+          8
+          10)
+        "typed function, main, the runtime's helpers, and the Linux entry and thread functions or the Win64 stack probe")
       (test.assert-true
         (and
           (not (string.contains asm "\nmain:\n"))
-          (string.contains asm "\ntl_memcpy:\n"))
+          (>= (unit-find-fn (& u) "tl_memcpy") 0))
         "the runtime must survive the flush while main uses MIR")
       (match target
         [(be_state.CompilerBackendTarget.Linux)
@@ -5508,6 +5509,7 @@ entry:
                   ": "
                   (string.copy check)))]))])
     (arena.destroy-safe! scratch)
+    (be_debug.compiler-backend-emit-abort-bounds! sink target false)
     (mir_obj.mir-data-sink-finish
       sink
       (text_buf.append
@@ -5515,7 +5517,6 @@ entry:
         (be_debug.compiler-backend-abort-table-trailer
           target
           false
-          0
           (mir_obj.mir-data-sink-abort-kinds sink.address)
           false
           false
@@ -5898,6 +5899,7 @@ entry:
             [(Some _) unit]
             [(None) (io.panic "Linux abort span-index probe missed MIR")]))])
     (arena.destroy-safe! scratch)
+    (be_debug.compiler-backend-emit-abort-bounds! sink target false)
     (mir_obj.mir-data-sink-finish
       sink
       (text_buf.append
@@ -5905,7 +5907,6 @@ entry:
         (be_debug.compiler-backend-abort-table-trailer
           target
           false
-          0
           (mir_obj.mir-data-sink-abort-kinds sink.address)
           false
           false
@@ -7708,11 +7709,11 @@ ok:
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [text
-      "extern @ct symbol \"ct\" : (-> Words24 i64 i64 i64 i64) abi c
+      "extern @ct symbol \"ct\" : (-> __tl_internal_abi_mem_s24__Words i64 i64 i64 i64) abi c
 extern @plain symbol \"plain\" : (-> i64 i64 i64 i64 i64) abi c
 function @stacked(p=%0:(Ptr i64), b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, x=%6:i64, y=%7:i64, z=%8:i64) -> i64 vars 9 {
 entry:
-  tailcall ct(%0, 24, unit, %6, %7, %8) : i64
+  tailcall ct(%0, %6, %7, %8) : i64
 }
 function @words(p=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, x=%6:i64, y=%7:i64, z=%8:i64) -> i64 vars 9 {
 entry:
@@ -16738,10 +16739,8 @@ entry:
                 (>= (unit-fn-frame (& u) "boom") 0)
                 "boom lowers through MIR")
               (test.assert-true
-                (string.contains
-                  (& u.legacy-asm)
-                  ".set .L_tl_abort_used_tl_panic_at, 1")
-                "trailer enables .L_tl_abort_used_tl_panic_at for MIR kind 8")
+                (string.contains (& u.legacy-asm) ".L_tl_abort_tl_panic_at:\n")
+                "trailer defines the panic stub for MIR kind 8")
               (for [r (iterator.range 0 u.fn-rows.len)]
                 (when
                   (= (array-ref u.fn-rows.slots r).kind 8)
@@ -19186,8 +19185,8 @@ entry:
   mir-shared-object-precheck-and-extern-global-got
   ;; Under the shared-object code model, MIR admits ordinary functions and
   ;; materializes extern global addresses via width-8 `mir-op-lea-sym` instead
-  ;; of direct RIP-relative symbol loads/stores/ALU so the shared-object pass
-  ;; rewrites them to `@GOTPCREL(%rip)`.
+  ;; of direct RIP-relative symbol loads/stores/ALU, which the finished unit
+  ;; takes from `@GOTPCREL(%rip)`.
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [text
@@ -19275,25 +19274,19 @@ entry:
         (>= lea-ext-count 3)
         "shared-object extern global loads/stores/addrof materialize via lea-sym")
       (let
-        [asm : String
-          (match (backend.compiler-backend-print-mir-asm
-            st
-            (be_state.CompilerBackendTarget.Linux)
-            (& u))
-            [(Ok s) s]
-            [(Err d) (io.panic (deref d).message)])]
+        [asm : String (mir_print.mir-object-unit-print-asm (& u))]
         (test.assert-true
           (string.contains (& asm) "ext_val@GOTPCREL(%rip)")
-          "shared-object finalizer rewrites ext_val lea-sym to GOTPCREL")
+          "a shared object takes the address of ext_val from the GOT")
         (test.assert-true
           (string.contains (& asm) "ext_i32@GOTPCREL(%rip)")
-          "shared-object finalizer rewrites ext_i32 lea-sym to GOTPCREL")
+          "a shared object takes the address of ext_i32 from the GOT")
         (test.assert-true
           (not (string.contains (& asm) "ext_val(%rip)"))
-          "no raw RIP-relative ext_val access survives shared-object pass")
+          "a shared object has no RIP-relative access to ext_val")
         (test.assert-true
           (not (string.contains (& asm) "ext_i32(%rip)"))
-          "no raw RIP-relative ext_i32 access survives shared-object pass")))))
+          "a shared object has no RIP-relative access to ext_i32")))))
 
 ;; Wide-stride Gep (16-byte String): in-place shift for dying/dest-home index,
 ;; deferred stack AddrOf base fold into `lea`, and live-index preservation.
@@ -20223,13 +20216,7 @@ entry:
                     (profile_state.compiler-profile-state-new))
                     [(Ok u) u]
                     [(Err d) (io.panic (deref d).message)])]
-                [so-asm
-                  (match (backend.compiler-backend-print-mir-asm
-                    st
-                    (be_state.CompilerBackendTarget.Linux)
-                    (& u))
-                    [(Ok asm) asm]
-                    [(Err d) (io.panic (deref d).message)])]
+                [so-asm (mir_print.mir-object-unit-print-asm (& u))]
                 (test.assert-true
                   (>= (unit-fn-frame (& u) "tls_roundtrip") 0)
                   "shared-object admits MIR tls_roundtrip")
@@ -20349,13 +20336,7 @@ entry:
             (profile_state.compiler-profile-state-new))
             [(Ok u) u]
             [(Err d) (io.panic (deref d).message)])]
-        [so-asm
-          (match (backend.compiler-backend-print-mir-asm
-            st
-            (be_state.CompilerBackendTarget.Linux)
-            (& u))
-            [(Ok asm) asm]
-            [(Err d) (io.panic (deref d).message)])]
+        [so-asm (mir_print.mir-object-unit-print-asm (& u))]
         (test.assert-true
           (>= (unit-fn-frame (& u) "so_store_ext_str") 0)
           "shared-object admits extern String global Store")
@@ -20419,13 +20400,7 @@ entry:
                     (profile_state.compiler-profile-state-new))
                     [(Ok u) u]
                     [(Err d) (io.panic (deref d).message)])]
-                [asm
-                  (match (backend.compiler-backend-print-mir-asm
-                    st
-                    (be_state.CompilerBackendTarget.Linux)
-                    (& u))
-                    [(Ok asm) asm]
-                    [(Err d) (io.panic (deref d).message)])]
+                [asm (mir_print.mir-object-unit-print-asm (& u))]
                 (test.assert-true
                   (>= (unit-fn-frame (& u) "fill_all") 0)
                   "fill_all emitted via MIR")
@@ -20617,13 +20592,7 @@ entry:
       (test.assert-true saw-cmp? "so_fp_cmp_spill lowered via MIR")
       (test.assert-true saw-store? "so_fp_store lowered via MIR")
       (let
-        [asm : String
-          (match (backend.compiler-backend-print-mir-asm
-            st
-            (be_state.CompilerBackendTarget.Linux)
-            (& u))
-            [(Ok s) s]
-            [(Err d) (io.panic (deref d).message)])]
+        [asm : String (mir_print.mir-object-unit-print-asm (& u))]
         (test.assert-true
           (string.contains (& asm) "ext_fa@GOTPCREL(%rip)")
           "PIC FP extern ext_fa rewrites to GOTPCREL")
@@ -25569,3 +25538,34 @@ _tl_start:
   (match (io.try-write-file path bytes)
     [(OkIoUnit) unit]
     [(ErrIoUnit e) (io.panic (io.error-message e))]))
+
+;; One `.pdata` holds the unwind rows of typed functions and of the runtime that
+;; is still text, which lies ahead of them.
+(test
+  mir-windows-unwind-rows-ascend
+  (let
+    [src
+      "(import stdlib.io as io)
+(define (sum [a : i64] [b : i64]) (:cold) : i64
+  (+ (io.arg-count) (+ a b)))
+(define (main) : i64
+  (begin
+    (io.println \"sum\")
+    (sum 20 21)))
+"]
+    (for [lvl (iterator.range 0 4)]
+      (let
+        [u (src-unit (& src) (be_state.CompilerBackendTarget.Windows) lvl)]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        [framed : i64 0]
+        (for [i (iterator.range 0 u.fn-units.len)]
+          (when
+            (>= (array-ref u.fn-units.slots i).seh-push-count 0)
+            (+= framed 1)))
+        (test.assert-true (> framed 0) "typed functions with a frame")
+        (test.assert-true
+          (string.contains (& u.legacy-asm) ".pushsection .pdata")
+          "text functions with a frame")
+        (test.assert-true
+          (string.eq (& (unwind_rows.problem (& obj.bytes))) "")
+          "the rows ascend")))))

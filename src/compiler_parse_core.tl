@@ -275,7 +275,7 @@
         tag
         11)]
     (when
-      (= coordinates ast.ast-expr-span-packed-escape-tag)
+      (= coordinates 0)
       (let
         [wide : i64 (compiler-parse-origin-word storage 4)]
         [wide-base : i64
@@ -1538,20 +1538,18 @@
     (compiler-parse-decl-list-storage-key decls)
     (+ decls.offset slot)))
 
-;; The span of the first source-span wrapper reached from EXPR-ID through
-;; unary, annotation, cast and borrow nodes. A wrapper's own span is its
-;; sidecar view (an outer wrapper keeps its span as a ReSpan).
+;; The first source span shown from EXPR-ID through unary, annotation, cast and
+;; borrow nodes.
 (define (compiler-parse-expr-maybe-span
   [pool : (& pool ast.AstExprNodePoolState)]
   [expr-id : i64]) : CompilerParseMaybeDeclSpan
-  (match (ast.ast-expr-segment-bases-get pool.segment-bases expr-id)
-    [(Spanned _ _)
-      (match (ast.ast-expr-node-pool-state-view-span pool expr-id)
-        [(Some span) (Some span)]
-        [(No) None])]
-    [(or (Unary _ inner) (Ann inner _) (Cast inner _) (Borrow _ _ inner))
-      (compiler-parse-expr-maybe-span pool inner)]
-    [_ None]))
+  (match (ast.ast-expr-node-pool-state-view-span pool expr-id)
+    [(Some span) (Some span)]
+    [(No)
+      (match (ast.ast-expr-segment-bases-get pool.segment-bases expr-id)
+        [(or (Unary _ inner) (Ann inner _) (Cast inner _) (Borrow _ _ inner))
+          (compiler-parse-expr-maybe-span pool inner)]
+        [_ None])]))
 
 ;; A declaration without a recorded origin is located by its own span (a test)
 ;; or, for a generated definition, by its value or body.
@@ -9198,9 +9196,10 @@
                 (match parsed
                   [(Ok id)
                     (Ok
-                      (ast.ast-node-pool-context-expr-push
+                      (ast.ast-expr-spanned-with-pools
                         pools
-                        (Spanned id (ast-source-span-from-source-span span))))]
+                        id
+                        (ast-source-span-from-source-span span)))]
                   [(Err message) (Err message)]))))]
         [_
           (Err

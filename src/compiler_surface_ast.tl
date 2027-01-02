@@ -124,12 +124,10 @@
   ;; 6: identity references use surface-identity schema 2, whose template-source
   ;; and fresh-local records are capacity-independent portable components.
   ;;
-  ;; Expression-span sidecars do not change schema 5.  The canonical and sparse
-  ;; ReSpan records are generation-owned indexes derived deterministically while
-  ;; the decoder replays the still-required tag-0 AstExpr.Spanned rows through
-  ;; the destination pool's central push API.  They contain no additional wire
-  ;; data; malformed node references continue to fail in the existing decoder
-  ;; validation before a sidecar record can be observed.
+  ;; Expression spans do not change schema 5.  The encoder writes the span a
+  ;; node shows as a tag-0 AstExpr.Spanned row around it, and the decoder keeps
+  ;; those rows; malformed node references continue to fail in the existing
+  ;; decoder validation.
   ;;
   ;; 5: declaration paths encode physical provenance separately from effective
   ;; module ownership so hydrated dependency macros retain their package key.
@@ -1698,7 +1696,8 @@
             source-pools
             dest-pools
             (& (ast.ast-program copy))
-            false))]
+            false
+            true))]
       [out : byte_buf_core.ByteBufBuilder (byte_buf_core.byte-buf-builder-new)]
       (match compaction
         [(AstProgramCompaction compacted-program compacted-pools)

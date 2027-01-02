@@ -75,10 +75,10 @@ exit 135
 stderr match ^tl: .*mir_zero_divisor_shared_stub[.]tl:16:19: integer division or remainder error: dividend=8 divisor=0$
 exec "{{dir}}/main{{exe}}" 2
 exit 135
-stderr match ^tl: .*mir_zero_divisor_shared_stub[.]tl:22:6: integer division or remainder error: dividend=12 divisor=0$
+stderr match ^tl: .*mir_zero_divisor_shared_stub[.]tl:22:3: integer division or remainder error: dividend=12 divisor=0$
 exec "{{dir}}/main{{exe}}" 3
 exit 135
-stderr match ^tl: .*mir_zero_divisor_shared_stub[.]tl:25:6: integer division or remainder error: dividend=13 divisor=0$
+stderr match ^tl: .*mir_zero_divisor_shared_stub[.]tl:25:3: integer division or remainder error: dividend=13 divisor=0$
 exec "{{dir}}/main{{exe}}" 4
 exit 135
-stderr match ^tl: .*mir_zero_divisor_shared_stub[.]tl:28:6: integer division or remainder error: dividend=14 divisor=0$
+stderr match ^tl: .*mir_zero_divisor_shared_stub[.]tl:28:3: integer division or remainder error: dividend=14 divisor=0$

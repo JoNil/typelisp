@@ -170,17 +170,16 @@
   [build : (&mut build ReborrowBuild)]
   [source : (& source str)]
   [node-id : i64]) : unit
-  (match (ast.ast-node-get node-id)
+  (match (ast.ast-expr-get-unspanned node-id)
     [(or (Quote _) (Quasiquote _)) unit]
-    ;; A call's source span is on its `Spanned` wrapper.
-    [(Spanned inner span)
-      (match (ast.ast-node-get inner)
-        [(Call head args)
-          (when
-            (> (ast.ast-source-span-start-line span) 0)
-            (reborrow-scan-call! build source span head (& args)))
-          (reborrow-scan-children! build source inner)]
-        [_ (reborrow-scan-children! build source node-id)])]
+    [(Call head args)
+      (let
+        [span : ast.AstSourceSpan
+          (lint_manual_result.manual-result-span node-id)]
+        (when
+          (> (ast.ast-source-span-start-line span) 0)
+          (reborrow-scan-call! build source span head (& args)))
+        (reborrow-scan-children! build source node-id))]
     [_ (reborrow-scan-children! build source node-id)]))
 
 (define (reborrow-scan-children!
@@ -189,7 +188,7 @@
   [node-id : i64]) : unit
   (let
     [children : ast.AstExprList
-      (ast.ast-expr-child-ids (ast.ast-node-get node-id))]
+      (ast.ast-expr-child-ids (ast.ast-expr-get-unspanned node-id))]
     (for [index (iterator.range 0 children.len)]
       (reborrow-scan-expr!
         build

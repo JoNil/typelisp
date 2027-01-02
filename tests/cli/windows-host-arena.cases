@@ -67,10 +67,22 @@ extern void tl_region_mark(void), tl_region_reset(void), tl_alloc8(void);
 typedef void Copy(void *, const void *, long long);
 extern Copy tl_memcpy, tl_memcpy_fresh, tl_mem_copy_fwd, tl_mem_copy8_fwd;
 extern void tl_memchr(void);
-static DWORD64 unwind(DWORD64 pc, DWORD64 limit, int slots, CONTEXT *c) {
-    DWORD64 base, frame, stack[24];
+/* The next record of `symbol` from `pc` on, within the lowest listed symbol above it. */
+static DWORD64 unwind(void *symbol, DWORD64 pc, int slots, CONTEXT *c) {
+    static void *const symbols[] = {
+        tl_memcpy, tl_memcpy_fresh, tl_mem_copy_fwd, tl_mem_copy8_fwd, tl_memchr,
+        tl_array_zero, tl_mem_fill8, tl_tlci_call_image_entry,
+        tl_arena_make, tl_arena_make_atomic, tl_arena_destroy,
+        tl_alloc, tl_alloc_aligned, tl_alloc_zeroed, tl_alloc_tail,
+        tl_alloc_global, tl_region_mark, tl_region_reset, tl_alloc8,
+    };
+    DWORD64 base, frame, limit = 0, stack[24];
     PRUNTIME_FUNCTION fn = 0;
     void *data;
+    for (int i = 0; i < sizeof symbols / sizeof *symbols; ++i) {
+        DWORD64 at = (DWORD64)symbols[i];
+        if (at > (DWORD64)symbol && (!limit || at < limit)) limit = at;
+    }
     while (pc && pc < limit && !(fn = RtlLookupFunctionEntry(pc, &base, 0))) ++pc;
     if (!fn || base + fn->BeginAddress != pc || base + fn->EndAddress > limit) return 0;
     pc += ((BYTE *)(base + fn->UnwindData))[1];
@@ -86,27 +98,27 @@ static DWORD64 unwind(DWORD64 pc, DWORD64 limit, int slots, CONTEXT *c) {
 static int frames(void) {
     CONTEXT c;
     DWORD64 next;
-    if (!unwind((DWORD64)tl_memcpy, (DWORD64)tl_memcpy_fresh, 3, &c) || c.Rsi != 2 || c.Rdi != 3) return 0;
-    if (!unwind((DWORD64)tl_memcpy_fresh, (DWORD64)tl_mem_copy_fwd, 3, &c) || c.Rsi != 2 || c.Rdi != 3) return 0;
-    if (!unwind((DWORD64)tl_mem_copy_fwd, (DWORD64)tl_mem_copy8_fwd, 3, &c) || c.Rsi != 2 || c.Rdi != 3) return 0;
-    if (!unwind((DWORD64)tl_mem_copy8_fwd, (DWORD64)tl_memchr, 3, &c) || c.Rsi != 2 || c.Rdi != 3) return 0;
-    if (!unwind((DWORD64)tl_array_zero, (DWORD64)tl_mem_fill8, 1, &c) || c.Rdi != 1) return 0;
-    if (!unwind((DWORD64)tl_mem_fill8, (DWORD64)tl_tlci_call_image_entry, 1, &c) || c.Rdi != 1) return 0;
-    if (!unwind((DWORD64)tl_arena_make, (DWORD64)tl_arena_make_atomic, 9, &c)) return 0;
+    if (!unwind(tl_memcpy, (DWORD64)tl_memcpy, 3, &c) || c.Rsi != 2 || c.Rdi != 3) return 0;
+    if (!unwind(tl_memcpy_fresh, (DWORD64)tl_memcpy_fresh, 3, &c) || c.Rsi != 2 || c.Rdi != 3) return 0;
+    if (!unwind(tl_mem_copy_fwd, (DWORD64)tl_mem_copy_fwd, 3, &c) || c.Rsi != 2 || c.Rdi != 3) return 0;
+    if (!unwind(tl_mem_copy8_fwd, (DWORD64)tl_mem_copy8_fwd, 3, &c) || c.Rsi != 2 || c.Rdi != 3) return 0;
+    if (!unwind(tl_array_zero, (DWORD64)tl_array_zero, 1, &c) || c.Rdi != 1) return 0;
+    if (!unwind(tl_mem_fill8, (DWORD64)tl_mem_fill8, 1, &c) || c.Rdi != 1) return 0;
+    if (!unwind(tl_arena_make, (DWORD64)tl_arena_make, 9, &c)) return 0;
     if (c.Rsi != 7 || c.Rbx != 8 || c.Rbp != 9) return 0;
-    if (!unwind((DWORD64)tl_arena_make_atomic, (DWORD64)tl_arena_destroy, 9, &c)) return 0;
+    if (!unwind(tl_arena_make_atomic, (DWORD64)tl_arena_make_atomic, 9, &c)) return 0;
     if (c.Rsi != 7 || c.Rbx != 8 || c.Rbp != 9) return 0;
-    next = unwind((DWORD64)tl_arena_destroy, (DWORD64)tl_alloc, 9, &c);
+    next = unwind(tl_arena_destroy, (DWORD64)tl_arena_destroy, 9, &c);
     if (!next || c.R12 != 6 || c.Rsi != 7 || c.Rbx != 8 || c.Rbp != 9) return 0;
-    if (!unwind(next, (DWORD64)tl_alloc, 9, &c) || c.Rsi != 7 || c.Rbx != 8 || c.Rbp != 9) return 0;
-    next = unwind((DWORD64)tl_alloc, (DWORD64)tl_alloc_aligned, 11, &c);
+    if (!unwind(tl_arena_destroy, next, 9, &c) || c.Rsi != 7 || c.Rbx != 8 || c.Rbp != 9) return 0;
+    next = unwind(tl_alloc, (DWORD64)tl_alloc, 11, &c);
     if (!next || c.Rbp != 11) return 0;
-    if (!unwind(next, (DWORD64)tl_alloc_aligned, 11, &c) || c.Rbp != 11) return 0;
-    if (!unwind((DWORD64)tl_alloc_aligned, (DWORD64)tl_alloc_zeroed, 15, &c) || c.Rbp != 15) return 0;
-    if (!unwind((DWORD64)tl_alloc_zeroed, (DWORD64)tl_alloc_tail, 1, &c)) return 0;
-    if (!unwind((DWORD64)tl_alloc_global, (DWORD64)tl_region_mark, 7, &c)) return 0;
+    if (!unwind(tl_alloc, next, 11, &c) || c.Rbp != 11) return 0;
+    if (!unwind(tl_alloc_aligned, (DWORD64)tl_alloc_aligned, 15, &c) || c.Rbp != 15) return 0;
+    if (!unwind(tl_alloc_zeroed, (DWORD64)tl_alloc_zeroed, 1, &c)) return 0;
+    if (!unwind(tl_alloc_global, (DWORD64)tl_alloc_global, 7, &c)) return 0;
     if (c.R13 != 6 || c.Rbx != 7) return 0;
-    if (!unwind((DWORD64)tl_region_reset, (DWORD64)tl_alloc8, 9, &c)) return 0;
+    if (!unwind(tl_region_reset, (DWORD64)tl_region_reset, 9, &c)) return 0;
     return c.R14 == 5 && c.R13 == 6 && c.R12 == 7 && c.Rbx == 8 && c.Rbp == 9;
 }
 static int copies(Copy *copy, int width) {

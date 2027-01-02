@@ -1,0 +1,42 @@
+# `--verify-ir` refuses a trap without a source position. These take an element
+# out of an array, step over an owned one or over several at once, and use the
+# checks and divides a `foreach` makes itself.
+target -
+opt 0 1 2 s
+args --verify-ir
+
+# At -O2 this takes `as-bytes` from the prebuilt library's interface, which
+# stores no positions; `--verify-ir` knows that reason.
+file imported.tl
+(import stdlib.byte_buf)
+
+(define (main) : i64
+  (let
+    [buf : byte_buf.ByteBuf (byte_buf.ByteBuf (__tl_make-array u8 42) 42)]
+    (byte_buf.bytes-length (byte_buf.as-bytes (& buf)))))
+end-file
+
+case trap-positions-verify-take
+source tests/integration/array_take_cleanup.tl
+do link-run
+exit 42
+
+case trap-positions-verify-owned-for
+source tests/safety/mir_for_owned_items_ok.tl
+do link-run
+exit 42
+
+case trap-positions-verify-for-sources
+source tests/integration/for_macro_sources.tl
+do link-run
+exit 42
+
+case trap-positions-verify-foreach-2d
+source tests/spmd/foreach_2d_native.tl
+do link-run
+exit 42
+
+case trap-positions-verify-imported
+source {{work}}/imported.tl
+do link-run
+exit 42

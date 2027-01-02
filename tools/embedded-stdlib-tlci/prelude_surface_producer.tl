@@ -162,7 +162,7 @@
     [macro-decl-count : i64
       (match (& expanded)
         [(Program decls) (ast.ast-decl-list-len decls)])]
-    (if (spec.compiler-specialize-needed-with-pools (& expanded) pools)
+    (if (spec.compiler-specialize-needed? (& expanded))
       (match (spec.compiler-specialize-program-with-paths-and-pools
         (& expanded)
         (& expanded-paths)

@@ -1,5 +1,7 @@
 ;; Exercise the labels and relocations that can cross emitted helper fragments.
+(import compiler_backend_debug_tables as be_debug)
 (import compiler_backend_runtime_prune as prune)
+(import compiler_backend_state as be_state)
 (import compiler_str_cat as str_cat)
 (import stdlib.string)
 (import stdlib.test)
@@ -82,8 +84,6 @@ tl_oob_abort_at:
   (let
     [program : String
       (str_cat.str-cat
-        "    .tl_abort_row f, .L_pc, .L_path, \"p.tl\", 4097, tl_oob_abort_at
-"
         (fragment "tl_oob_abort_at:
     ret
 ")
@@ -96,25 +96,26 @@ tl_oob_abort_at:
         (fragment "tl_panic_at:
     ret
 ")
-        "    .irp kind, tl_oob_abort_at, tl_div_abort_at, tl_shift_abort_at, tl_panic_at
-    .ifdef .L_tl_abort_used_\\kind
-    jmp \\kind
-    .endif
-    .endr
-")]
+        (be_debug.compiler-backend-abort-table-trailer
+          (be_state.CompilerBackendTarget.Linux)
+          false
+          1
+          false
+          false
+          false))]
     [output : String (prune-text program)]
     (test.assert-true
       (string.contains (& output) "tl_oob_abort_at:\n")
-      "the abort row keeps its handler")
+      "the stub of the used kind keeps its handler")
     (test.assert-true
       (not (string.contains (& output) "tl_div_abort_at:\n"))
-      "the iteration list does not keep the division abort handler")
+      "an unused division abort handler goes")
     (test.assert-true
       (not (string.contains (& output) "tl_shift_abort_at:\n"))
-      "the iteration list does not keep the shift abort handler")
+      "an unused shift abort handler goes")
     (test.assert-true
       (not (string.contains (& output) "tl_panic_at:\n"))
-      "the iteration list does not keep the panic handler")))
+      "an unused panic handler goes")))
 
 (test
   compiler-backend-runtime-prune-mid-stream-ranges

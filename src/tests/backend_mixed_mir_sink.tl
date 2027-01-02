@@ -10,7 +10,7 @@
 (import stdlib.test)
 
 ;; Every function goes to the object, and so do the entry of the executable and
-;; the three typed thread functions of the runtime.
+;; the typed thread functions and memory helpers of the runtime.
 (test
   backend-mir-sink-takes-program-entry
   (builtins.compiler-builtin-initialize-for-parse!)
@@ -58,7 +58,7 @@ entry:
       [(Ok u)
         (test.assert-true
           (and
-            (= u.fn-units.len 6)
+            (= u.fn-units.len 8)
             (string.eq (& (array-ref u.fn-units.slots 0).symbol) "_tl_start")
             (not (string.contains (& u.legacy-asm) "_tl_direct:"))
             (not (string.contains (& u.legacy-asm) "_tl_start:"))

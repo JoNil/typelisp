@@ -60,7 +60,7 @@ dead_valid_shifts|all|0,1,2|tests/integration/dead_valid_shifts.tl|42|-|-|-|stag
 dead_valid_shifts_dynamic|all|2|tests/integration/dead_valid_shifts.tl|42|-|63|-|stage-stdlib
 dead_shift_dynamic_width|all|2|tests/integration/dead_valid_shifts.tl|129|-|64|-|stage-stdlib+expected-stderr:tl: $SRC:22:5: shift count out of range: count=64 width=64\n
 dead_shift_dynamic_negative|all|2|tests/integration/dead_valid_shifts.tl|129|-|-1|-|stage-stdlib+expected-stderr:tl: $SRC:22:5: shift count out of range: count=-1 width=64\n
-runtime_panic_site_trap|all|-|tests/integration/runtime_panic_site_trap.tl|134|-|-|stdlib/io.tl|expected-stderr:tl: $SRC:4:4: panic: boom\n
+runtime_panic_site_trap|all|-|tests/integration/runtime_panic_site_trap.tl|134|-|-|stdlib/io.tl|expected-stderr:tl: $SRC:4:3: panic: boom\n
 tail_self_loop|all|-|tests/integration/tail_self_loop.tl|42|-|-|-|-
 runtime_atomic_raw_pointer|all|-|tests/integration/runtime_atomic_raw_pointer.tl|42|-|-|stdlib/runtime.tl|-
 register_resident_enum|all|-|tests/integration/register_resident_enum.tl|42|-|-|-|-

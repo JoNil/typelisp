@@ -181,7 +181,7 @@ contains rep movsb
 contains tl_current_arena:
 contains tl_thread_init:
 contains tl_current_arena@tpoff
-contains .L_tl_alloc_new_arena:
+contains .L_tl_alloc_exhausted:
 contains call .L_tl_alloc8
 count-fixed >= 1 rep movsb
 not-contains .extern tl_alloc

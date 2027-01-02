@@ -1,0 +1,75 @@
+# A gang checks an index right before the load that it is for. The trap is the first one
+# of the scalar loop, whichever lane and array fail.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+case gather-lane-checks
+source tests/spmd/gather_lane_checks.tl
+do link-run
+exit 0
+stderr empty
+
+case gather-lane-checks-gang
+source tests/spmd/gather_lane_checks.tl
+do compile
+opt 0
+mode avx2 avx512
+in fn _tl_gather_lane_checks_gangs
+contains foreach_gang_ready
+contains foreach_gang_restore
+
+case gather-lane-checks-fields
+source tests/spmd/gather_lane_checks.tl
+do link-run
+args --cfg fields
+exit 0
+stderr empty
+
+case gather-lane-checks-fields-gang
+source tests/spmd/gather_lane_checks.tl
+do compile
+opt 0
+mode avx2 avx512
+args --cfg fields
+in fn _tl_gather_lane_checks_field_gangs
+contains foreach_gang_ready
+contains foreach_gang_restore
+
+case gather-lane-checks-fields-{{each}}
+source tests/spmd/gather_lane_checks.tl
+each trap-short trap-order
+do link-run
+args --cfg fields --cfg {{each}}
+exit 134
+in stderr
+contains tests/spmd/gather_lane_checks.tl:
+contains array index out of bounds: index=30 length=23
+
+case gather-lane-checks-{{each}}
+source tests/spmd/gather_lane_checks.tl
+each trap-short trap-order
+do link-run
+args --cfg {{each}}
+exit 134
+in stderr
+contains tests/spmd/gather_lane_checks.tl:
+contains array index out of bounds: index=30 length=23
+
+case gather-lane-checks-trap-long
+source tests/spmd/gather_lane_checks.tl
+do link-run
+args --cfg trap-long
+exit 134
+in stderr
+contains tests/spmd/gather_lane_checks.tl:
+contains array index out of bounds: index=41 length=41
+
+case gather-lane-checks-trap-negative
+source tests/spmd/gather_lane_checks.tl
+do link-run
+args --cfg trap-negative
+exit 134
+in stderr
+contains tests/spmd/gather_lane_checks.tl:
+contains array index out of bounds: index=-3 length=41

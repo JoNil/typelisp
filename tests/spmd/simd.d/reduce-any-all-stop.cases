@@ -12,6 +12,20 @@ exit 42
 in stderr
 empty
 
+# The scalar loop branches on the value and holds no result.
+case reduce-any-all-branch
+source tests/spmd/reduce_any_all_stop.tl
+opt 2
+mode scalar
+in fn _tl_reduce_any_all_stop_any_equal
+narrow ranges:^[.]L[^ ]*_foreach_header[.][0-9]+:$~^[.]L[^ ]*_foreach_exit[.][0-9]+:$
+count = 3 ^[[:space:]]+cmp
+not-match ^[[:space:]]+(set|cmov|and|or|test)
+in fn _tl_reduce_any_all_stop_all_other
+narrow ranges:^[.]L[^ ]*_foreach_header[.][0-9]+:$~^[.]L[^ ]*_foreach_exit[.][0-9]+:$
+count = 3 ^[[:space:]]+cmp
+not-match ^[[:space:]]+(set|cmov|and|or|test)
+
 case reduce-any-undecided-traps
 source tests/spmd/reduce_any_all_stop.tl
 do link-run

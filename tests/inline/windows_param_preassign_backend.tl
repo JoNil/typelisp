@@ -147,6 +147,7 @@
     (& (ir.compiler-ir-representation-index-empty))
     (regalloc.compiler-reg-assignment-table-empty)
     false
+    false
     false).plan
     [(Plan assignments ineligible _ _ _ _)
       (and

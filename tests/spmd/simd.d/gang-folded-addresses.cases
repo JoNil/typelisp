@@ -1,0 +1,12 @@
+# An unrolled gang loop over six arrays keeps every array pointer in a register: the
+# addresses fold into the accesses, so they need none of their own.
+target -
+
+case folded-addresses-shape
+source benchmarks/spmd_image_conv/bench.tl
+mode avx2
+opt 2
+in fn _tl_bench_conv_horiz
+narrow labeled-block:__unroll_body:
+contains vmulps
+not-contains (%rsp)

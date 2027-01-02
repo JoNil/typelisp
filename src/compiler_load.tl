@@ -6,6 +6,7 @@
 (import package_git_remote as git_remote)
 (import compiler_target_cfg_core as target_cfg)
 (import cli_option_core as cli_option)
+(import host_fs_link as link)
 
 ;; compiler_load.tl - Shared selfhost compiler source/import loader.
 (import stdlib.clone as clone_gen)
@@ -6733,6 +6734,7 @@
   [root : (& str)]
   [source : (& str)]) : bool
   (and
+    (not (string.eq root ""))
     (source_overlay.compiler-source-path-under? root source)
     (match (compiler-load-discover-manifest-up-to-with-state
       state
@@ -8082,8 +8084,8 @@
               (OkIoBool
                 (compiler-load-stdlib-root-owns?
                   state
-                  (& (compiler-load-canonical-path-at cwd (& root)))
-                  (& (compiler-load-canonical-path-at cwd (& candidate)))))]
+                  (& (cli_option.compiler-stdlib-path (& root) cwd))
+                  (& (cli_option.compiler-stdlib-path (& candidate) cwd))))]
             [(OkIoBool false)
               (when
                 (compiler-load-session-state-disk-observer-active? state)
@@ -8828,18 +8830,6 @@
           (string.copy other)
           "; name the file by its full path to use it as an ordinary program, or its directory with --stdlib-root to use it as the stdlib module")))))
 
-;; Whether two paths name one file on disk: 1, 0, or -1 when a path has none.
-(define (compiler-load-same-disk-file [a : (& str)] [b : (& str)]) : i64
-  (match (fs.file-identity a)
-    [(OkFsFileIdentity left)
-      (match (fs.file-identity b)
-        [(OkFsFileIdentity right)
-          (if (and (= left.device right.device) (= left.file right.file))
-            1
-            0)]
-        [_ -1])]
-    [_ -1]))
-
 ;; A named root must not supply another file as the stdlib module that the entry
 ;; PATH, spelled `stdlib/x.tl`, is to its importers (#12744). A prelude's path is
 ;; logical and names no entry. A package's sources are not checked: `test` loads
@@ -8858,7 +8848,7 @@
       stdlib-roots)
       [(RootFound other)
         (when
-          (= (compiler-load-same-disk-file path (& other)) 0)
+          (= (link.same-disk-file path (& other)) 0)
           (return
             (Err
               (compiler-load-resolved-source-conflict-diagnostic path (& other)))))]
@@ -10575,7 +10565,7 @@
         [root (svec.get (& all) index "")]
         [kind
           (fs.try-file-kind
-            (& (compiler-load-canonical-path-at (& paths.cwd) (& root))))]
+            (& (cli_option.compiler-stdlib-path (& root) (& paths.cwd))))]
         (unless
           (match kind
             [(OkFsFileKind found) (fs.file-kind-directory? found)]
@@ -19745,7 +19735,7 @@
             (string.eq
               (compiler-load-canonical-path (& pa))
               (compiler-load-canonical-path (& pb)))
-            (= (compiler-load-same-disk-file (& pa) (& pb)) 1)))))))
+            (= (link.same-disk-file (& pa) (& pb)) 1)))))))
 
 ;; Identity of PATH below its package directory, or below ROOT (SPEC 4.4.1).
 (define (compiler-load-source-name-id
@@ -19991,7 +19981,7 @@
       (compiler-load-stdlib-import? (& mp))
       (compiler-load-path-suffix? (& np) (& mp))
       (match (compiler-load-resolve-stdlib-root (& suf) (& r))
-        [(RootFound f) (= (compiler-load-same-disk-file (& p) (& f)) 1)]
+        [(RootFound f) (= (link.same-disk-file (& p) (& f)) 1)]
         [_ (compiler-load-stdlib-equiv? st (& mp) (& p))]))))
 
 (define (compiler-load-source-label [source-id : i64] [module-id : i64])
@@ -23608,7 +23598,7 @@
       [value : String (svec.get values index "")]
       [item : String
         (if paths
-          (cli_option.compiler-invocation-path (& value) directory)
+          (cli_option.compiler-stdlib-root (& value) directory)
           value)]
       (unless
         (load_path_map.contains-borrowed? seen (& item))
@@ -25750,15 +25740,16 @@
   [root : (& str)]) : unit
   (let
     [canonical : String
-      (compiler-load-canonical-path-at
-        (& (compiler-load-session-invocation-paths-ref state).cwd)
-        root)]
+      (cli_option.compiler-stdlib-path
+        root
+        (& (compiler-load-session-invocation-paths-ref state).cwd))]
     [count : i64
       (array-length
         (&
           (array-ref
             (compiler-load-session-data state).embedded-stdlib-provenance.roots
             0)))]
+    (when (string.eq canonical "") (return unit))
     (unless
       (any? [index (iterator.range 0 count)]
         (string.eq
@@ -26159,7 +26150,12 @@
       (not (compiler-load-synthetic-provenance-path? path))
       (compiler-load-under-stdlib-root?
         (& compiler-load-active-session-state)
-        (& (compiler-load-canonical-path path))))))
+        (&
+          (cli_option.compiler-stdlib-path
+            path
+            (&
+              (compiler-load-session-invocation-paths-ref
+                compiler-load-active-session-state).cwd)))))))
 
 ;: The canonical directory of the nearest `typelisp.pkg` at or above the source
 ;: at PATH, whatever stdlib roots are named. The walk ends at the cwd's manifest
@@ -26187,28 +26183,16 @@
 ;: package root, so it has the provider of the same package loaded from source.
 (define (compiler-load-provider-id-for-path [path : (& str)]) : i64
   (cond
-    [(compiler-load-tli-stdlib-provider-path? path)
-      (compiler-load-provider-stdlib)]
-    [(compiler-load-embedded-stdlib-provenance-path? path)
-      (compiler-load-provider-stdlib)]
-    [(or
-        (= (string.string-length path) 0)
-        (compiler-load-string-prefix-at? path "<" 0)
-        (compiler-load-string-prefix-at? path "tli:" 0))
+    [(compiler-load-stdlib-provider-path? path) (compiler-load-provider-stdlib)]
+    [(compiler-load-synthetic-provenance-path? path)
       (compiler-load-provider-unknown)]
     [else
-      (let
-        [source : String (compiler-load-canonical-path path)]
-        (if (compiler-load-under-stdlib-root?
-          (& compiler-load-active-session-state)
-          (& source))
-          (compiler-load-provider-stdlib)
-          (match (compiler-load-source-package-dir
-            (& compiler-load-active-session-state)
-            (& source))
-            [(CompilerLoadSomePath dir)
-              (ci.intern (source_overlay.compiler-source-path-fold (& dir)))]
-            [(CompilerLoadNoPath) (compiler-load-provider-no-package)])))]))
+      (match (compiler-load-source-package-dir
+        (& compiler-load-active-session-state)
+        path)
+        [(CompilerLoadSomePath dir)
+          (ci.intern (source_overlay.compiler-source-path-fold (& dir)))]
+        [(CompilerLoadNoPath) (compiler-load-provider-no-package)])]))
 
 ;: CFGS for parsing a file read from PATH: only stdlib source may write the
 ;: private steps (#12640).
@@ -26220,7 +26204,7 @@
     (parser.compiler-parse-user-source-cfgs cfgs)
     (let
       [p (& (compiler-load-session-invocation-paths-ref state))]
-      [canon (compiler-load-canonical-path-at (& p.cwd) path)]
+      [canon (cli_option.compiler-stdlib-path path (& p.cwd))]
       (cond
         [(compiler-load-under-stdlib-root? state (& canon)) cfgs]
         [(>= (compiler-load-fetched-source-index p (& canon)) 0)

@@ -133,7 +133,7 @@
     [stack-idx : i64 (array-ref banks 3)]
     [is-float : bool (be_operand.compiler-backend-float-type? ty)]
     [private-memory-size : i64
-      (be_facts.compiler-backend-abi-memory-size-ref type-segment-bases ty)]
+      (compiler_ir_types.compiler-ir-abi-memory-size type-segment-bases ty)]
     (cond
       [(and
         (be_state.compiler-backend-target-sysv-aggregates? target convention)

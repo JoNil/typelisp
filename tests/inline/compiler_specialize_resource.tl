@@ -96,7 +96,8 @@
       (let
         [intern-state (ci.intern-compat-state-capture-active)]
         (spec.spec-owner-context-new pools intern-state))]
-    [expr : ast.AstExpr (resource-with-owner (& owner))]
+    [expr : i64
+      (spec.spec-owner-expr-push (& owner) (& (resource-with-owner (& owner))))]
     [subs : spec.SpecSubst
       (spec.SpecSubst
         (spec.spec-type-subst-cons
@@ -109,7 +110,7 @@
           (I64)
           (spec.spec-value-subst-new)))]
     [ambient-count : i64 (ast.ast-node-pool-len)]
-    (match (spec.spec-substitute-expr-with-owner (& owner) (& expr) (& subs))
+    (match (spec.spec-substitute-expr-with-owner (& owner) expr (& subs))
       [(Ok result)
         (test.assert-true
           (rewritten-resource-ok? (& owner) result)

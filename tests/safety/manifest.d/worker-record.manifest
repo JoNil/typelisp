@@ -1,0 +1,4 @@
+# Safety corpus cases: lifetimes a constructor does not choose, next to a binding with the same name.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+constructor_unchosen_formal_named_binding_ok|run-exit|tests/safety/constructor_unchosen_formal_named_binding_ok.tl|42|-

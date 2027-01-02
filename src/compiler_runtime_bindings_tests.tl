@@ -10,8 +10,6 @@
 (import compiler_backend_final_tests as final_tests)
 (import compiler_backend_test_support as test_support)
 (import compiler_backend_runtime_common as runtime_common)
-(import compiler_backend_runtime_linux as runtime_linux)
-(import compiler_backend_runtime_windows as runtime_windows)
 
 ;; --- table schema validation (test-only; table lives in compiler_runtime_bindings) ---
 (define (runtime-binding-compiler-owned? [name : (& name str)]) : bool
@@ -223,9 +221,7 @@
 (define (runtime-bindings-test-runtime-text
   [features : runtime_common.CompilerBackendRuntimeFeatures]) : String
   (str_cat.str-cat
-    (runtime_windows.compiler-backend-runtime-functions-for-executable
-      (& features)
-      true)
+    (test_support.compiler-backend-test-runtime-functions true (& features))
     (test_support.compiler-backend-runtime-data-text
       (Windows)
       (& features)
@@ -234,10 +230,7 @@
 
 (define (runtime-bindings-test-linux-runtime-text
   [features : runtime_common.CompilerBackendRuntimeFeatures]) : String
-  (runtime_linux.compiler-backend-runtime-functions-for-executable
-    (& features)
-    false
-    false))
+  (test_support.compiler-backend-test-runtime-functions false (& features)))
 
 ;; A name the compiler's own program output defines: `main`, or a TypeLisp
 ;; runtime label.

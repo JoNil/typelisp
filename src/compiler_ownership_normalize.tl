@@ -606,7 +606,7 @@
           (let
             [cleanup? : bool (array-ref w.state.classes index).cleanup?]
             (set! (array-ref w.state.type-cleanups type-count) cleanup?)
-            (when cleanup? (set! normalize-body-has-cleanup? true)))
+            (when cleanup? (set! w.state.has-cleanup? true)))
           (set! w.state.type-count (+ type-count 1)))))
     (Ok (array-ref w.state.class-types key))))
 
@@ -1292,12 +1292,6 @@
       (set! index (+ index 1)))
     found))
 
-;; Set while normalizing a body once any type class in the body has a cleanup
-;; hook, so `normalize-call!` skips per-argument cleanup checks in bodies with
-;; no cleanup types (#10838).
-(define normalize-body-has-cleanup? : bool
-  false)
-
 (define (normalize-cleanup-type?
   [state : (& state NormalizeState)]
   [type : i64]) : bool
@@ -1839,6 +1833,9 @@
   (type-references (__tl_dyn-array i64))
   ;; Per body type: its class owns a cleanup obligation.
   (type-cleanups (__tl_dyn-array bool))
+  ;; Whether any does, so `normalize-call!` skips per-argument cleanup checks in
+  ;; bodies with no cleanup types (#10838).
+  (has-cleanup? bool)
   ;; Reference transport, solved after the walk: a direct loan a reference
   ;; place may hold, a flow of one reference place into another, and a use of a
   ;; reference place at an instruction position (the block's instruction
@@ -8566,7 +8563,7 @@
   [place : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (when
-    (and normalize-body-has-cleanup? (>= place 0))
+    (and state.has-cleanup? (>= place 0))
     (let
       [root : i64 (normalize-place-root state place)]
       (when
@@ -10961,7 +10958,7 @@
             ;; #10838): track it as an active owner until the call consumes it.
             (when
               (and
-                normalize-body-has-cleanup?
+                w.state.has-cleanup?
                 (< (+ index 1) child-count)
                 (not (and store? (= index 0)))
                 (>= value.place 0)
@@ -23248,7 +23245,6 @@
   [lease : (& lease (typed.TypedBodyLease intern))]
   [root : typed.TypedOccurrenceId]
   [return-type : typed.TypedTypeId]) : NormalizeLenderLane
-  (set! normalize-body-has-cleanup? false)
   (let
     [w : (NormalizeWalk state store lease intern)
       (NormalizeWalk state store lease)]
@@ -23457,6 +23453,7 @@
           (seq classes (normalize-no-i64s))
           (__tl_make-array i64 normalize-first-value-type)
           (__tl_make-array bool normalize-first-value-type)
+          false
           (rep 17 (normalize-no-i64s))
           (seq products variances writes)
           (rep 3 (normalize-no-i64s))

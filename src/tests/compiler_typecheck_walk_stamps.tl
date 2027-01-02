@@ -204,56 +204,56 @@
   (=
     0
     (bit-or
-      tc.tc-walk-visits-0
+      (deref tc.tc-worker).walk-visits-0
       (bit-or
-        tc.tc-walk-serial-0
+        (deref tc.tc-worker).walk-serial-0
         (bit-or
-          tc.tc-walk-visits-1
+          (deref tc.tc-worker).walk-visits-1
           (bit-or
-            tc.tc-walk-serial-1
+            (deref tc.tc-worker).walk-serial-1
             (bit-or
-              tc.tc-walk-visits-2
+              (deref tc.tc-worker).walk-visits-2
               (bit-or
-                tc.tc-walk-serial-2
+                (deref tc.tc-worker).walk-serial-2
                 (bit-or
-                  tc.tc-walk-visits-3
+                  (deref tc.tc-worker).walk-visits-3
                   (bit-or
-                    tc.tc-walk-serial-3
+                    (deref tc.tc-worker).walk-serial-3
                     (bit-or
-                      tc.tc-walk-visits-4
+                      (deref tc.tc-worker).walk-visits-4
                       (bit-or
-                        tc.tc-walk-serial-4
+                        (deref tc.tc-worker).walk-serial-4
                         (bit-or
-                          tc.tc-walk-visits-5
+                          (deref tc.tc-worker).walk-visits-5
                           (bit-or
-                            tc.tc-walk-serial-5
+                            (deref tc.tc-worker).walk-serial-5
                             (bit-or
-                              tc.tc-walk-visits-6
+                              (deref tc.tc-worker).walk-visits-6
                               (bit-or
-                                tc.tc-walk-serial-6
+                                (deref tc.tc-worker).walk-serial-6
                                 (bit-or
-                                  tc.tc-walk-visits-7
+                                  (deref tc.tc-worker).walk-visits-7
                                   (bit-or
-                                    tc.tc-walk-serial-7
+                                    (deref tc.tc-worker).walk-serial-7
                                     (bit-or
-                                      tc.tc-walk-visits-8
+                                      (deref tc.tc-worker).walk-visits-8
                                       (bit-or
-                                        tc.tc-walk-serial-8
+                                        (deref tc.tc-worker).walk-serial-8
                                         (bit-or
-                                          tc.tc-walk-visits-9
+                                          (deref tc.tc-worker).walk-visits-9
                                           (bit-or
-                                            tc.tc-walk-serial-9
+                                            (deref tc.tc-worker).walk-serial-9
                                             (bit-or
-                                              tc.tc-walk-visits-10
+                                              (deref tc.tc-worker).walk-visits-10
                                               (bit-or
-                                                tc.tc-walk-serial-10
+                                                (deref tc.tc-worker).walk-serial-10
                                                 (bit-or
-                                                  tc.tc-walk-visits-11
+                                                  (deref tc.tc-worker).walk-visits-11
                                                   (bit-or
-                                                    tc.tc-walk-serial-11
+                                                    (deref tc.tc-worker).walk-serial-11
                                                     (bit-or
-                                                      tc.tc-walk-visits-12
-                                                      tc.tc-walk-serial-12)))))))))))))))))))))))))))
+                                                      (deref tc.tc-worker).walk-visits-12
+                                                      (deref tc.tc-worker).walk-serial-12)))))))))))))))))))))))))))
 
 (define (walk-job-table [job : tc.TcJobState]) : i64
   (tc.tc-macro-state-slot-address
@@ -672,7 +672,7 @@
     [(Err _ _) unit])
   (walk-expect
     "binding not restored after a failing check"
-    (= tc.tc-type-walk-job job.address))
+    (= (deref tc.tc-worker).type-walk-job job.address))
   (walk-expect "failing check left walk words open" (walk-words-idle?))
   (walk-expect
     "failing check kept the serial table"

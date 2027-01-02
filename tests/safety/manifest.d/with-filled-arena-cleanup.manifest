@@ -1,0 +1,21 @@
+# Safety corpus cases: with bindings filled in their body with arena content before a keeping cleanup runs (#13483), plus safe neighbors.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+with_filled_arena_cleanup_sink_reject|check-fail|tests/safety/with_filled_arena_cleanup_sink_reject.tl|-|arena `a` ends here while a value allocated in it is used later
+with_filled_arena_cleanup_direct_reject|check-fail|tests/safety/with_filled_arena_cleanup_direct_reject.tl|-|arena `a` ends here while a value allocated in it is used later
+with_filled_arena_cleanup_field_reject|check-fail|tests/safety/with_filled_arena_cleanup_field_reject.tl|-|arena `a` ends here while a value allocated in it is used later
+with_filled_arena_cleanup_helper_mut_reject|check-fail|tests/safety/with_filled_arena_cleanup_helper_mut_reject.tl|-|arena `a` ends here while a value allocated in it is used later
+with_filled_arena_cleanup_nested_with_reject|check-fail|tests/safety/with_filled_arena_cleanup_nested_with_reject.tl|-|arena `a` ends here while a value allocated in it is used later
+with_filled_arena_cleanup_early_break_reject|check-fail|tests/safety/with_filled_arena_cleanup_early_break_reject.tl|-|arena `a` ends here while a value allocated in it is used later
+with_filled_arena_cleanup_early_return_reject|check-fail|tests/safety/with_filled_arena_cleanup_early_return_reject.tl|-|arena `a` ends here while a value allocated in it is used later
+with_filled_arena_cleanup_early_try_reject|check-fail|tests/safety/with_filled_arena_cleanup_early_try_reject.tl|-|arena `a` ends here while a value allocated in it is used later
+with_filled_arena_cleanup_mutated_cb_reject|check-fail|tests/safety/with_filled_arena_cleanup_mutated_cb_reject.tl|-|arena `a` ends here while a value allocated in it is used later
+with_filled_arena_cleanup_non_arena_ok|run-exit|tests/safety/with_filled_arena_cleanup_non_arena_ok.tl|42|-
+with_filled_arena_cleanup_nop_ok|run-exit|tests/safety/with_filled_arena_cleanup_nop_ok.tl|42|-
+with_filled_arena_cleanup_nested_clean_ok|run-exit|tests/safety/with_filled_arena_cleanup_nested_clean_ok.tl|42|-
+with_filled_arena_cleanup_unmutated_cb_ok|run-exit|tests/safety/with_filled_arena_cleanup_unmutated_cb_ok.tl|42|-
+with_filled_arena_cleanup_unrelated_mut_ok|run-exit|tests/safety/with_filled_arena_cleanup_unrelated_mut_ok.tl|42|-
+with_filled_arena_cleanup_mut_borrow_reject|check-fail|tests/safety/with_filled_arena_cleanup_mut_borrow_reject.tl|-|arena `a` ends here while a value allocated in it is used later
+with_filled_arena_cleanup_mut_field_borrow_reject|check-fail|tests/safety/with_filled_arena_cleanup_mut_field_borrow_reject.tl|-|arena `a` ends here while a value allocated in it is used later
+with_filled_arena_cleanup_shadowed_cb_ok|run-exit|tests/safety/with_filled_arena_cleanup_shadowed_cb_ok.tl|42|-
+with_filled_arena_cleanup_mut_before_shadow_reject|check-fail|tests/safety/with_filled_arena_cleanup_mut_before_shadow_reject.tl|-|arena `a` ends here while a value allocated in it is used later

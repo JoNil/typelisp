@@ -879,7 +879,9 @@
       (tli-write-u32! ctx (array-length (deref set)))
       (for [k (iterator.range 0 (array-length (deref set)))]
         (tli-write-u32! ctx (array-ref (deref set) k)))))
-  (tli-write-u32! ctx (+ row.assumed-call-set 1))
+  (tli-write-u32! ctx (array-length row.assumed-calls))
+  (for [index (iterator.range 0 (array-length row.assumed-calls))]
+    (tli-write-u32! ctx (array-ref row.assumed-calls index)))
   (tli-write-u32! ctx (array-length row.borrowed-calls))
   (for [index (iterator.range 0 (array-length row.borrowed-calls))]
     (tli-write-u32! ctx (+ (array-ref row.borrowed-calls index) 1)))
@@ -4047,7 +4049,7 @@
             (__tl_dyn-array i64)
             4
             (tli-read-arena-call-set! rd))
-          (- (tli-read-u32! rd) 1)
+          (read-counted! rd i64 4 (tli-read-u32! rd))
           (read-counted! rd i64 4 (- (tli-read-u32! rd) 1))
           (read-counted!
             rd
@@ -4153,6 +4155,25 @@
     i64)
   (read-counted! rd i64 4 (tli-read-u32! rd)))
 
+;; Every bit of an `assumed-calls` mask.
+(define tli-assumed-mask : i64
+  7)
+
+;; Whether call-set row `row` names `unit`, any function value.
+(define (tli-call-set-any?
+  [record : (& record tli.TliModuleRecord)]
+  [row : i64]) : bool
+  (when (>= row (array-length record.arena-call-sets)) (return false))
+  (let
+    [set (& (array-ref record.arena-call-sets row))]
+    (for [k (iterator.range 0 (array-length (deref set)))]
+      (when
+        (< (array-ref (deref set) k) (array-length record.arena-call-types))
+        (match (& (array-ref record.arena-call-types (array-ref (deref set) k)))
+          [(tli.TliType.Unit) (return true)]
+          [_ unit])))
+    false))
+
 ;; Every summary names a call-set row of its record, and every row names a
 ;; call type of it. An assumed row names at least one.
 (define (tli-check-arena-call-sets!
@@ -4163,14 +4184,30 @@
     [types : i64 (array-length record.arena-call-types)]
     [bad : bool
       (or
-        (>= record.assumed-call-set sets)
-        (and
-          (>= record.assumed-call-set 0)
-          (=
-            (array-length
-              (array-ref record.arena-call-sets record.assumed-call-set))
-            0))
+        (!= (% (array-length record.assumed-calls) 2) 0)
         (> record.skimmed-fns.call-sets sets))]
+    ;; Rows ascend; every check asks about stores into a global, and of any
+    ;; function value about nothing else.
+    (for [index (iterator.range 0 (array-length record.assumed-calls))]
+      (let
+        [value (array-ref record.assumed-calls index)]
+        (when
+          (if (= (% index 2) 0)
+            (or
+              (>= value sets)
+              (= (array-length (array-ref record.arena-call-sets value)) 0)
+              (and
+                (> index 1)
+                (<= value (array-ref record.assumed-calls (- index 2)))))
+            (or
+              (= (bit-and value tli.tli-assumed-global) 0)
+              (> value tli-assumed-mask)
+              (and
+                (!= value tli.tli-assumed-global)
+                (tli-call-set-any?
+                  record
+                  (array-ref record.assumed-calls (- index 1))))))
+          (set! bad true))))
     (for [index (iterator.range 0 (array-length record.functions))]
       (when
         (or

@@ -313,6 +313,26 @@
 (define (give-up! [g : (&mut Gangs)] [why : String]) : unit
   (when (= (string.string-length (& g.why)) 0) (set! g.why why)))
 
+;; Whether the gangs fold integers of 64 bits on SSE2. Two lanes only pay there for values
+;; that memory gives a register at a time. The index is free in the scalar loop, and an
+;; EXTREME takes so long to compare that it leaves no time for work on one lane after
+;; the other.
+(define (folds-pairs? [g : (& Gangs)] [extreme : bool]) : bool
+  (match (& g.loop.backend)
+    [(Sse2)
+      (match (& g.loop.fold)
+        [(Some fold)
+          (and
+            (lane-integer? (& fold.ty))
+            (= (lane-bytes (& fold.ty)) 8)
+            (or
+              (not extreme)
+              (match fold.op
+                [(or (Min) (Max)) true]
+                [_ false])))]
+        [(No) false])]
+    [_ false]))
+
 (define (unsupported! [g : (&mut Gangs)] [why : String]) : Fact
   (give-up! g why)
   (Unknown))
@@ -880,6 +900,49 @@
             unit])))
     first))
 
+;; The lanes of TY in BUFFER, which were stored one by one. Each is put into its register
+;; on its own: a load of them all would wait until the last store is in the cache.
+(define (from-single-stores!
+  [g : (&mut Gangs)]
+  [buffer : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : i64
+  (let
+    [first : i64 g.values.len]
+    [lanes : i64 (register-lanes g ty)]
+    (when
+      (or (< (lane-bytes ty) 4) (< (lane-bytes ty) g.bytes))
+      (return (from-buffer! g buffer ty)))
+    (for [part (iterator.range 0 (registers g ty))]
+      (let
+        [into : ir.CompilerIrValue Unit]
+        (for [lane (iterator.range 0 lanes)]
+          (match (checked.buffer-access
+            (deref buffer)
+            g.lanes
+            (+ (* part lanes) lane)
+            1
+            (No)
+            (lane-bytes ty))
+            [(Some access)
+              (let
+                [var : i64 (fresh-var! g)]
+                (emit!
+                  g
+                  (ir.ir-instr-gather-load
+                    var
+                    (deref (checked.access-data (& access)))
+                    into
+                    (deref (checked.access-first (& access)))
+                    lane
+                    lanes
+                    (deref ty)))
+                (set! into (Var var)))]
+            [(No)
+              (give-up! g "a lane outside its buffer")
+              unit]))
+        (add-value! g into)))
+    first))
+
 ;; Put the registers AT with lanes of TY in memory.
 (define (to-buffer! [g : (&mut Gangs)] [at : i64] [ty : (& ast.AstType)]) : ir.CompilerIrValue
   (let
@@ -946,6 +1009,12 @@
       (let
         [each : i64 (scalars! g at from to)]
         (when (< (lane-bytes to) g.bytes) (return each))
+        ;; Its scalar loop is faster than the way through memory.
+        (match (& g.loop.backend)
+          [(Sse2)
+            (give-up! g "lanes that change their width")
+            (return each)]
+          [_ unit])
         ;; The vector is loaded right after its lanes are stored one by one, which stalls.
         ;; A scalar loop folds wider lanes faster than that.
         (when
@@ -959,7 +1028,7 @@
           [buffer : ir.CompilerIrValue (buffer! g to)]
           (for [lane (iterator.range 0 g.lanes)]
             (store-one-lane! g (& buffer) lane (value-at g (+ each lane)) to))
-          (from-buffer! g (& buffer) to)))]))
+          (from-single-stores! g (& buffer) to)))]))
 
 ;; COUNT registers of FROM from AT on, two by two, as half as many of TO.
 (define (join!
@@ -988,6 +1057,13 @@
 
 ;; The mask of the whole gang from those of its COUNT parts from AT on.
 (define (join-masks! [g : (&mut Gangs)] [at : i64] [count : i64]) : ir.CompilerIrValue
+  (match (& g.loop.backend)
+    [(Sse2)
+      ;; Its scalar loop is faster than such a mask for small elements.
+      (when
+        (and (> count 1) (< g.bytes 4))
+        (give-up! g "a mask of lanes that are wider than the gang's"))]
+    [_ unit])
   (while (> count 1)
     (set! at (join! g at count (& (ast.AstType.Bool)) (& (ast.AstType.Bool))))
     (set! count (/ count 2)))
@@ -1074,6 +1150,10 @@
         [base : i64 (fresh-var! g)]
         [sum : i64 (fresh-var! g)]
         [at : i64 g.values.len]
+        (when
+          (folds-pairs? g false)
+          (give-up! g "a fold of the index in two lanes")
+          (return 0))
         (emit! g (Splat base first lanes (I64)))
         (emit!
           g
@@ -1351,7 +1431,7 @@
     some))
 
 ;; Fill DOMS and POSTDOMS. False if the blocks are not a region of forward branches
-;; that ends in one jump to the header.
+;; whose last one alone goes back to the header.
 (define (order-blocks! [g : (&mut Gangs)]) : bool
   (let
     [count : i64 (array-length g.loop.blocks)]
@@ -1363,7 +1443,7 @@
       (let
         [dom : i64 -1]
         [back : Edges (edges-to g block header)]
-        (when (or back.no (!= back.yes (= block (- count 1)))) (return false))
+        (when (!= (or back.yes back.no) (= block (- count 1))) (return false))
         (for [from (iterator.range 1 count)]
           (let
             [edges : Edges (edges-to g from (block-label g block))]
@@ -1465,16 +1545,21 @@
       [narrow : i64 (fresh-var! g)]
       (uniform! g narrow (ir.ir-cast narrow bound (I64) (deref unsigned))))))
 
-;; Whether lanes of FROM are best compared one by one: they are scalars already, or SSE2
-;; would have to, which compares no 64-bit lanes.
-(define (checks-each? [g : (& Gangs)] [from : (& ast.AstType)]) : bool
+;; Whether the lanes AT of FROM are best compared one by one: they are scalars already, or
+;; SSE2 would have to, which compares no 64-bit lanes and takes long to get any lane out of a
+;; register.
+(define (checks-each? [g : (&mut Gangs)] [at : i64] [from : (& ast.AstType)]) : bool
   (or
     (< (lane-bytes from) g.bytes)
-    (and
-      (= (lane-bytes from) 8)
-      (match (& g.loop.backend)
-        [(Avx512) false]
-        [_ true]))))
+    (match (& g.loop.backend)
+      [(Avx512) false]
+      [(Sse2)
+        (or
+          (= (lane-bytes from) 8)
+          (match (loaded-elements! g at from)
+            [(Some _) true]
+            [(No) false]))]
+      [_ (= (lane-bytes from) 8)])))
 
 ;; A check of lanes one by one while it is emitted: against BOUND, with the lanes that are
 ;; done in VALUES from FIRST on, or -1 if there is nothing to check.
@@ -1613,7 +1698,7 @@
           (dominates? g old.block g.block))
         (return unit))))
   (when
-    (checks-each? g from)
+    (checks-each? g at from)
     (set! g.waiting (LaneCheck (copy-value (& length)) at (deref from) g.block))
     (lane_check_vec.push-ref!
       (&mut g.lane-checks)
@@ -2309,6 +2394,9 @@
                 (uniform! g cast (ir.ir-cast cast narrow count-ty (deref ty))))))
           (set! amount (lanes-of! g (& (Uniform narrow)) ty)))]
       [_
+        (when
+          (folds-pairs? g true)
+          (return (unsupported! g "an extreme of two lanes with a shift each")))
         (set! amount (lanes-of! g count (& count-ty)))
         (when (gave-up? g) (return (Unknown)))
         (let
@@ -2652,7 +2740,7 @@
               both
               (combine-lanes! g op x y (& ty)))]
           (when
-            (and sum word (checks-each? g (& ty)))
+            (and sum word (checks-each? g at (& ty)))
             (note-sum! g at (not plus) a b))
           (Lanes at ty))))))
 
@@ -2709,6 +2797,17 @@
   (match (block-mask g)
     [(Some _) (return (unsupported! g "a gather in a part of the lanes"))]
     [(No) unit])
+  ;; The scalar loop of SSE2 is as fast for smaller elements.
+  (match (& g.loop.backend)
+    [(Sse2)
+      (when
+        (< (lane-bytes ty) 4)
+        (return (unsupported! g "a gather of small elements")))]
+    [_ unit])
+  (when
+    (folds-pairs? g true)
+    (return
+      (unsupported! g "an extreme of two lanes that a gather puts together")))
   (set! g.scalar-tail true)
   (mark-used! g data)
   (access_vec.push-ref!
@@ -2738,12 +2837,8 @@
     [check : EachCheck (start-check! g (& (take-waiting! g)))]
     [bytes : i64 (lane-bytes ty)]
     [narrow : bool (< bytes g.bytes)]
-    [inserts : bool
-      (match (& g.loop.backend)
-        [(Sse2) (>= bytes 2)]
-        [_ (>= bytes 4)])]
     (when
-      (and inserts (not narrow))
+      (and (>= bytes 4) (not narrow))
       (let
         [value : i64 (insert-lanes! g data (& check) (& indexes) ty)]
         (finish-check! g (& check) at from)
@@ -2925,7 +3020,7 @@
     (when
       (>= (lane-bytes from) g.bytes)
       (when
-        (checks-each? g from)
+        (checks-each? g at from)
         (match (loaded-elements! g at from)
           [(Some access)
             (set! g.scalar-tail true)
@@ -2936,6 +3031,13 @@
           (ir.ir-type-ref-int64? from)
           (set! indexes.sum (find-sum g at))
           (when (>= indexes.sum 0) (set! g.scalar-tail true) (return indexes))))
+      ;; The scalar loop of SSE2 is faster than two lanes that go through memory.
+      (match (& g.loop.backend)
+        [(Sse2)
+          (when
+            (= (lane-bytes from) 8)
+            (give-up! g "an index of 64 bits that the gang computes"))]
+        [_ unit])
       (set! indexes.buffer (to-buffer! g at from)))
     (scalars_vec.push-ref! (&mut g.scalars) indexes)
     indexes))
@@ -3854,6 +3956,18 @@
                   (deref (& fold.ty))))
               (fold-one! g fold Add sum))))))))
 
+;; Fold what the gangs of the groups found into the registers of the first one, which the
+;; single gangs go on with.
+(define (join-sums! [g : (&mut Gangs)] [fold : (& Fold)]) : unit
+  (let
+    [count : i64 (registers g (& fold.ty))]
+    (for [i (iterator.range count (array-length g.sums))]
+      (fold-lanes!
+        g
+        fold
+        (array-ref g.sums (% i count))
+        (Var (array-ref g.sums i))))))
+
 ;; Put what the gangs found in the accumulator.
 (define (finish-fold! [g : (&mut Gangs)] [fold : (& Fold)]) : unit
   (match fold.op
@@ -3867,7 +3981,7 @@
   (let
     [first : i64 (array-ref g.sums 0)]
     [all : i64 (fresh-var! g)]
-    (for [i (iterator.range 1 (array-length g.sums))]
+    (for [i (iterator.range 1 (registers g (& fold.ty)))]
       (fold-lanes! g fold first (Var (array-ref g.sums i))))
     (emit!
       g
@@ -4070,6 +4184,7 @@
       [(Some fold)
         (when
           (= block (- (array-length g.loop.blocks) 1))
+          (check-waiting! g)
           (fold-gang! g fold)
           (return unit))]
       [(No) unit])
@@ -4158,7 +4273,8 @@
                 (= g.lanes 0)
                 (set! g.bytes (lane-bytes ty))
                 (set! g.lanes (native-lanes (& g.loop) (& ty))))]
-            [(Branch _ _ _) (set! g.masked true)]
+            ;; The last block may leave the loop, which masks nothing.
+            [(Branch _ _ _) (when (< block (- count 1)) (set! g.masked true))]
             [_ unit]))))
     (match (& g.loop.fold)
       [(Some fold)
@@ -4208,7 +4324,7 @@
       (+= count (instr-count g block)))
     (match (& g.loop.backend)
       [(Sse2)
-        (if (<= count 8)
+        (if (and (<= count 8) (not (folds-pairs? g true)))
           32
           fold-sums)]
       [_ fold-sums])))
@@ -4721,6 +4837,7 @@
       [wide-fits : i64 (fresh-var! (&mut g))]
       [wide-header : i64 (fresh-label! (&mut g) "foreach_group_header")]
       [wide-body : i64 -1]
+      [joined : i64 -1]
       [wide-blocks : i64 0]
       ;; A loop that gangs leave from inside tests again at its end, in a block of its own,
       ;; which saves a jump back for each gang. The optimizer turns and unrolls the others.
@@ -4743,6 +4860,7 @@
       (when
         (> group 1)
         (set! g.copies group)
+        (set! joined (fresh-label! (&mut g) "foreach_group_joined"))
         (set!
           g.guards
           (checked.guarded-arrays-widen (& g.guards) (* group g.lanes)))
@@ -4805,7 +4923,13 @@
         (when
           (not (near-literal? (& end)))
           (require! (&mut g) (&mut guard) Le end (I64 index-limit) (I64)))
-        (require! (&mut g) (&mut guard) Lt start end (I64))
+        (if (folds-pairs? (& g) true)
+          ;; The scalar loop has an extreme of a few elements before the gangs start.
+          (let
+            [some : ir.CompilerIrValue
+              (guard-value! (&mut g) (&mut guard) Sub end (I64 31) (I64))]
+            (require! (&mut g) (&mut guard) Lt start some (I64)))
+          (require! (&mut g) (&mut guard) Lt start end (I64)))
         (let
           [stop : ir.CompilerIrValue (check-arrays! (&mut g) (&mut guard))]
           [entry : ir.CompilerIrInstrBuilder guard.out]
@@ -4858,15 +4982,39 @@
             (if (= group 1)
               (end-block! (&mut g) (Jump header) header)
               (begin
-                (end-block! (&mut g) (Jump wide-header) wide-header)
-                (gang-test!
-                  (&mut g)
-                  (* group g.lanes)
-                  stop
-                  wide
-                  wide-fits
-                  wide-body
-                  header)
+                ;; Gangs that no group ran before need no join.
+                (if (= wide-latch wide-header)
+                  (begin
+                    (let
+                      [first : i64 (fresh-var! (&mut g))]
+                      [first-fits : i64 (fresh-var! (&mut g))]
+                      (gang-test!
+                        (&mut g)
+                        (* group g.lanes)
+                        stop
+                        first
+                        first-fits
+                        wide-header
+                        header))
+                    (set! g.label wide-header)
+                    (gang-test!
+                      (&mut g)
+                      (* group g.lanes)
+                      stop
+                      wide
+                      wide-fits
+                      wide-body
+                      joined))
+                  (begin
+                    (end-block! (&mut g) (Jump wide-header) wide-header)
+                    (gang-test!
+                      (&mut g)
+                      (* group g.lanes)
+                      stop
+                      wide
+                      wide-fits
+                      wide-body
+                      header)))
                 (for [i (iterator.range 0 wide-blocks)]
                   (ir.compiler-ir-block-builder-push!
                     (&mut g.blocks)
@@ -4881,7 +5029,12 @@
                     wide
                     wide-fits
                     wide-body
-                    header))))
+                    joined))
+                (set! g.label joined)
+                (match (& g.loop.fold)
+                  [(Some fold) (join-sums! (&mut g) fold)]
+                  [(No) unit])
+                (end-block! (&mut g) (Jump header) header)))
             (gang-test! (&mut g) g.lanes stop next fits body rest)
             (for [i (iterator.range wide-blocks full)]
               (ir.compiler-ir-block-builder-push!
@@ -4907,7 +5060,14 @@
                   (or (> (array-length g.sums) 0) (bool-type? (& fold.ty)))
                   (when (= (array-length g.sums) 0) (set! g.label g.folded))
                   (finish-fold! (&mut g) fold)
-                  (end-block! (&mut g) (Jump scalar) scalar))]
+                  ;; A gang that decided an `all` or `any` is the last one.
+                  (end-block!
+                    (&mut g)
+                    (Jump
+                      (if (bool-type? (& fold.ty))
+                        exit
+                        scalar))
+                    scalar))]
               [(No) unit])
             (for [i (iterator.range 0 g.restores.len)]
               (ir.compiler-ir-block-builder-push!

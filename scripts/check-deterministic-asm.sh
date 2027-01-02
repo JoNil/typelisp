@@ -57,10 +57,12 @@ if [ ! -x "$COMPILER" ]; then
     exit 1
 fi
 
-# NAME SOURCE [no-entry|foreign-cwd]: a mainless module is library code and
-# compiles with --no-entry, as its compile-manifest case does (#7071). A
-# foreign-cwd case compiles run2 from a directory the stdlib root does not lie
-# under: stdlib module identity must not follow the cwd (#8430).
+# NAME SOURCE [no-entry|foreign-cwd|foreign-cwd-source]: a mainless module is
+# library code and compiles with --no-entry, as its compile-manifest case does
+# (#7071). A foreign-cwd case compiles run2 from a directory the stdlib root
+# does not lie under: stdlib module identity must not follow the cwd (#8430).
+# The -source form reads the stdlib from that root also where a prebuilt library
+# would answer, which already holds canonical names.
 corpus() {
     cat <<'EOF'
 arithmetic tests/integration/arithmetic.tl
@@ -103,6 +105,7 @@ unit_functions tests/integration/unit_functions.tl
 unit_main tests/integration/unit_main.tl
 char_literals examples/char_literals.tl
 stdlib_root_cwd tests/integration/calc.tl foreign-cwd
+stdlib_source_cwd tests/integration/calc.tl foreign-cwd-source
 EOF
 }
 
@@ -174,6 +177,7 @@ compile_foreign_cwd_case() {
     pass_name=$1
     source=$2
     out=$3
+    prebuilt_arg=$4
     cwd=$ROOT
     if [ "$pass_name" != run1 ]; then
         cwd=$WORKDIR/.inputs/foreign-cwd
@@ -187,7 +191,7 @@ compile_foreign_cwd_case() {
             -o "$(compiler_input_path "$(absolute_path "$out")")" \
             --target linux-x86_64 \
             --stdlib-root "$(compiler_input_path "$ROOT/stdlib")" \
-            --stdlib-root "$(compiler_input_path "$ROOT/src")"
+            --stdlib-root "$(compiler_input_path "$ROOT/src")" $prebuilt_arg
     )
 }
 
@@ -205,10 +209,16 @@ compile_pass() {
             exit 1
         fi
         out="$out_dir/$name.s"
-        if [ "$kind" = foreign-cwd ]; then
-            compile_foreign_cwd_case "$pass_name" "$source" "$out"
-            continue
-        fi
+        case "$kind" in
+            foreign-cwd)
+                compile_foreign_cwd_case "$pass_name" "$source" "$out" ""
+                continue
+                ;;
+            foreign-cwd-source)
+                compile_foreign_cwd_case "$pass_name" "$source" "$out" --no-prebuilt-stdlib
+                continue
+                ;;
+        esac
         if case_id=$(manifest_case_id_for_source "$source"); then
             shared_asm="$MANIFEST_SHARE_DIR/$case_id/$case_id.s"
             if [ "$pass_name" = run1 ]; then

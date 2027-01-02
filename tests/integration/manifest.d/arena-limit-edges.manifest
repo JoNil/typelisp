@@ -1,0 +1,2 @@
+# The signed limit compare of an inline bump refuses every impossible size.
+arena_limit_edges|all|0,1,2|tests/integration/arena_limit_edges.tl|42|-|-|stdlib/arena.tl stdlib/io.tl stdlib/iterator.tl stdlib/process.tl stdlib/string.tl stdlib/test.tl|stage-stdlib

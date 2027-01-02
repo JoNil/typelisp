@@ -209,29 +209,33 @@
     [(No) (manual-result-no-span)]
     [(Some span) span]))
 
-;; The span of the innermost `Spanned` wrapper of `id`: a match-arm body is
-;; wrapped once more with its arm's pattern location.
-(define (manual-result-span [id : i64]) : ast.AstSourceSpan
+;; The node under a view `id` of a node that shows a span of its own, else `id`:
+;; a match-arm body is viewed at its arm's pattern location.
+(define (manual-result-source-id [id : i64]) : i64
   (match (ast.ast-node-get id)
     [(ast.AstExpr.Spanned inner _)
-      (match (ast.ast-node-get inner)
-        [(ast.AstExpr.Spanned _ _) (manual-result-span inner)]
-        [_ (manual-result-own-span id)])]
-    [_ (manual-result-own-span id)]))
+      (match (ast.ast-expr-view-span inner)
+        [(Some _) inner]
+        [(No) id])]
+    [_ id]))
+
+;; The span `id` has in the source, whatever views are around it.
+(define (manual-result-span [id : i64]) : ast.AstSourceSpan
+  (let
+    [source : i64 (manual-result-source-id id)]
+    (if (= source id)
+      (manual-result-own-span id)
+      (manual-result-span source))))
 
 ;; The span of a match arm's body `id`, which is wrapped in its pattern's span:
 ;; the body's own span, or none when the body has no span of its own or is
 ;; several forms (an implicit `begin`).
 (define (manual-result-body-span [id : i64]) : ast.AstSourceSpan
-  (match (ast.ast-node-get id)
-    [(ast.AstExpr.Spanned inner _)
-      (match (ast.ast-node-get inner)
-        [(ast.AstExpr.Spanned _ _)
-          (match (manual-result-unspan inner)
-            [(ast.AstExpr.Begin _) (manual-result-no-span)]
-            [_ (manual-result-span inner)])]
-        [_ (manual-result-no-span)])]
-    [_ (manual-result-no-span)]))
+  (if (= (manual-result-source-id id) id)
+    (manual-result-no-span)
+    (match (manual-result-unspan id)
+      [(ast.AstExpr.Begin _) (manual-result-no-span)]
+      [_ (manual-result-span id)])))
 
 ;; The variant spelling after any enum or module qualifier.
 (define (manual-result-last-segment [text : (& text str)]) : String
@@ -414,18 +418,18 @@
     (>= id 0)
     (let
       [node : ast.AstExpr (ast.ast-node-get id)]
-      ;; Each source match is visited once, through the `Spanned` wrapper
-      ;; directly around it: an arm body holds a second wrapper (the pattern's
-      ;; span) around that one, which must not see the match again.
-      (match (& node)
-        [(ast.AstExpr.Spanned inner _)
-          (match (ast.ast-node-get inner)
-            [(ast.AstExpr.Match match-box)
-              (match (__tl-box-place match-box)
-                [(Match scrutinee arms)
-                  (manual-result-scan-match! build id tail? scrutinee (& arms))])]
-            [_ unit])]
-        [_ unit])
+      ;; Each source match is visited once, where it shows its own span: not
+      ;; again through an arm body's view of it at the pattern's span.
+      (when
+        (and
+          (= (manual-result-source-id id) id)
+          (> (ast.ast-source-span-start-line (manual-result-own-span id)) 0))
+        (match (manual-result-unspan id)
+          [(ast.AstExpr.Match match-box)
+            (match (__tl-box-place match-box)
+              [(Match scrutinee arms)
+                (manual-result-scan-match! build id tail? scrutinee (& arms))])]
+          [_ unit]))
       (let
         [children : ast.AstExprList
           (ast.ast-expr-child-ids (ast.ast-node-get id))]

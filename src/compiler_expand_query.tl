@@ -667,20 +667,25 @@
 ;; numerically anywhere, so spans alone cannot tell the two apart. The marker's
 ;; span becomes a row of `out.markers`; the rendered operand carries the
 ;; innermost span of the marker's wrapper chain, so every span on that chain
-;; keys the row in `out.arguments`. Nothing below a marker needs walking.
+;; keys the row in `out.arguments`. A marker without a wrapper shows its
+;; operand's span. Nothing below a marker needs walking.
 (define (compiler-expand-collect-arguments!
   [out : (&mut out CompilerExpandText)]
-  [bases : i64]
+  [pools : (& pools ast.AstNodePoolContext)]
   [path-id : i64]
   [call : ast.AstSourceSpan]
   [id : i64])
   (:cold) : unit
   (let
-    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get bases id)]
-    (match (& expr)
-      [(Spanned inner span)
-        (match (ast.ast-expr-segment-bases-get bases inner)
-          [(MacroExpansion _ provenance name-id)
+    [expr : ast.AstExpr (ast.ast-node-pool-context-expr-get pools id)]
+    [marker : ast.AstExpr
+      (match (& expr)
+        [(Spanned inner _) (ast.ast-node-pool-context-expr-get pools inner)]
+        [_ (ast.ast-node-pool-context-expr-get pools id)])]
+    (match (& marker)
+      [(MacroExpansion _ provenance name-id)
+        (match (ast.ast-node-pool-context-expr-view-span pools id)
+          [(Some span)
             (when
               (and
                 (< name-id 0)
@@ -696,18 +701,18 @@
               (compiler-expand-frames-push! (&mut out.markers) -1 -1 span 0)
               (compiler-expand-argument-chain!
                 out
-                bases
+                pools
                 id
                 (- out.markers.len 1))
               (return unit))]
-          [_ unit])]
+          [(No) unit])]
       [_ unit])
     (let
       [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
       (for [index (iterator.range 0 (ast.ast-expr-list-len (& children)))]
         (compiler-expand-collect-arguments!
           out
-          bases
+          pools
           path-id
           call
           (ast.ast-expr-list-get (& children) index -1))))))
@@ -715,12 +720,12 @@
 ;; Key marker row `row` by every span on the wrapper chain from `id`.
 (define (compiler-expand-argument-chain!
   [out : (&mut out CompilerExpandText)]
-  [bases : i64]
+  [pools : (& pools ast.AstNodePoolContext)]
   [id : i64]
   [row : i64])
   (:cold) : unit
-  (match (ast.ast-expr-segment-bases-get bases id)
-    [(Spanned inner span)
+  (match (ast.ast-node-pool-context-expr-view-span pools id)
+    [(Some span)
       (smap.insert-ref!
         (&mut out.arguments)
         (compiler-expand-span-key
@@ -728,10 +733,11 @@
           (cast span.start-col : i64)
           (cast span.end-line : i64)
           (cast span.end-col : i64))
-        row)
-      (compiler-expand-argument-chain! out bases inner row)]
-    [(MacroExpansion inner _ _)
-      (compiler-expand-argument-chain! out bases inner row)]
+        row)]
+    [(No) unit])
+  (match (ast.ast-node-pool-context-expr-get pools id)
+    [(or (Spanned inner _) (MacroExpansion inner _ _))
+      (compiler-expand-argument-chain! out pools inner row)]
     [_ unit]))
 
 ;; The rendering state: the text, its byte budget, the list nesting depth and
@@ -1092,7 +1098,7 @@
       request.provenance?
       (compiler-expand-collect-arguments!
         (&mut out)
-        (tc.tc-context-expr-bases ctx)
+        (tc.tc-context-pools-ref (& ctx))
         path-id
         (ast.AstSourceSpan
           (cast frame.start-line : i32)

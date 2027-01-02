@@ -1,0 +1,417 @@
+# Lowering reads the declaration typecheck recorded for each use of a name: the
+# name may be bare, qualified, aliased, imported alone or macro-made, two modules
+# may declare it, and a local or parameter may shadow it. Each wrong declaration
+# gives another sum.
+do none
+target -
+opt 0 2
+
+case declaration-records
+file left.tl
+(module left)
+(import stdlib.comptime)
+(define count : i64 1)
+(define hook : (-> i64 i64) step)
+(define (step [x : i64]) : i64 (+ x 1))
+(define (hook! [f : (-> i64 i64)]) : unit (set! hook f))
+(define (count! [x : i64]) : unit (set! count x))
+(define (bump) : i64 (begin (set! count (+ count 1)) count))
+(define (twice [comptime T : type] [f : (-> T T)] [x : T]) : T
+  (f (f x)))
+(define swept : i64 0)
+(define (sweep [x : i64]) : unit
+  (set! swept (step x)))
+(define (stepped [comptime T : type] [x : T]) : i64
+  (hook (step count)))
+(defmacro (step-of [x : Expr]) : Expr
+  `(+ (step ,x) count))
+end-file
+file right.tl
+(module right)
+(import left as other)
+(import left.sweep as finish)
+(define count : i64 100)
+(define (step [x : i64]) : i64 (+ x 1000))
+(defstruct Log
+  (:cleanup close)
+  (id i64 (:cleanup finish)))
+(define (sweep [x : i64]) : unit unit)
+(define (both [x : i64]) : i64
+  (+ (step x) (other.step count)))
+(define (generic) : i64
+  (other.twice (type i64) step (other.stepped (type bool) true)))
+end-file
+file names.tl
+(import left)
+(import left as l)
+(import right as r)
+(import right.step as far)
+(import stdlib.io)
+(import stdlib.string)
+(import stdlib.string.string-length as size)
+
+(define (step [x : i64]) : i64 (+ x 10))
+(define (param [step : (-> i64 i64)] [count : i64]) : i64
+  (+ (step count) (l.step count)))
+(define (local) : i64
+  (let
+    [count : i64 7]
+    [far : (-> i64 i64) step]
+    (+ (far count) (l.step-of count))))
+(define (cleaned) : i64
+  (begin
+    (with
+      ([_log (r.Log 5) r.close])
+      unit)
+    left.swept))
+
+(define (check [ok : bool] [code : i64]) : unit
+  (unless ok (io.panic (string.int->string code))))
+
+(define (main) : i64
+  (begin
+    (check (= (step 0) 10) 1)
+    (check (= (left.step 0) 1) 2)
+    (check (= (l.step 0) 1) 3)
+    (check (= (r.step 0) 1000) 4)
+    (check (= (far 0) 1000) 5)
+    (check (= (l.step-of 3) 5) 6)
+    (check (= (param far 2) 1005) 7)
+    (check (= (local) 26) 8)
+    (check (= (r.both 1) 1102) 9)
+    (check (= (r.generic) 2003) 10)
+    (check (= (l.hook 4) 5) 11)
+    (l.hook! far)
+    (check (= (l.hook 4) 1004) 12)
+    (left.count! 20)
+    (check (= (l.bump) 21) 13)
+    (check (= (+ l.count r.count) 121) 14)
+    (check (= (+ (size "abc") (string.string-length "ab")) 5) 15)
+    (check (= (cleaned) 6) 16)
+    42))
+end-file
+step names-source
+run run "{{dir}}/names.tl" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+step names-prebuilt
+run run "{{dir}}/names.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+
+# Two modules declare a type of one name, each with its own hooks: a hook is the
+# one its type's module names, for a field and a payload, a use in another module
+# or a hook imported alone.
+case declaration-records-hooks
+file one.tl
+(module one)
+(define log : i64 0)
+(define (finish [x : i64]) : unit (set! log (+ (* log 10) (+ x 1))))
+(defstruct Res (:cleanup close) (id i64 (:cleanup finish)))
+(defenum Way (:cleanup close-way) (Held i64 (:cleanup finish)) (Free))
+end-file
+file two.tl
+(module two)
+(import one.finish as other)
+(define log : i64 0)
+(define (finish [x : i64]) : unit (set! log (+ (* log 10) (+ x 5))))
+(defstruct Res (:cleanup close) (id i64 (:cleanup finish)) (extra i64 (:cleanup other)))
+(defenum Way (:cleanup close-way) (Held i64 (:cleanup finish)) (Free))
+end-file
+file hooks.tl
+(import one as a)
+(import two as b)
+(define (finish [x : i64]) : unit unit)
+(define (other [x : i64]) : unit unit)
+(define (main) : i64
+  (begin
+    (with ([_r (a.Res 1) a.close]) unit)
+    (with ([_w (a.Way.Held 2) a.close-way]) unit)
+    (with ([_r (b.Res 1 3) b.close]) unit)
+    (with ([_w (b.Way.Held 2) b.close-way]) unit)
+    (if (and (= a.log 234) (= b.log 67)) 42 1)))
+end-file
+step hooks-source
+run run "{{dir}}/hooks.tl" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+step hooks-prebuilt
+run run "{{dir}}/hooks.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+
+# Declarations and modules a macro makes, a compile-time value and an inline test
+# are lowered from the same records.
+case declaration-records-made
+file base.tl
+(module base)
+(import stdlib.comptime)
+(defstruct Pair (a i64) (b i64))
+(define (step [x : i64]) : i64 (+ x 1))
+(define (steps [x : i64]) : i64 (step (step x)))
+(defmacro (define-step [name : Expr]) : Decls
+  `(define (,name [x : i64]) : i64 (step (+ x 10))))
+(defmacro (stepper [T : type]) : Module
+  `(begin
+    (module step-family)
+    (define (step [x : ,T]) : i64 100)
+    (define (both [x : ,T]) : i64 (+ (step x) (steps 1)))))
+end-file
+file made.tl
+(import base as b)
+(import (b.stepper i64) as family)
+(import stdlib.test)
+(define (step [x : i64]) : i64 (+ x 1000))
+(define (steps [x : i64]) : i64 7)
+(b.define-step far)
+(define (sum) : i64
+  (+ (+ (far 1) (family.both 5))
+    (+ (b.steps (comptime (cast (size-of (type b.Pair)) : i64))) (step 0))))
+(define (main) : i64
+  (if (= (sum) 1133) 42 1))
+(test names (test.assert-true (= (sum) 1133) "names"))
+end-file
+step made-source
+run run "{{dir}}/made.tl" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+step made-prebuilt
+run run "{{dir}}/made.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+step made-test
+run test "{{dir}}/made.tl"
+exit 0
+
+# The compact body of a prebuilt stdlib helper goes into the caller's `foreach`
+# with the helper's own names, although the caller declares them too.
+case declaration-records-lanes
+file lanes.tl
+(import stdlib.net.url as url)
+(define (url-alpha? [ch : i64]) : bool false)
+(define (url-digit? [ch : i64]) : bool false)
+(define (main) : i64
+  (let
+    [chars : (Array i64 6) (array 65 47 122 55 33 126)]
+    [out : (Array i64 6) (array 0 0 0 0 0 0)]
+    (foreach ([k : i64 0 6])
+      (set! (array-ref out k)
+        (+ (if (url.url-unreserved? (array-ref chars k)) 10 0)
+          (if (url-alpha? (array-ref chars k)) 1 0))))
+    (if (and (= (array-ref out 0) 10) (= (array-ref out 1) 0) (= (array-ref out 2) 10)
+      (= (array-ref out 3) 10) (= (array-ref out 4) 0) (= (array-ref out 5) 10)) 42 1)))
+end-file
+step lanes-prebuilt
+run run "{{dir}}/lanes.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+step lanes-source
+run run "{{dir}}/lanes.tl" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+
+# A prebuilt package's template keeps the names its source wrote. An instance made
+# in the app reaches the package's own declarations, although the app declares
+# `step`, imports it as `i.step` and shadows it; an operand reaches the app's.
+case declaration-records-package
+file picks/typelisp.pkg
+(package (name "picks") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file picks/src/inner.tl
+(module picks-inner)
+(define total : i64 30)
+(define (step [x : i64]) : i64 (+ x 1))
+end-file
+file picks/src/lib.tl
+(import inner as i)
+(import inner.step as next)
+(define total : i64 3)
+(define (step [x : i64]) : i64 (+ x 2))
+(define (sum [comptime T : type] [x : T] [n : i64]) : i64
+  (+ (+ (step n) (i.step n)) (+ (next total) i.total)))
+(define (apply [comptime T : type] [f : (-> T T)] [x : T]) : T
+  (begin (step 0) (f x)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (picks "../picks")))
+end-file
+file app/src/inner.tl
+(define total : i64 5000)
+(define (step [x : i64]) : i64 (+ x 5000))
+end-file
+file app/src/main.tl
+(import picks.src.lib as p)
+(import inner as i)
+(import inner.step as next)
+(define total : i64 700)
+(define (step [x : i64]) : i64 (+ x 700))
+(define (shadowed [step : (-> i64 i64)] [total : i64]) : i64
+  (+ (p.sum (type bool) true total) (p.apply (type i64) step 0)))
+(define (main) : i64
+  (cond
+    [(!= (p.sum (type i64) (step total) 3) 43) 1]
+    [(!= (shadowed next 3) 5043) 2]
+    [(!= (p.apply (type i64) step (i.step total)) 6400) 3]
+    [(!= (p.apply (type i64) i.step i.total) 10000) 4]
+    [else 42]))
+end-file
+step package-prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+test -s "{{dir}}/picks/target/dev/picks.tli"
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step package-source-stdlib
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+
+# The record keeps a bare spelling: `string.tl`'s helpers stay inline code when a
+# selected import names them, and no call reaches the module.
+case declaration-records-bare-helpers
+file bare.tl
+(import stdlib.string.string-length)
+(import stdlib.string.string-ref)
+(import stdlib.string.eq)
+(import stdlib.string.string-length as renamed-length)
+(define (size [s : (& str)]) : i64 (string-length s))
+(define (renamed [s : (& str)]) : i64 (renamed-length s))
+(define (next [s : (& str)]) : i64 (+ 1 (string-length s)))
+(define (first? [s : (& str)]) : bool (and (= 'a' (string-ref s 0)) (eq s s)))
+end-file
+step bare-helpers
+run compile "{{dir}}/bare.tl" --no-entry --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/bare.s"
+exec sh -c '! grep -E "(call|jmp) +_tl_stdlib_string" "$1"' sh "{{dir}}/bare.s"
+exit 0
+
+# A local that only shares its name with another module's declaration is another
+# thing: a lambda that uses the declaration does not capture the local, whose
+# storage may be gone or may not be captured at all. A name a macro binds does not
+# hide the captured local that the macro's operand names.
+case declaration-records-same-named-local
+file lib.tl
+(module lib)
+(define count : i64 7)
+(define (step [x : i64]) : i64 (+ x 100))
+(defmacro (count-of) : Expr `(+ count 1))
+(defmacro (plus-none [e : Expr]) : Expr
+  `(let [v : i64 77] (+ ,e (* 0 v))))
+end-file
+file ended.tl
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(import lib)
+(define (big [n : i64]) : String
+  (if (= n 0)
+    "0123456789abcdef"
+    (let [s : String (big (- n 1))] (string.append s s))))
+(define (main) : i64
+  (let
+    [owner (arena.make)]
+    [count : String (in-arena owner (big 20))]
+    (io.println "{}" (string.string-length count))
+    (arena.destroy-safe! owner)
+    (let
+      [f (lambda () : i64 (+ lib.count (lib.count-of)))]
+      (if (= (f) 15) 42 1))))
+end-file
+file refused.tl
+(import lib)
+(import lib.step as far)
+(define (use-step [step : (& i64)]) : (-> i64 i64)
+  (lambda ([x : i64]) : i64 (far x)))
+(define (use-count [count : (& str)]) : (-> i64 i64)
+  (lambda ([x : i64]) : i64 (+ x lib.count)))
+(define (main) : i64
+  (let
+    [n : i64 1]
+    (if (and (= ((use-step (& n)) 5) 105) (= ((use-count "abc") 5) 12)) 42 1)))
+end-file
+file hidden.tl
+(import lib)
+(define v : i64 1000)
+(define (main) : i64
+  (let
+    [v : i64 5]
+    [f (lambda () : i64 (lib.plus-none v))]
+    (if (= (f) 5) 42 1)))
+end-file
+step local-of-an-ended-arena
+run run "{{dir}}/ended.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+step local-that-no-lambda-captures
+run run "{{dir}}/refused.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+step local-with-a-macro-binders-name
+run run "{{dir}}/hidden.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+
+# A borrow of another module's global outlives the frame, so a call that passes it
+# stays a tail call, and deep recursion keeps one frame.
+case declaration-records-tail-borrow
+file lib.tl
+(module lib)
+(define count : i64 7)
+(define pair : (Tuple i64 i64) (tuple 1 7))
+end-file
+file renamed.tl
+(import lib.count as far)
+(define (down [n : i64] [p : (& i64)]) : i64
+  (if (= n 0) (deref p) (down (- n 1) (& far))))
+(define (main) : i64 (if (= (down 30000000 (& far)) 7) 42 1))
+end-file
+file selected.tl
+(import lib.count)
+(define (even [n : i64] [p : (& i64)]) : i64
+  (if (= n 0) (deref p) (odd (- n 1) (& count))))
+(define (odd [n : i64] [p : (& i64)]) : i64
+  (if (= n 0) (deref p) (even (- n 1) (& count))))
+(define (main) : i64 (if (= (even 30000000 (& count)) 7) 42 1))
+end-file
+file qualified.tl
+(import lib)
+(define (down [n : i64] [p : (& i64)]) : i64
+  (if (= n 0) (deref p) (down (- n 1) (& (tuple-ref lib.pair 1)))))
+(define (main) : i64 (if (= (down 30000000 (& lib.count)) 7) 42 1))
+end-file
+step tail-borrow-renamed
+run run "{{dir}}/renamed.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+step tail-borrow-selected
+run run "{{dir}}/selected.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+step tail-borrow-qualified
+run run "{{dir}}/qualified.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+
+# A `foreach` in a scalar build passes its index to a package's callable. Another
+# module's global of the index's name is uniform, whoever spells it.
+case declaration-records-lane-index
+file lanes/typelisp.pkg
+(package (name "lanes") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file lanes/src/lib.tl
+(module lanes)
+(define (shift [x : i64] [by : i64])
+  (:spmd-callable
+    (specialization (lanes 8) (args varying uniform) (result varying) (index-param 0)))
+  : i64
+  (+ x by))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (lanes "../lanes")))
+end-file
+file app/src/other.tl
+(define i : i64 3)
+(defmacro (get-i) : Expr
+  `i)
+end-file
+file app/src/main.tl
+(import lanes.src.lib as l)
+(import other)
+(define (main) : i64
+  (let
+    [a : (Array i64 9) (array 0 0 0 0 0 0 0 0 0)]
+    [b : (Array i64 9) (array 0 0 0 0 0 0 0 0 0)]
+    (foreach ([i : i64 0 9]) (set! (array-ref a i) (l.shift i other.i)))
+    (foreach ([i : i64 0 9]) (set! (array-ref b i) (l.shift i (other.get-i))))
+    (if (and (= (array-ref a 8) 11) (= (array-ref b 8) 11)) 42 1)))
+end-file
+step lane-index
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --backend-mode scalar --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42

@@ -1271,41 +1271,26 @@
           false
           (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
             [(DefFn decl-meta _ _ _ body-box _)
-              (let
-                [body : ast.AstExpr (ast.ast-node-get body-box)]
-                (match body
-                  [(Spanned inner-box body-span)
-                    (let
-                      [inner : ast.AstExpr (ast.ast-node-get inner-box)]
-                      (match inner
-                        [(Binary _ _ right-box)
-                          (let
-                            [right : ast.AstExpr (ast.ast-node-get right-box)]
-                            (match right
-                              [(Spanned right-inner-box right-span)
-                                (let
-                                  [right-inner : ast.AstExpr
-                                    (ast.ast-node-get right-inner-box)]
-                                  (match right-inner
-                                    [(Binary _ _ _)
-                                      (and
-                                        (=
-                                          (ast.ast-source-span-start-line
-                                            body-span)
-                                          1)
-                                        (=
-                                          (ast.ast-source-span-start-line
-                                            right-span)
-                                          1)
-                                        (>
-                                          (ast.ast-source-span-start-col
-                                            right-span)
-                                          (ast.ast-source-span-start-col
-                                            body-span)))]
-                                    [_ false]))]
-                              [_ false]))]
-                        [_ false]))]
-                  [_ false]))]
+              (match (ast.ast-expr-get-unspanned body-box)
+                [(Binary _ _ right-box)
+                  (match (ast.ast-expr-get-unspanned right-box)
+                    [(Binary _ _ _)
+                      (match (ast.ast-expr-view-span body-box)
+                        [(Some body-span)
+                          (match (ast.ast-expr-view-span right-box)
+                            [(Some right-span)
+                              (and
+                                (= (ast.ast-source-span-start-line body-span) 1)
+                                (=
+                                  (ast.ast-source-span-start-line right-span)
+                                  1)
+                                (>
+                                  (ast.ast-source-span-start-col right-span)
+                                  (ast.ast-source-span-start-col body-span)))]
+                            [(No) false])]
+                        [(No) false])]
+                    [_ false])]
+                [_ false])]
             [_ false])))]
     [_ false]))
 
@@ -4097,9 +4082,9 @@
     [(Arm _ body)
       (match (ast.ast-node-get body)
         [(Spanned inner _)
-          (match (ast.ast-node-get inner)
-            [(Spanned sequence span)
-              (match (ast.ast-node-get sequence)
+          (match (ast.ast-expr-view-span inner)
+            [(Some span)
+              (match (ast.ast-expr-get-unspanned inner)
                 [(Begin exprs)
                   (and
                     (= exprs.len forms)
@@ -4108,7 +4093,7 @@
                     (= (ast.ast-source-span-end-line span) line)
                     (= (ast.ast-source-span-end-col span) end-col))]
                 [_ false])]
-            [_ false])]
+            [(No) false])]
         [_ false])]))
 
 (define (compiler-parse-match-arm-single-ok? [arm : ast.AstMatchArm]) : bool

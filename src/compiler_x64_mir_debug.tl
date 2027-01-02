@@ -694,6 +694,7 @@
   [fn-id : i64]
   [end-id : i64]
   [link : (& str)]
+  [shared-object : bool]
   [function-section : bool]) : asm.Status
   (unless (mir-debug-has-backtrace-row? unit-in st.fn) (return (Ok unit)))
   (let
@@ -713,6 +714,15 @@
         [(and image.coff function-section)
           (asm.select-section! image ".rdata$TLBTM" 1 0 5 fn-id "")]
         [image.coff (asm.select-section! image ".rdata$TLBTM" 1 0 0 -1 "")]
+        [shared-object
+          (asm.select-section!
+            image
+            ".data.rel.ro.typelisp_backtrace"
+            1
+            3
+            0
+            -1
+            "")]
         [function-section
           (asm.select-section! image "tl_backtrace_map_data" 1 130 0 -1 link)]
         [else

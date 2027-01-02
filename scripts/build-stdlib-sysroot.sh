@@ -258,6 +258,11 @@ chmod 0644 "$STAGED"/* 2>/dev/null || true
 echo "[build-stdlib-sysroot] verifying staged sysroot ($TARGET)"
 "$COMPILER" inspect sysroot --sysroot "$WORKDIR" --target "$TARGET" > "$WORKDIR/inspect.txt"
 "$BUILDER_BIN" --verify-archives "$TARGET" "$STAGED/libstdlib.a" "$STAGED/libstdlib-s.a"
+if [ "$TARGET" = windows-x86_64 ]; then
+    for VARIANT in "" -s -d; do
+        "$BUILDER_BIN" --verify-unwind-rows "$STAGED/libstdlib$VARIANT.a"
+    done
+fi
 MOD_COUNT=$(awk '$1 == "modules:" { print $2 }' "$WORKDIR/inspect.txt" | tr -d '\r')
 
 BOUNDED_POOL_LABEL=sysroot-publish

@@ -2,7 +2,6 @@
 ;; vector rows, against the registers the printed instruction names, and right
 ;; on implicit operands and vector forms with general registers.
 (import compiler_abi as abi)
-(import compiler_backend_program_data as be_data)
 (import compiler_x64_encode_vector_forms as forms)
 (import compiler_x64_mir_effects as fx)
 (import compiler_x64_mir_object as mo)
@@ -11,7 +10,6 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
-(import stdlib.text_buf)
 
 (define no-reg : i64
   mo.mir-no-reg)
@@ -61,20 +59,15 @@
       code.valid
       (and
         (= op mo.mir-op-sys)
-        (match (cast ins.cc : i64)
-          [3 true]
-          [4 (< (cast ins.src1 : i64) 16)]
-          [_ (tls-valid? ins)]))
+        (let
+          [parts (mo.mir-tls-code ins)]
+          (and
+            (tuple-ref parts 0).valid
+            (tuple-ref parts 1).valid
+            (or
+              (< (cast ins.cc : i64) 5)
+              (= (cast ins.src1 : i64) mo.mir-rip-reg)))))
       (layout? op))))
-
-;; Whether `ins`, a `sys` sub-op from 5 on, is an access to a thread-local.
-(define (tls-valid? [ins : (& mo.MirInstr)]) : bool
-  (let
-    [parts (mo.mir-tls-symbol-code ins)]
-    (and
-      (= (cast ins.src1 : i64) mo.mir-rip-reg)
-      (tuple-ref parts 0).valid
-      (tuple-ref parts 1).valid)))
 
 (define (reg-bit [r : i64]) : i64
   (if (< r 16)
@@ -151,7 +144,8 @@
         (= op condition))
       16]
     [(= op mo.mir-op-jcc-local) (+ mo.mir-cc-jmp-local 1)]
-    [(= op mo.mir-op-sys) 8]
+    [(= op mo.mir-op-sys) (+ mo.mir-sys-load-gs 1)]
+    [(= op mo.mir-op-rep-stosq) (+ mo.mir-rep-movs-down 1)]
     [(= op mo.mir-op-fp) mo.mir-fp-count]
     [else 1]))
 
@@ -268,7 +262,8 @@
             [muldiv? 0x0005]
             [(word? (& name) " cltd cqto ") 0x0004]
             [(word? (& name) " cmpxchgl cmpxchgq ") 0x0001]
-            [(word? (& name) " stosq ") 0x0082]
+            [(word? (& name) " stosb stosq ") 0x0082]
+            [(word? (& name) " movsb movsq ") 0x00c2]
             [(word? (& name) " syscall ") 0x0803]
             [(word? (& name) " cpuid ") 0x000f]
             [(word? (& name) " xgetbv ") 0x0005]
@@ -307,7 +302,11 @@
           ;; The arena store reads the arena.
           [4 (reg-bit (cast ins.src1 : i64))]
           [6 (reg-bit (cast ins.src2 : i64))]
+          [8 (reg-bit (cast ins.src1 : i64))]
           [_ 0])))
+    (when (= op mo.mir-op-rep-stosq) (return (implicit ins)))
+    ;; The value at an address this loaded itself.
+    (when (mo.mir-got-access? ins) (return 0))
     ;; Printed as an `xor`.
     (when (or (= op mo.mir-op-mov-ri) (= op mo.mir-op-xorps-zero)) (return 0))
     (for [i (iterator.range operands n)]
@@ -328,7 +327,17 @@
           (or
             (and (= commas 2) (string.is-string-prefix-at (& name) "imul" 0))
             (any? [only-writes
-              (array "mov" "lea" "set" "cvt" "sqrt" "pop" "bsr" "pmov" "vmov")]
+              (array
+                "mov"
+                "lea"
+                "set"
+                "cvt"
+                "sqrt"
+                "pop"
+                "bsr"
+                "bsf"
+                "pmov"
+                "vmov")]
               (string.is-string-prefix-at (& name) (& only-writes) 0))))
           0
           (named-in (& (string.substring text last (- n last)))))
@@ -337,7 +346,6 @@
           [(and (= commas 0) (string.is-string-prefix-at (& name) "imul" 0))
             0x0001]
           [(word? (& name) " divl divq idivl idivq ") 0x0005]
-          [(word? (& name) " stosq ") 0x0083]
           [(word? (& name) " leave ") 0x0020]
           [(word? (& name) " pushq popq ret call ") 0x0010]
           [else 0])))))
@@ -358,13 +366,6 @@
       (named-in (& operand))
       0)))
 
-;; %rax, if the arena store `ins` is for a shared object: what becomes of its
-;; text there borrows it.
-(define (arena-borrows [ins : (& mo.MirInstr)]) : i64
-  (if (and (= (cast ins.op : i64) mo.mir-op-sys) (= (cast ins.cc : i64) 4))
-    (shr (bit-and (cast ins.flags : i64) 4) 2)
-    0))
-
 ;; The general registers `ins` uses that its text does not name.
 (define (implicit [ins : (& mo.MirInstr)]) : i64
   (let
@@ -373,16 +374,14 @@
     (cond
       [(= op mo.mir-op-muldiv) 0x0005]
       [(= op mo.mir-op-cxt) 0x0005]
-      [(= op mo.mir-op-rep-stosq) 0x0083]
+      [(= op mo.mir-op-rep-stosq)
+        (if (= cc mo.mir-rep-stos)
+          0x0083
+          0x00c2)]
       [(and (= op mo.mir-op-atomic) (= cc 3)) 0x0001]
       [(= op mo.mir-op-leave) 0x0030]
       [(= op mo.mir-op-sys)
-        (cond
-          [(= cc 0) 0x0fc7]
-          [(= cc 1) 0x000f]
-          [(= cc 2) 0x0007]
-          [(= cc 3) 0]
-          [else (arena-borrows ins)])]
+        (cond [(= cc 0) 0x0fc7] [(= cc 1) 0x000f] [(= cc 2) 0x0007] [else 0])]
       [(any? [stack
           (array
             mo.mir-op-push-r
@@ -449,7 +448,7 @@
     [named : i64 (named-in (& text))]
     [uses : i64 (fx.mir-instr-uses ins)]
     [writes : i64 (fx.mir-instr-writes ins)]
-    [written : i64 (bit-or (written-in (& text)) (arena-borrows ins))]
+    [written : i64 (written-in (& text))]
     [fields : i64
       (bit-or
         (field-reg ins 2 (cast ins.dst : i64))
@@ -822,18 +821,21 @@
 (test
   x64-mir-effects-every-opcode-has-its-row
   ;; A row names the opcode or sub-op it is for: one at another place, or too
-  ;; few of them, fails here.
+  ;; few of them, fails here. The last two are found by name.
   (let
     [at : i64 0]
     (for [count
       (array
         mo.mir-op-count
-        (sub-ops mo.mir-op-sys)
+        mo.mir-sys-load-gs
         (sub-ops mo.mir-op-atomic)
         mo.mir-fp-count)]
       (for [i (iterator.range 0 count)]
         (test.assert-i64-eq (array-ref fx.op-rows at).op i "row")
         (+= at 1)))
+    (for [op (array mo.mir-rep-movs mo.mir-sys-load-gs)]
+      (test.assert-i64-eq (array-ref fx.op-rows at).op op "row")
+      (+= at 1))
     (test.assert-i64-eq (cast (length fx.op-rows) : i64) at "rows")))
 
 (test
@@ -891,27 +893,50 @@
     "cvtsi2sdl"))
 
 (test
-  x64-mir-effects-arena-access-in-shared-object
-  ;; The rewrite of the finished assembly borrows %rax for the store, which the
-  ;; instruction does not name; the load needs only its own %rax.
-  (for [arena
-    (array
-      (mk mo.mir-op-sys 8 3 0 0 0 0 4 0)
-      (mk mo.mir-op-sys 8 4 0 7 0 0 4 0))]
-    (match (be_data.compiler-backend-shared-object-assembly
-      (str_cat.str-cat
-        "    .text\nf:\n    "
-        (mir_print.format-non-layout-instr (& arena) "sym" 0)
-        "\n"))
-      [(Ok text)
-        (test.assert-true
-          (string.contains (& (text_buf.render text)) "@gottpoff(%rip), %rax")
-          "through %rax")]
-      [(Err _) (test.assert-true false "rewritten")])
-    (test.assert-i64-eq
-      (bit-and (fx.mir-instr-writes (& arena)) 1)
-      1
-      "writes %rax")))
+  x64-mir-effects-thread-locals-in-shared-object
+  ;; A store finds its variable by %rax, which the instruction does not name; a
+  ;; load or an address does by its own result.
+  (for [shared (array (cast 0 : i64) 4)]
+    (let
+      [thread-local
+        (lambda ([cc : i64] [dst : i64] [src2 : i64]) : mo.MirInstr
+          (mk mo.mir-op-sys 8 cc dst mo.mir-rip-reg src2 0 shared 0))]
+      (for [case
+        (array
+          (tuple (mk mo.mir-op-sys 8 3 0 0 0 0 shared 0) (cast 1 : i64))
+          (tuple
+            (mk mo.mir-op-sys 8 4 0 7 0 0 shared 0)
+            (+ 0x880 (shr shared 2)))
+          (tuple (thread-local 5 3 0) 8)
+          (tuple (thread-local 6 0 7) (shr shared 2))
+          (tuple (thread-local 7 3 0) 8))]
+        (let
+          [ins : mo.MirInstr (tuple-ref case 0)]
+          [text : String (mir_print.format-non-layout-instr (& ins) "sym" 0)]
+          (test.assert-i64-eq
+            (fx.mir-instr-writes (& ins))
+            (tuple-ref case 1)
+            (string.copy (& text)))
+          (test.assert-true
+            (string.contains
+              (& text)
+              (if (= shared 0)
+                "@tpoff"
+                "@gottpoff(%rip), %r"))
+            text)))
+      ;; The value would be lost.
+      (for [ins
+        (array (mk mo.mir-op-sys 8 4 0 0 0 0 shared 0) (thread-local 6 0 0))]
+        (let
+          [valid? : bool (= shared 0)]
+          (test.assert-true
+            (=
+              (string.eq (mir_print.format-non-layout-instr (& ins) "sym" 0) "")
+              (not valid?))
+            "a store of %rax prints only outside a shared object")
+          (test.assert-true
+            (= (tuple-ref (mo.mir-tls-code (& ins)) 1).valid valid?)
+            "a store of %rax encodes only outside a shared object"))))))
 
 (test
   x64-mir-effects-spot-general-rows
@@ -1012,6 +1037,15 @@
       (mk mo.mir-op-rep-stosq 0 0 0 0 0 0 0 0)
       "rep stosq | %rax %rcx %rdi > %rcx %rdi")
     (spot-reads
+      (mk mo.mir-op-rep-stosq 1 mo.mir-rep-stos 0 0 0 0 0 0)
+      "rep stosb | %rax %rcx %rdi > %rcx %rdi")
+    (spot-reads
+      (mk mo.mir-op-rep-stosq 8 mo.mir-rep-movs 0 0 0 0 0 0)
+      "rep movsq | %rcx %rsi %rdi > %rcx %rsi %rdi")
+    (spot-reads
+      (mk mo.mir-op-rep-stosq 1 mo.mir-rep-movs-down 0 0 0 0 0 0)
+      "std\n    rep movsb\n    cld | %rcx %rsi %rdi > %rcx %rsi %rdi")
+    (spot-reads
       (mk mo.mir-op-sys 0 0 0 0 0 0 0 0)
       "syscall | %rax %rdx %rsi %rdi %r8 %r9 %r10 > %rax %rcx %r11")
     (spot-reads
@@ -1023,7 +1057,13 @@
       "leaq .L_tl_null_arena(%rip), %r11\n    testq %rdi, %rdi\n    cmovzq %r11, %rdi\n    movq %rdi, %fs:tl_current_arena@tpoff | %rdi > %rdi %r11")
     (spot-reads
       (mk mo.mir-op-sys 8 4 0 7 0 0 4 0)
-      "leaq .L_tl_null_arena(%rip), %r11\n    testq %rdi, %rdi\n    cmovzq %r11, %rdi\n    movq %rdi, %fs:tl_current_arena@tpoff | %rdi > %rax %rdi %r11")
+      "leaq .L_tl_null_arena(%rip), %r11\n    testq %rdi, %rdi\n    cmovzq %r11, %rdi\n    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax) | %rdi > %rax %rdi %r11")
+    (spot-reads
+      (mk mo.mir-op-sys 8 mo.mir-sys-load-gs 8 no-reg no-reg 0 1 0x28)
+      "movq %gs:40, %r8 | > %r8")
+    (spot-reads
+      (mk mo.mir-op-sys 8 mo.mir-sys-load-gs 1 1 no-reg 0 1 0)
+      "movq %gs:(%rcx), %rcx | %rcx > %rcx")
     ;; A thread-local: load, store, address.
     (spot-reads
       (mk mo.mir-op-sys 8 5 3 mo.mir-rip-reg no-reg 0 0 0x100000000)
@@ -1031,6 +1071,9 @@
     (spot-reads
       (mk mo.mir-op-sys 8 6 no-reg mo.mir-rip-reg 9 0 0 0x100000000)
       "movq %r9, %fs:sym@tpoff | %r9 >")
+    (spot-reads
+      (mk mo.mir-op-sys 8 6 no-reg mo.mir-rip-reg 9 0 4 0x100000000)
+      "movq sym@gottpoff(%rip), %rax\n    movq %r9, %fs:(%rax) | %r9 > %rax")
     (for [dst (array (cast 0 : i64) 9)]
       (spot-reads
         (mk mo.mir-op-sys 8 7 dst mo.mir-rip-reg no-reg 0 0 0x100000000)
@@ -1130,6 +1173,9 @@
     (spot (mk fp 8 mo.mir-fp-logic 3 3 0 0 0 0) "xorpd %xmm3, %xmm3 > xmm3")
     (spot (mk fp 8 mo.mir-fp-logic 3 3 0 0 1 0) "andpd %xmm3, %xmm3 > xmm3")
     (spot (mk fp 8 mo.mir-fp-bsr 3 2 0 0 0 0) "bsrq %rdx, %rbx > %rbx")
+    (spot
+      (mk fp 4 mo.mir-fp-bsr 9 9 0 0 mo.mir-fp-bsf-flag 0)
+      "bsfl %r9d, %r9d > %r9")
     (spot (mk fp 8 mo.mir-fp-bts-ri 3 0 0 0 0 63) "btsq $63, %rbx > %rbx")
     (spot (mk fp 0 mo.mir-fp-vzeroupper 0 0 0 0 0 0) "vzeroupper >")
     ;; Legacy two-operand and VEX three-operand forms, zero idioms.

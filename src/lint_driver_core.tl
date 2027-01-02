@@ -3327,11 +3327,7 @@
       (selfhost-lint-dead-ref-add-raw refs name))))
 
 (define (selfhost-lint-dead-expr-span [expr-id : i64]) : ast.AstSourceSpan
-  (if (< (ast.ast-expr-span-wrapper-inner expr-id) 0)
-    (lint_core.lint-no-span)
-    (match (ast.ast-expr-view-span expr-id)
-      [(Some span) span]
-      [(No) (lint_core.lint-no-span)])))
+  (lint_core.lint-no-effect-span-id expr-id))
 
 (defstruct SelfhostLintDeadSourceIndex
   (indexed cdiag.CompilerDiagnosticSource)
