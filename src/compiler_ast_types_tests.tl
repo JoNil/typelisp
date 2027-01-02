@@ -2784,6 +2784,114 @@
         [(Binary _ left right) (and (= left shared) (= right shared))]
         [_ false]))))
 
+;; The copy of a helper has one new row for each of its rows, in the order of
+;; `sources`, and each shows the span of its source: an error in the copy is
+;; reported at the helper.
+(cfg
+  test
+  (test
+    compiler-ast-tree-copy-noted-keeps-spans
+    (let
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 8 8)]
+      [leaf : i64
+        (ast.ast-expr-push-with-source-span
+          pools
+          (Var 7)
+          (ast.ast-source-span 2 3 2 5))]
+      [marker : i64
+        (ast.ast-node-pool-context-expr-push pools (MacroExpansion leaf 0 9))]
+      [bare : i64 (ast.ast-node-pool-context-expr-push pools (Var 8))]
+      [root : i64
+        (ast.ast-expr-push-with-source-span
+          pools
+          (Binary (Add) marker bare)
+          (ast.ast-source-span 2 1 2 9))]
+      [first : i64 (ast.ast-node-pool-context-expr-len pools)]
+      [sources : ast.AstExprList (ast.ast-expr-list-new)]
+      [copy : i64
+        (ast.ast-expr-tree-copy-noted
+          pools
+          (ast.ast-node-pool-context-expr-segment-bases (& pools))
+          root
+          (&mut sources))]
+      (unless
+        (and
+          (= sources.len 4)
+          (= copy (+ first 3))
+          (= (ast.ast-node-pool-context-expr-len pools) (+ first 4)))
+        (io.panic "a tree copy has other than one row for each source row"))
+      (for [at (iterator.range 0 4)]
+        (unless
+          (=
+            (ast.ast-node-pool-context-expr-span-start (& pools) (+ first at))
+            (ast.ast-node-pool-context-expr-span-start
+              (& pools)
+              (ast.ast-expr-list-get (& sources) at -1)))
+          (io.panic "a copied row lost its span"))))))
+
+;; A macro from source shares a node only with a declaration for compile time
+;; that a macro made and that has a `quote`. Then it gets a copy, and otherwise
+;; it is not walked.
+(define (compiler-ast-macro-body-unshared? [quote? : bool]) : bool
+  (let
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [leaf : i64 (ast.ast-node-pool-context-expr-push pools (Var 7))]
+    [source : i64
+      (ast.ast-node-pool-context-expr-push pools (Binary (Add) leaf leaf))]
+    [made : i64
+      (ast.ast-node-pool-context-expr-push
+        pools
+        (if quote?
+          (Quasiquote source)
+          (Unsafe (ast.ast-expr-list-new))))]
+    [decls : ast.AstDeclList (ast.ast-decl-list-new)]
+    (ast.ast-decl-list-push
+      (&mut decls)
+      (DefMacro
+        (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
+        1
+        (ast.ast-macro-param-list-new)
+        (ast.AstType.Unit)
+        source))
+    (ast.ast-decl-list-push
+      (&mut decls)
+      (DefMacro
+        (Rich
+          (box
+            (ast.AstDeclMetaValue.Comptime
+              (Some "g" "" (ast.ast-expr-list-new) "")
+              0)))
+        2
+        (ast.ast-macro-param-list-new)
+        (ast.AstType.Unit)
+        made))
+    (let
+      [program : ast.AstProgram (ast.ast-program decls)]
+      [refused : i64 (ast.ast-program-unshare! pools (&mut program))]
+      (match (& program)
+        [(Program list)
+          (let
+            [id : i64
+              (ast.ast-decl-expr-id (ast.ast-decl-list-ref-borrowed list 0))]
+            (and
+              (< refused 0)
+              (= (!= id source) quote?)
+              (match (ast.ast-node-pool-context-expr-get pools id)
+                [(Binary _ left right) (= (!= left right) quote?)]
+                [_ false])))]))))
+
+(cfg
+  test
+  (test
+    compiler-ast-macro-body-unshared
+    (unless
+      (and
+        (compiler-ast-macro-body-unshared? true)
+        (compiler-ast-macro-body-unshared? false))
+      (io.panic "a macro body shares a node with a generated one"))))
+
 ;; Whether no node under the two tests of `program` occurs twice, and every span
 ;; is the one the shared node had.
 (define (compiler-ast-ids-occur-once?

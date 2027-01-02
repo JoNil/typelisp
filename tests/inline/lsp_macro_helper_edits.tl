@@ -3,6 +3,7 @@
 (import stdlib.arena)
 (import stdlib.io)
 (import stdlib.iterator)
+(cfg test (import stdlib.str_cat_runtime as cat))
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector String) as lsp_svec)
@@ -82,6 +83,78 @@
                 (array-ref floor slot)
                 (array-ref now i))
               (io.panic "a macro edit leaked retained owner arena"))))))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+;; `h` runs in the typed operand of `one`, so the expansion checks it. In a
+;; version whose `g` is refused the program is not checked further.
+(cfg
+  test
+  (define (spmd-helper-source [g : (& str)] [rest : (& str)]) : String
+    (cat.str-cat
+      "(define (h [x : i64]) : i64 (+ x 1))\n(defmacro (one [e : i64]) : i64 `(+ ,e 0))\n(define (f [out : (&mut out (__tl_dyn-array i64))]) : i64 (one (let [z : i64 1] (foreach ([i : i64 0 8]) (set! (array-ref out i) (h i))) z)))\n(define (g) : i64 (one "
+      g
+      "))\n"
+      rest)))
+
+;; A refused expansion leaves nothing of the SPMD helper it checked to the next
+;; version, which has other nodes under the same ids.
+(test
+  lsp-refused-expansion-keeps-no-spmd-helper
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    [uri : String
+      (lsp.lsp-resolved-path-to-file-uri "tests/inline/spmd_helper_edits.tl")]
+    (for [version (iterator.range 1 9)]
+      (let
+        [refused? : bool (= (% version 2) 1)]
+        [mismatch? : bool (or (= version 6) (= version 8))]
+        [source : String
+          (spmd-helper-source
+            (if refused?
+              "true"
+              "1")
+            (if mismatch?
+              "(define (bad) : i64 true)\n"
+              ""))]
+        (in-arena
+          transport
+          (frame.lsp-test-install-message
+            (&
+              (frame.lsp-test-document-event
+                (if (= version 1)
+                  "textDocument/didOpen"
+                  "textDocument/didChange")
+                uri
+                (& source)
+                version))
+            transport))
+        (set! state (frame.lsp-test-next state (& roots) job))
+        (let
+          [found : String
+            (match (& (array-ref state.documents.slots 0).check-cache)
+              [(LspCheckCacheOk) ""]
+              [(LspCheckCacheErr message) (string.copy message)]
+              [(LspCheckCacheInvalid) (io.panic "the edit was not checked")])]
+          [wanted : String
+            (cond
+              [refused?
+                "typecheck: macro operand type mismatch: expected i64, got bool"]
+              [mismatch?
+                "typecheck: return type mismatch: expected i64, found bool"]
+              [else ""])]
+          (unless
+            (string.eq found wanted)
+            (io.print-format "version {}: {}\n" version found)
+            (io.panic "an edit was checked against an earlier version")))))
     (lsp.lsp-server-state-destroy! state)
     (tc.tc-job-state-retire-owned-storage! job)
     (lsp.lsp-frame-memory-reset!)
