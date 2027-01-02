@@ -9695,6 +9695,10 @@
               [(Use)
                 (match existing.role
                   [(Use) true]
+                  [_ false])]
+              [(TemplateUse)
+                (match existing.role
+                  [(TemplateUse) true]
                   [_ false])]))
           (set! found true))
         (+= index 1)))
@@ -9705,7 +9709,8 @@
   (:cold) : i64
   (match (deref role)
     [(Definition) 0]
-    [(Use) 1]))
+    [(Use) 1]
+    [(TemplateUse) 2]))
 
 (define (lsp-workspace-semantic-fact-less?
   [left : (& left lvf.LspWorkspaceSemanticFact)]
@@ -9813,7 +9818,7 @@
               version
               (match record.role
                 [(Definition) Definition]
-                [(Use) Use])
+                [(or (Use) (TemplateUse)) Use])
               (string.copy (& record.display-name))
               (match record.kind
                 [(Value) Value]
@@ -10104,7 +10109,7 @@
   (:cold) : bool
   (match fact.role
     [(Definition) true]
-    [(Use) false]))
+    [(or (Use) (TemplateUse)) false]))
 
 (define (lsp-reference-location [fact : lvf.LspWorkspaceSemanticFact])
   (:cold) : json.Json
@@ -11690,7 +11695,7 @@
   [record : sem.CompilerSemanticRecord])
   (:cold) : i64
   (match record.role
-    [(Use) 0]
+    [(or (Use) (TemplateUse)) 0]
     [(Definition)
       (match record.kind
         [(or (ExternValue) (ExternFunction))

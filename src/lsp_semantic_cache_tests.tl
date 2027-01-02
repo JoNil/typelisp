@@ -152,7 +152,8 @@
     [role : (& role sem.CompilerSemanticRecordRole)]) : i64
     (match (deref role)
       [(Definition) 0]
-      [(Use) 1])))
+      [(Use) 1]
+      [(TemplateUse) 2])))
 
 (cfg
   test

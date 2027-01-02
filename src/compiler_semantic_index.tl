@@ -60,7 +60,8 @@
 
 (defenum CompilerSemanticRecordRole
   (Definition)
-  (Use))
+  (Use)
+  (TemplateUse))
 
 (defenum CompilerSemanticAccess
   (None)
@@ -359,7 +360,8 @@
   ;; module references differently from the parser's capture code.
   (semantic-origin-run parse_core.CompilerParseMaybeSemanticOriginRun)
   (semantic-origin-cursors (__tl_dyn-array i64))
-  (template-bindings CompilerSemanticTemplateBindingVec))
+  (template-bindings CompilerSemanticTemplateBindingVec)
+  (in-template? bool))
 
 ;; The checker context and environment are immutable capability records.
 (define (walk-context [state : (& CompilerSemanticWalkState)])
@@ -2471,7 +2473,7 @@
           [definition? : bool
             (match record.role
               [(Definition) true]
-              [(Use) false])]
+              [(or (Use) (TemplateUse)) false])]
           (if (or (= pass 1) definition?)
             (let
               [slot-index : i64
@@ -2589,10 +2591,16 @@
   (:cold) : CompilerSemanticRecord
   (let
     [editable : bool (and (not state.generated) (>= span.start-byte 0))]
+    [effective-role : CompilerSemanticRecordRole
+      (if state.in-template?
+        (match role
+          [(Use) TemplateUse]
+          [_ role])
+        role)]
     (CompilerSemanticRecord
       symbol
       -1
-      role
+      effective-role
       access
       kind
       (string.copy (& name))
@@ -2869,7 +2877,7 @@
         role
         (match role
           [(Definition) None]
-          [(Use) Read])
+          [(or (Use) (TemplateUse)) Read])
         Module
         (string.copy (& display-name))
         (tc.macro-decl-module-display target-module-id)
@@ -4372,7 +4380,11 @@
             call-head?)]
         [(or (Unquote inner) (UnquoteSplicing inner))
           (if (<= qq-depth 1)
-            (walk-node! state macro-scope macro-env inner)
+            (let
+              [saved-template? : bool state.in-template?]
+              (set! state.in-template? false)
+              (walk-node! state macro-scope macro-env inner)
+              (set! state.in-template? saved-template?))
             (walk-quasiquote-node-at!
               state
               macro-scope
@@ -5236,6 +5248,8 @@
   (:cold) : unit
   (let
     [saved-len : i64 state.template-bindings.len]
+    [saved-template? : bool state.in-template?]
+    (set! state.in-template? true)
     (walk-quasiquote-node-at!
       state
       scope
@@ -5245,6 +5259,7 @@
       node-id
       None
       false)
+    (set! state.in-template? saved-template?)
     (set! state.template-bindings.len saved-len)))
 
 (define (walk-let!
@@ -8061,7 +8076,8 @@
             (__tl_make-array i64 13)
             (CompilerSemanticTemplateBindingVec
               (__tl_make-array CompilerSemanticTemplateBinding 0)
-              0))]
+              0)
+            false)]
         [cached-path : String ""]
         [cached-embedded? : bool false]
         [cached-omissions : ces.CompilerEmbeddedStdlibTestRanges (Unscannable)]
@@ -9105,10 +9121,14 @@
             [(Definition)
               (match record.role
                 [(Definition) true]
-                [(Use) false])]
+                [_ false])]
             [(Use)
               (match record.role
-                [(Definition) false]
-                [(Use) true])]))
+                [(Use) true]
+                [_ false])]
+            [(TemplateUse)
+              (match record.role
+                [(TemplateUse) true]
+                [_ false])]))
         (return slot))))
   -1)
