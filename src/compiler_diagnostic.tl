@@ -178,17 +178,16 @@
 
 (define (compiler-advisory-sink-reset! [sink : CompilerAdvisorySink]) : unit
   (let
-    [data : (Ptr CompilerAdvisorySinkData) (compiler-advisory-sink-view sink)]
+    [data : (MutPtr CompilerAdvisorySinkData)
+      (unsafe
+        (int->ptr (cast sink.address : u64) : (MutPtr CompilerAdvisorySinkData)))]
     (unsafe
       (if (= (deref data).payload-arena 0)
         unit
         (arena.tl_arena_destroy (deref data).payload-arena))
-      (compiler-advisory-sink-data-set!
-        sink
-        (CompilerAdvisorySinkData
-          0
-          (compiler-advisory-list-empty)
-          (+ (deref data).generation 1))))))
+      (set! (deref data).payload-arena 0)
+      (set! (deref data).advisories.len 0)
+      (set! (deref data).generation (+ (deref data).generation 1)))))
 
 (define (compiler-diagnostic-list-with-capacity [capacity : i64]) : CompilerDiagnosticList
   (CompilerDiagnosticList (__tl_make-array CompilerDiagnostic capacity) 0))

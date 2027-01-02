@@ -1,0 +1,17 @@
+# Safety corpus cases: raw-pointer arena store soundness (#13361, #13450)
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_raw_ptr_callback_int_to_ptr_reject|check-fail|tests/safety/arena_raw_ptr_callback_int_to_ptr_reject.tl|-|error[E0205]: typecheck: cannot pass `save` to `run`
+arena_raw_ptr_direct_int_to_ptr_reject|check-fail|tests/safety/arena_raw_ptr_direct_int_to_ptr_reject.tl|-|error[E0205]: typecheck: cannot call `save` here: it allocates in the active arena and may store an allocation into a global
+arena_raw_ptr_global_array_data_reject|check-fail|tests/safety/arena_raw_ptr_global_array_data_reject.tl|-|error[E0205]: typecheck: cannot pass `save` to `run`
+arena_raw_ptr_captured_mut_ptr_lambda_reject|check-fail|tests/safety/arena_raw_ptr_captured_mut_ptr_lambda_reject.tl|-|error[E0205]: typecheck: cannot pass `
+arena_raw_ptr_deref_int_to_ptr_struct_set_reject|check-fail|tests/safety/arena_raw_ptr_deref_int_to_ptr_struct_set_reject.tl|-|error[E0205]: typecheck: cannot pass `save` to `run`
+arena_raw_ptr_struct_field_mut_ptr_leak_reject|check-fail|tests/safety/arena_raw_ptr_struct_field_mut_ptr_leak_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_raw_ptr_bare_arena_feed_reject|check-fail|tests/safety/arena_raw_ptr_bare_arena_feed_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_raw_ptr_bare_arena_local_alias_reject|check-fail|tests/safety/arena_raw_ptr_bare_arena_local_alias_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_raw_ptr_bare_arena_shared_holder_reject|check-fail|tests/safety/arena_raw_ptr_bare_arena_shared_holder_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_raw_ptr_bare_arena_ptrcast_u8_reject|check-fail|tests/safety/arena_raw_ptr_bare_arena_ptrcast_u8_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_raw_ptr_bare_arena_callback_param_reject|check-fail|tests/safety/arena_raw_ptr_bare_arena_callback_param_reject.tl|-|error[E0205]: typecheck: cannot pass `cb` to `feed`
+arena_raw_ptr_copy_callback_ok|run-exit|tests/safety/arena_raw_ptr_copy_callback_ok.tl|42|-
+arena_raw_ptr_bare_arena_mutref_inner_ok|run-exit|tests/safety/arena_raw_ptr_bare_arena_mutref_inner_ok.tl|42|-
+arena_raw_ptr_local_addr_of_ok|run-exit|tests/safety/arena_raw_ptr_local_addr_of_ok.tl|42|-

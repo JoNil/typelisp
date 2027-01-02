@@ -925,8 +925,11 @@
     false
     (unsafe
       (let
-        [data : (Ptr cdiag.CompilerAdvisorySinkData)
-          (cdiag.compiler-advisory-sink-view sink)]
+        [data : (MutPtr cdiag.CompilerAdvisorySinkData)
+          (unsafe
+            (int->ptr
+              (cast sink.address : u64)
+              : (MutPtr cdiag.CompilerAdvisorySinkData)))]
         [payload-arena : i64
           (if (= (deref data).payload-arena 0)
             (arena.tl_arena_make_small)
@@ -945,12 +948,8 @@
             (&mut advisories)
             (compiler-advisory-phase-copy phase)
             (cdiag.compiler-diagnostic-copy-ref diagnostic)))
-        (cdiag.compiler-advisory-sink-data-set!
-          sink
-          (cdiag.CompilerAdvisorySinkData
-            payload-arena
-            advisories
-            (deref data).generation))
+        (set! (deref data).payload-arena payload-arena)
+        (set! (deref data).advisories advisories)
         true))))
 
 (define (compiler-diagnostic-advisory-warning

@@ -37,10 +37,6 @@
   (unsafe
     (ptr-read (int->ptr address : (Ptr SymI64Store)))))
 
-(define (sym-i64-store-write! [address : u64] [store : SymI64Store]) : unit
-  (unsafe
-    (ptr-write! (int->ptr address : (MutPtr SymI64Store)) store)))
-
 (define (sym-i64-store-new) : SymI64Store
   (let
     [slots : (__tl_dyn-array SymI64Binding) (__tl_make-array SymI64Binding 8)]
@@ -56,36 +52,6 @@
     (>= index count)
     (set! (array-ref dst index) (array-ref src index))
     (sym-i64-store-copy-range dst src (+ index 1) count)))
-
-(define (sym-i64-store-grow! [store : (&mut store SymI64Store)]) : unit
-  (let
-    [len : i64 store.len]
-    [capacity : i64 (array-length store.slots)]
-    [owner : i64 store.arena]
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle owner))
-      (let
-        [bigger : (__tl_dyn-array SymI64Binding)
-          (__tl_make-array
-            SymI64Binding
-            (if (< capacity 1)
-              8
-              (* capacity 2)))]
-        (sym-i64-store-copy-range (&mut bigger) (& store.slots) 0 len)
-        (set! store.slots bigger)))))
-
-(define (sym-i64-store-push!
-  [store : (&mut store SymI64Store)]
-  [binding : SymI64Binding]) : i64
-  (if (< store.len (array-length store.slots))
-    unit
-    (sym-i64-store-grow! store))
-  (let
-    [index : i64 store.len]
-    (set! (array-ref store.slots index) binding)
-    (set! store.len (+ index 1))
-    index))
 
 (define (sym-i64-store-bindings [store : (& store SymI64Store)]) : (Ptr
     SymI64Binding)
@@ -107,17 +73,39 @@
       (if (= e.store-address 0)
         (sym-i64-store-allocate)
         e.store-address)]
+    [ptr : (MutPtr SymI64Store)
+      (unsafe
+        (int->ptr address : (MutPtr SymI64Store)))]
     [store : SymI64Store (sym-i64-store-read address)]
-    [head : i64 (sym-i64-store-push! (&mut store) (SymI64Binding k v e.head))]
-    (sym-i64-store-write! address store)
-    (SymI64Env address head (bit-or e.key-bloom (sym-i64-key-mask k)))))
+    [len : i64 store.len]
+    [capacity : i64 (array-length store.slots)]
+    [binding : SymI64Binding (SymI64Binding k v e.head)]
+    (if (< len capacity)
+      (set! (array-ref store.slots len) binding)
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle store.arena))
+        (let
+          [bigger : (__tl_dyn-array SymI64Binding)
+            (__tl_make-array
+              SymI64Binding
+              (if (< capacity 1)
+                8
+                (* capacity 2)))]
+          (sym-i64-store-copy-range (&mut bigger) (& store.slots) 0 len)
+          (set! (array-ref bigger len) binding)
+          (unsafe
+            (set! (deref ptr).slots bigger)))))
+    (unsafe
+      (set! (deref ptr).len (+ len 1)))
+    (SymI64Env address len (bit-or e.key-bloom (sym-i64-key-mask k)))))
 
 (define (sym-i64-view [e : SymI64Env]) : SymI64View
   (if (< e.head 0)
     SymI64ViewNil
     (let
       [store : SymI64Store (sym-i64-store-read e.store-address)]
-      ; Heads and parent indices are returned only by sym-i64-store-push!.
+      ; Heads and parent indices are returned only by sym-i64-bind-id.
       [binding : SymI64Binding
         (unsafe
           (ptr-read (ptr-offset (sym-i64-store-bindings (& store)) e.head)))]

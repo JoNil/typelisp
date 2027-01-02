@@ -1,0 +1,179 @@
+# Cross-package (.tli) raw-pointer arena store soundness (#13361, #13450):
+# - A callback in a library storing an arena-allocated String through an opaque
+#   `int->ptr` pointer via `ptr-write!` must be rejected with E0205 when passed
+#   to another library's `with-arena` runner on both stdlib routes and -O0/-O2.
+# - A library helper entering `(in-arena (deref h) ...)` over a bare
+#   `&arena.Arena` and writing through a `(MutPtr String)` must be rejected
+#   with E0205 on both stdlib routes and -O0/-O2.
+# - A Copy/scalar `ptr-write!` callback across packages remains accepted.
+do none
+target -
+opt 0 2
+each trusted source
+
+case raw-ptr-callback-package
+sh if [ "{{each}}" = source ]; then CCV_route=" --no-prebuilt-stdlib"; else CCV_route=; fi
+file ptr/typelisp.pkg
+(package (name "ptr") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file ptr/src/lib.tl
+(module ptr.src.lib)
+(import stdlib.string)
+
+(define cells : (Array String 2)
+  (array "x" "x"))
+
+(define tab : u64
+  (unsafe
+    (ptr->int (ptr-cast (__tl_array-data cells) : (Ptr u8)))))
+
+(define (save [n : i64]) : i64
+  (unsafe
+    (ptr-write!
+      (int->ptr tab : (MutPtr String))
+      (string.append "aaaaaaaa" "bbbbbbbb")))
+  n)
+
+(define (cell0) : String
+  (string.copy (& (array-ref cells 0))))
+end-file
+file runs/typelisp.pkg
+(package (name "runs") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file runs/src/lib.tl
+(module runs.src.lib)
+(import stdlib.arena)
+
+(define (run [f : (-> i64 i64)]) : i64
+  (with-arena z (f 1)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ptr "../ptr") (runs "../runs")))
+end-file
+file app/src/main.tl
+(import ptr.src.lib as ptr)
+(import runs.src.lib as runs)
+(import stdlib.arena)
+(import stdlib.string)
+
+(define (main) : i64
+  (runs.run ptr.save)
+  (with-arena
+    y
+    (let
+      [_t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? (ptr.cell0) "aaaaaaaabbbbbbbb")
+        42
+        7))))
+end-file
+step reject
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}{{route}}
+exit nonzero
+stderr contains error[E0205]
+stderr contains `save`
+
+case raw-ptr-bare-arena-feed-package
+sh if [ "{{each}}" = source ]; then CCV_route=" --no-prebuilt-stdlib"; else CCV_route=; fi
+file feeder/typelisp.pkg
+(package (name "feeder") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file feeder/src/lib.tl
+(module feeder.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+
+(define (cb [p : (MutPtr String)]) : unit
+  (unsafe
+    (ptr-write! p (string.append "aaaaaaaa" "bbbbbbbb"))))
+
+(define (feed [h : (& arena.Arena)] [p : (MutPtr String)]) : unit
+  (in-arena (deref h) (cb p)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (feeder "../feeder")))
+end-file
+file app/src/main.tl
+(import feeder.src.lib as feeder)
+(import stdlib.arena)
+(import stdlib.string)
+
+(defstruct Cell
+  (text String))
+
+(define (main) : i64
+  (let
+    [c (Cell "k")]
+    (let
+      [a (arena.make)]
+      (feeder.feed
+        (& a)
+        (unsafe
+          (ptr-addr-of c.text)))
+      (arena.destroy-safe! a))
+    (with-arena
+      q
+      (let
+        [_s (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (string.string=? c.text "aaaaaaaabbbbbbbb")
+          0
+          7)))))
+end-file
+step reject
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}{{route}}
+exit nonzero
+stderr contains error[E0205]
+stderr contains arena `a` ends here
+
+case raw-ptr-copy-callback-package
+sh if [ "{{each}}" = source ]; then CCV_route=" --no-prebuilt-stdlib"; else CCV_route=; fi
+file ptr/typelisp.pkg
+(package (name "ptr") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file ptr/src/lib.tl
+(module ptr.src.lib)
+(import stdlib.string)
+
+(define cells : (Array i64 2)
+  (array 0 0))
+
+(define tab : u64
+  (unsafe
+    (ptr->int (ptr-cast (__tl_array-data cells) : (Ptr u8)))))
+
+(define (save [n : i64]) : i64
+  (let
+    [tmp (string.append "temp-" "value")]
+    (unsafe
+      (ptr-write! (int->ptr tab : (MutPtr i64)) n))
+    (string.string-length (& tmp))))
+
+(define (cell0) : i64
+  (array-ref cells 0))
+end-file
+file runs/typelisp.pkg
+(package (name "runs") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file runs/src/lib.tl
+(module runs.src.lib)
+(import stdlib.arena)
+
+(define (run [f : (-> i64 i64)]) : i64
+  (with-arena z (f 42)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ptr "../ptr") (runs "../runs")))
+end-file
+file app/src/main.tl
+(import ptr.src.lib as ptr)
+(import runs.src.lib as runs)
+
+(define (main) : i64
+  (runs.run ptr.save)
+  (ptr.cell0))
+end-file
+step ok
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}{{route}}
+exit 42

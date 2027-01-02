@@ -814,55 +814,61 @@
         [limits (exchange-limits (& (deref budget)) attempt 1024)]
         (match transport
           [(Udp)
-            (with
-              ([socket
-                  (in-arena scratch (net.unopened-datagram adapter))
-                  net.cleanup-udp-socket])
-              (match (net.bind-datagram!
-                (&mut socket)
-                (wildcard attempt.remote)
-                limits
-                socket-buffers)
-                [(Err error) (socket-failure error)]
-                [(Ok)
-                  (let
-                    [outcome
-                      (udp-io
-                        (&mut buffer)
-                        (&mut socket)
-                        budget
-                        attempt
-                        (& question)
-                        identity
-                        id
-                        (& request)
-                        edns?)]
-                    (with-close outcome (net.udp-close! (&mut socket))))]))]
+            (let
+              [cell : net.SocketCell (net.unopened-socket-cell adapter)]
+              (with
+                ([socket
+                    (unsafe
+                      (net.unopened-datagram-in (ptr-addr-of cell)))
+                    net.cleanup-udp-socket])
+                (match (net.bind-datagram!
+                  (&mut socket)
+                  (wildcard attempt.remote)
+                  limits
+                  socket-buffers)
+                  [(Err error) (socket-failure error)]
+                  [(Ok)
+                    (let
+                      [outcome
+                        (udp-io
+                          (&mut buffer)
+                          (&mut socket)
+                          budget
+                          attempt
+                          (& question)
+                          identity
+                          id
+                          (& request)
+                          edns?)]
+                      (with-close outcome (net.udp-close! (&mut socket))))])))]
           [(Tcp)
-            (with
-              ([socket
-                  (in-arena scratch (net.unopened-stream adapter))
-                  net.cleanup-tcp-stream])
-              (match (net.open-stream!
-                (&mut socket)
-                attempt.remote
-                limits
-                socket-buffers)
-                [(Err error) (socket-failure error)]
-                [(Ok)
-                  (let
-                    [outcome
-                      (tcp-io
-                        (&mut buffer)
-                        (&mut socket)
-                        budget
-                        attempt
-                        (& question)
-                        identity
-                        id
-                        (&mut request)
-                        edns?)]
-                    (with-close outcome (net.tcp-stream-close! (&mut socket))))]))]))]
+            (let
+              [cell : net.SocketCell (net.unopened-socket-cell adapter)]
+              (with
+                ([socket
+                    (unsafe
+                      (net.unopened-stream-in (ptr-addr-of cell)))
+                    net.cleanup-tcp-stream])
+                (match (net.open-stream!
+                  (&mut socket)
+                  attempt.remote
+                  limits
+                  socket-buffers)
+                  [(Err error) (socket-failure error)]
+                  [(Ok)
+                    (let
+                      [outcome
+                        (tcp-io
+                          (&mut buffer)
+                          (&mut socket)
+                          budget
+                          attempt
+                          (& question)
+                          identity
+                          id
+                          (&mut request)
+                          edns?)]
+                      (with-close outcome (net.tcp-stream-close! (&mut socket))))])))]))]
     (arena.destroy-safe! scratch)
     result))
 
