@@ -1,0 +1,82 @@
+# Single-caller direct tail-call inlining: scalar, sret (return-storage),
+# multi-caller non-duplication, and mutually recursive tail calls all preserve
+# exact results across `-O0`, `-O1`, `-O2`, and `-Os`.
+target -
+opt 0 1 2 s
+args --stdlib-root {{root}}/stdlib
+
+file single_caller_tail_call_inline.tl
+(import stdlib.io)
+
+(defstruct Quad
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64))
+
+(define (sole-tail-branch [x : i64] [y : i64]) : i64
+  (if (> x 0)
+    (+ (* x 3) y)
+    (- (* y 5) x)))
+
+(define (wrap-sole-tail [x : i64] [y : i64]) : i64
+  (sole-tail-branch x y))
+
+(define (sole-tail-sret [x : i64] [y : i64]) : Quad
+  (if (> x y)
+    (Quad x y (+ x y) (- x y))
+    (Quad y x (+ x y) (- y x))))
+
+(define (wrap-sole-sret [x : i64] [y : i64]) : Quad
+  (sole-tail-sret x y))
+
+(define (shared-tail [x : i64] [y : i64]) : i64
+  (if (> x y)
+    (+ (* x 7) (- x y))
+    (+ (* y 11) (- y x))))
+
+(define (shared-a [x : i64] [y : i64]) (:cold) : i64
+  (shared-tail (+ x 1) y))
+
+(define (shared-b [x : i64] [y : i64]) (:cold) : i64
+  (shared-tail x (+ y 2)))
+
+(define (even-tail [n : i64]) : i64
+  (if (= n 0)
+    1
+    (odd-tail (- n 1))))
+
+(define (odd-tail [n : i64]) : i64
+  (if (= n 0)
+    0
+    (even-tail (- n 1))))
+
+(define (main) : i64
+  (let
+    [r1 (wrap-sole-tail 5 2)]
+    [r2 (wrap-sole-tail -3 4)]
+    [q1 (wrap-sole-sret 10 3)]
+    [q2 (wrap-sole-sret 2 9)]
+    [s1 (shared-a 4 2)]
+    [s2 (shared-b 1 3)]
+    [e1 (even-tail 10)]
+    [e2 (even-tail 9)]
+    (io.println
+      "{} {} {} {} {} {} {} {}"
+      r1
+      r2
+      (+ (+ q1.a q1.b) (+ q1.c q1.d))
+      (+ (+ q2.a q2.b) (+ q2.c q2.d))
+      s1
+      s2
+      e1
+      e2)
+    0))
+end-file
+
+case single-caller-tail-call-inline
+source {{work}}/single_caller_tail_call_inline.tl
+do build-run
+exit 0
+stdout is 17 23 33 29 38 59 1 0
+stderr empty

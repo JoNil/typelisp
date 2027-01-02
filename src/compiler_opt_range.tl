@@ -72,6 +72,8 @@
 ;; `kind = 2`: passed `bounds_check (lhs + offset), rhs` (offset >= 0)
 ;; `kind = 3`: `lhs != offset`
 ;; `kind = 64 + w`: the low `w` bits of `lhs` are not those of `offset`
+;; `kind = 128 + w`: the signed low `w` bits of `lhs` are `>= offset`
+;; `kind = 192 + w`: the signed low `w` bits of `lhs` are `<= offset`
 (defstruct OptRangeRelFact
   (kind i64)
   (lhs i64)
@@ -1245,9 +1247,11 @@
           [_ -1])])))
 
 ;; `lhs op rhs` holds at the narrow type `ty`: note on each side whether its low
-;; bits can still be 0 or all ones there. `fold` drops a narrowing cast, so a
-;; guard and the divide below it may both read a wider value at `ty`, whose
-;; interval says nothing about its low bits. Only the divide marks ask.
+;; bits can still be 0 or all ones there, and for signed narrow types record the
+;; signed low-bit bounds so narrowed loop phis keep the guard. `fold` drops a
+;; narrowing cast, so a guard and the divide below it may both read a wider value
+;; at `ty`, whose interval says nothing about its low bits. Only the divide marks
+;; ask.
 (define (opt-range-note-low-bits-ne!
   [st : (&mut OptRangeState)]
   [nonneg-globals : (OptRangeNonneg g)]
@@ -1267,7 +1271,10 @@
             (opt-range-push-low-bits-ne! st lhs w k))
           (when
             (= (opt-range-eval-compare st nonneg-globals op lhs (& lit) ty) 0)
-            (opt-range-push-low-bits-ne! st rhs w k)))))))
+            (opt-range-push-low-bits-ne! st rhs w k))))
+      (when
+        (opt-range-type-signed? ty)
+        (opt-range-note-low-bits-signed-bounds! st op lhs rhs ty w)))))
 
 (define (opt-range-push-low-bits-ne!
   [st : (&mut OptRangeState)]
@@ -1283,6 +1290,144 @@
           (>= (opt-range-val-width st (& (Var root))) w)
           (opt-range-rel-push! st (+ 64 w) root root k)))]
     [_ unit]))
+
+(define (opt-range-push-low-bits-bound!
+  [st : (&mut OptRangeState)]
+  [kind : i64]
+  [val : (& ir.CompilerIrValue)]
+  [w : i64]
+  [bound : i64]) : unit
+  (match val
+    [(Var v)
+      (let
+        [root : i64 (opt-range-resolve-copy st v)]
+        (when
+          (and
+            (opt-range-var-trackable? st root)
+            (>= (opt-range-val-width st (& (Var root))) w))
+          (opt-range-rel-push! st kind root root bound)))]
+    [_ unit]))
+
+(define (opt-range-note-low-bits-signed-bounds!
+  [st : (&mut OptRangeState)]
+  [op : (& ir.CompilerIrBinOp)]
+  [lhs : (& ir.CompilerIrValue)]
+  [rhs : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]
+  [w : i64]) : unit
+  (let
+    [raw-a : OptRangeVal (opt-range-value-get st lhs)]
+    [raw-b : OptRangeVal (opt-range-value-get st rhs)]
+    [a : OptRangeVal (opt-range-clamp-to-type (& raw-a) ty)]
+    [b : OptRangeVal (opt-range-clamp-to-type (& raw-b) ty)]
+    [tr : OptRangeVal (opt-range-range-for-type ty)]
+    (unless
+      (or (= a.kind opt-range-kind-bottom) (= b.kind opt-range-kind-bottom))
+      (match op
+        [(or (Lt) (Le))
+          (let
+            [delta : i64
+              (match op
+                [(Lt) 1]
+                [_ 0])]
+            ;; `w < 64`, so `b.hi - delta` and `a.lo + delta` stay inside `i64`.
+            ;; Impossible boundary compares (`x < INT_MIN` or `x > INT_MAX`) push
+            ;; a bound outside `[tr.lo, tr.hi]`, which turns the edge into bottom.
+            (opt-range-push-low-bits-bound! st (+ 192 w) lhs w (- b.hi delta))
+            (opt-range-push-low-bits-bound! st (+ 128 w) rhs w (+ a.lo delta)))]
+        [(Gt) (opt-range-note-low-bits-signed-bounds! st (& (Lt)) rhs lhs ty w)]
+        [(Ge) (opt-range-note-low-bits-signed-bounds! st (& (Le)) rhs lhs ty w)]
+        [(Eq)
+          (let
+            [m : OptRangeVal (opt-range-meet (& a) (& b))]
+            (if (= m.kind opt-range-kind-bottom)
+              (begin
+                (opt-range-push-low-bits-bound! st (+ 128 w) lhs w (+ tr.hi 1))
+                (opt-range-push-low-bits-bound! st (+ 128 w) rhs w (+ tr.hi 1)))
+              (begin
+                (opt-range-push-low-bits-bound! st (+ 128 w) lhs w m.lo)
+                (opt-range-push-low-bits-bound! st (+ 192 w) lhs w m.hi)
+                (opt-range-push-low-bits-bound! st (+ 128 w) rhs w m.lo)
+                (opt-range-push-low-bits-bound! st (+ 192 w) rhs w m.hi))))]
+        [(Ne)
+          (when
+            (opt-range-is-const? (& b))
+            (when
+              (= b.lo tr.lo)
+              (opt-range-push-low-bits-bound! st (+ 128 w) lhs w (+ tr.lo 1)))
+            (when
+              (= b.lo tr.hi)
+              (opt-range-push-low-bits-bound! st (+ 192 w) lhs w (- tr.hi 1))))
+          (when
+            (opt-range-is-const? (& a))
+            (when
+              (= a.lo tr.lo)
+              (opt-range-push-low-bits-bound! st (+ 128 w) rhs w (+ tr.lo 1)))
+            (when
+              (= a.lo tr.hi)
+              (opt-range-push-low-bits-bound! st (+ 192 w) rhs w (- tr.hi 1))))]
+        [_ unit]))))
+
+(define (opt-range-apply-low-bits-phi-bounds
+  [st : (& st OptRangeState)]
+  [val : (& ir.CompilerIrValue)]
+  [v : OptRangeVal]
+  [ty : (& ast.AstType)]) : OptRangeVal
+  (let
+    [w : i64 (opt-range-type-int-width ty)]
+    (if (or (= v.kind opt-range-kind-bottom) (<= w 1) (>= w 64))
+      v
+      (cond
+        [(opt-range-type-unsigned? ty)
+          (if (and (= v.lo 0) (opt-range-ne-literal-holds? st val ty 0))
+            (opt-range-tighten 1 v.hi v.kz v.ko)
+            v)]
+        [(opt-range-type-signed? ty)
+          (match val
+            [(Var raw-v)
+              (let
+                [root : i64 (opt-range-resolve-copy st raw-v)]
+                (if (and
+                  (opt-range-var-trackable? st root)
+                  (>= (opt-range-val-width st (& (Var root))) w))
+                  (let
+                    [lo : i64 v.lo]
+                    [hi : i64 v.hi]
+                    [ge-kind : i64 (+ 128 w)]
+                    [le-kind : i64 (+ 192 w)]
+                    (for [i (iterator.range 0 st.rel-len)]
+                      (let
+                        [rf : (& st OptRangeRelFact) (& (array-ref st.rels i))]
+                        (when
+                          (= rf.lhs root)
+                          (cond
+                            [(and (= rf.kind ge-kind) (> rf.offset lo))
+                              (set! lo rf.offset)]
+                            [(and (= rf.kind le-kind) (< rf.offset hi))
+                              (set! hi rf.offset)]
+                            [else unit]))))
+                    (when
+                      (and
+                        (= lo (- 0 1))
+                        (opt-range-ne-literal-holds? st val ty (- 0 1)))
+                      (set! lo 0))
+                    (when
+                      (and (= lo 0) (opt-range-ne-literal-holds? st val ty 0))
+                      (set! lo 1))
+                    (when
+                      (and (= hi 0) (opt-range-ne-literal-holds? st val ty 0))
+                      (set! hi (- 0 1)))
+                    (when
+                      (and
+                        (= hi (- 0 1))
+                        (opt-range-ne-literal-holds? st val ty (- 0 1)))
+                      (set! hi (- 0 2)))
+                    (if (> lo hi)
+                      (opt-range-bottom)
+                      (opt-range-meet (& v) (& (opt-range-interval lo hi)))))
+                  v))]
+            [_ v])]
+        [else v]))))
 
 ;; --- Mask simplification queries ---------------------------------------------
 ;; Returns 0 = no fold, 1 = fold to lhs, 2 = fold to rhs, 3 = fold to 0.
@@ -2614,14 +2759,10 @@
                 [_ref : unit (opt-range-refine-edge! st cfg pid header-id)]
                 [raw-v : OptRangeVal (opt-range-value-get st (& inp.value))]
                 [v : OptRangeVal (opt-range-clamp-to-type (& raw-v) ty)]
-                ;; A guard on the low bits of a wider input trims the 0 here.
+                ;; A guard on the low bits of a wider input tightens the narrow phi.
                 [v : OptRangeVal
-                  (if (and
-                    cfg.divides-only?
-                    (= v.lo 0)
-                    (opt-range-type-unsigned? ty)
-                    (opt-range-ne-literal-holds? st (& inp.value) ty 0))
-                    (opt-range-tighten 1 v.hi v.kz v.ko)
+                  (if cfg.divides-only?
+                    (opt-range-apply-low-bits-phi-bounds st (& inp.value) v ty)
                     v)]
                 (opt-range-trail-rollback! st tmark)
                 (set! st.rel-len rmark)

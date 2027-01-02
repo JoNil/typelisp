@@ -390,3 +390,163 @@
         (opt-motion-narrow-loop-marked? "ne %1, 0 : u16")
         (opt-motion-narrow-loop-marked? "ne %0, 0 : u32")))
     "a guard of another width or value proves nothing"))
+
+;; A signed narrow loop (i32/i16/i8) such as `gcd`: the first divisor is a
+;; wider value read at `ty`, so the entry guard must exclude both 0 and -1.
+(define (opt-motion-signed-narrow-loop-marked?
+  [ty : (& str)]
+  [entry-guard : (& str)]
+  [back-guard : (& str)]
+  [op : (& str)]) : bool
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        (str_cat.str-cat
+          "entry:
+             %2 = "
+          entry-guard
+          "
+             branch %2, loop, done
+           loop:
+             %3 = phi [%0, entry], [%4, loop] : "
+          ty
+          "
+             %4 = phi [%1, entry], [%5, loop] : "
+          ty
+          "
+             %5 = "
+          op
+          " %3, %4 : "
+          ty
+          "
+             %6 = "
+          back-guard
+          "
+             branch %6, loop, done
+           done:
+             return 0"))]
+    (string.contains (& (opt-motion-final-text blocks)) "%5 = safe_")))
+
+(test
+  divide-marks-signed-narrow-loop-excludes-zero-and-neg-one
+  (test.assert-true
+    (and
+      (opt-motion-signed-narrow-loop-marked?
+        "i32"
+        "gt %1, 0 : i32"
+        "gt %5, 0 : i32"
+        "mod")
+      (opt-motion-signed-narrow-loop-marked?
+        "i32"
+        "ge %1, 1 : i32"
+        "ge %5, 1 : i32"
+        "div")
+      (opt-motion-signed-narrow-loop-marked?
+        "i32"
+        "lt %1, -1 : i32"
+        "lt %5, -1 : i32"
+        "mod")
+      (opt-motion-signed-narrow-loop-marked?
+        "i32"
+        "le %1, -2 : i32"
+        "le %5, -2 : i32"
+        "div")
+      (opt-motion-signed-narrow-loop-marked?
+        "i16"
+        "gt %1, 0 : i16"
+        "gt %5, 0 : i16"
+        "mod")
+      (opt-motion-signed-narrow-loop-marked?
+        "i8"
+        "lt %1, -1 : i8"
+        "lt %5, -1 : i8"
+        "div"))
+    "signed narrow loops with divisor > 0 or < -1 prove SafeDiv/SafeMod")
+  (test.assert-true
+    (not
+      (or
+        ;; `!= 0` and `< 0` still admit `-1` (INT_MIN / -1 must trap).
+        (opt-motion-signed-narrow-loop-marked?
+          "i32"
+          "ne %1, 0 : i32"
+          "ne %5, 0 : i32"
+          "mod")
+        (opt-motion-signed-narrow-loop-marked?
+          "i32"
+          "lt %1, 0 : i32"
+          "lt %5, 0 : i32"
+          "div")
+        (opt-motion-signed-narrow-loop-marked?
+          "i32"
+          "lt %1, 0 : i32"
+          "lt %5, 0 : i32"
+          "mod")
+        (opt-motion-signed-narrow-loop-marked?
+          "i16"
+          "lt %1, 0 : i16"
+          "lt %5, 0 : i16"
+          "div")
+        (opt-motion-signed-narrow-loop-marked?
+          "i8"
+          "lt %1, 0 : i8"
+          "lt %5, 0 : i8"
+          "div")
+        ;; `>= 0` still admits `0`.
+        (opt-motion-signed-narrow-loop-marked?
+          "i32"
+          "ge %1, 0 : i32"
+          "ge %5, 0 : i32"
+          "mod")
+        ;; Wrong width or wrong operand proves nothing.
+        (opt-motion-signed-narrow-loop-marked?
+          "i32"
+          "gt %1, 0 : i64"
+          "gt %5, 0 : i32"
+          "mod")
+        (opt-motion-signed-narrow-loop-marked?
+          "i32"
+          "gt %1, 0 : i16"
+          "gt %5, 0 : i32"
+          "mod")
+        (opt-motion-signed-narrow-loop-marked?
+          "i32"
+          "gt %0, 0 : i32"
+          "gt %5, 0 : i32"
+          "mod")))
+    "signed narrow loops that still admit 0 or -1 must keep the trap guard")
+  ;; Impossible boundary compares (`> INT_MAX` / `< INT_MIN` at width w)
+  ;; must not wrap around in signed arithmetic or mark an unsafe fallback.
+  (test.assert-true
+    (not
+      (or
+        (opt-motion-signed-narrow-loop-marked?
+          "i32"
+          "gt %1, 2147483647 : i32"
+          "ne %5, 0 : i32"
+          "mod")
+        (opt-motion-signed-narrow-loop-marked?
+          "i32"
+          "lt %1, -2147483648 : i32"
+          "ne %5, 0 : i32"
+          "div")
+        (opt-motion-signed-narrow-loop-marked?
+          "i16"
+          "gt %1, 32767 : i16"
+          "ne %5, 0 : i16"
+          "div")
+        (opt-motion-signed-narrow-loop-marked?
+          "i16"
+          "lt %1, -32768 : i16"
+          "ne %5, 0 : i16"
+          "mod")
+        (opt-motion-signed-narrow-loop-marked?
+          "i8"
+          "gt %1, 127 : i8"
+          "ne %5, 0 : i8"
+          "div")
+        (opt-motion-signed-narrow-loop-marked?
+          "i8"
+          "lt %1, -128 : i8"
+          "ne %5, 0 : i8"
+          "mod")))
+    "impossible signed boundary compares stay well-behaved without wraparound"))

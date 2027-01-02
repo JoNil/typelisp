@@ -1,0 +1,201 @@
+# Signed narrow-width (i8/i16/i32) loops on a narrowed divisor:
+# - Loops proving `b > 0` or `b <= -2` execute accurately at all opt levels.
+# - Loops guarding only `b != 0` or `b < 0` MUST still trap on `INT_MIN / -1`
+#   and `INT_MIN % -1` at every opt level (`-O0`, `-O1`, `-O2`, `-Os`).
+# - Boundary compares (`> INT_MAX`, `< INT_MIN`) at i8/i16/i32 never wrap.
+target -
+opt 0 1 2 s
+args --stdlib-root {{root}}/stdlib
+
+file signed_narrow_loop_divide.tl
+(import stdlib.io)
+(import stdlib.string)
+
+(define (gcd-i32 [x : i64] [y : i64]) (:cold) : i64
+  (let
+    [a : i32 (cast x : i32)]
+    [b : i32 (cast y : i32)]
+    (while (> b (cast 0 : i32))
+      (let [t : i32 (% a b)]
+        (set! a b)
+        (set! b t)))
+    (cast a : i64)))
+
+(define (gcd-i16 [x : i64] [y : i64]) (:cold) : i64
+  (let
+    [a : i16 (cast x : i16)]
+    [b : i16 (cast y : i16)]
+    (while (> b (cast 0 : i16))
+      (let [t : i16 (% a b)]
+        (set! a b)
+        (set! b t)))
+    (cast a : i64)))
+
+(define (gcd-i8 [x : i64] [y : i64]) (:cold) : i64
+  (let
+    [a : i8 (cast x : i8)]
+    [b : i8 (cast y : i8)]
+    (while (> b (cast 0 : i8))
+      (let [t : i8 (% a b)]
+        (set! a b)
+        (set! b t)))
+    (cast a : i64)))
+
+(define (neg-div-i32 [x : i64] [y : i64]) (:cold) : i64
+  (let
+    [a : i32 (cast x : i32)]
+    [b : i32 (cast y : i32)]
+    (while (<= b (cast -2 : i32))
+      (let [t : i32 (/ a b)]
+        (set! a b)
+        (set! b t)))
+    (cast a : i64)))
+
+(define (boundary-i8-i16-i32 [x : i64] [y : i64]) (:cold) : i64
+  (let
+    [a32 : i32 (cast x : i32)]
+    [b32 : i32 (cast y : i32)]
+    [a16 : i16 (cast x : i16)]
+    [b16 : i16 (cast y : i16)]
+    [a8 : i8 (cast x : i8)]
+    [b8 : i8 (cast y : i8)]
+    [hits : i64 0]
+    (while (> b32 (cast 2147483647 : i32))
+      (set! a32 (% a32 b32))
+      (set! hits (+ hits 1)))
+    (while (< b32 (cast -2147483648 : i32))
+      (set! a32 (/ a32 b32))
+      (set! hits (+ hits 1)))
+    (while (> b16 (cast 32767 : i16))
+      (set! a16 (% a16 b16))
+      (set! hits (+ hits 1)))
+    (while (< b16 (cast -32768 : i16))
+      (set! a16 (/ a16 b16))
+      (set! hits (+ hits 1)))
+    (while (> b8 (cast 127 : i8))
+      (set! a8 (% a8 b8))
+      (set! hits (+ hits 1)))
+    (while (< b8 (cast -128 : i8))
+      (set! a8 (/ a8 b8))
+      (set! hits (+ hits 1)))
+    (+ hits (+ (cast a32 : i64) (+ (cast a16 : i64) (cast a8 : i64))))))
+
+(define (trap-i32-ne0-div [x : i64] [y : i64]) (:cold) : i64
+  (let
+    [a : i32 (cast x : i32)]
+    [b : i32 (cast y : i32)]
+    (while (!= b (cast 0 : i32))
+      (let [t : i32 (/ a b)]
+        (set! a b)
+        (set! b t)))
+    (cast a : i64)))
+
+(define (trap-i32-ne0-mod [x : i64] [y : i64]) (:cold) : i64
+  (let
+    [a : i32 (cast x : i32)]
+    [b : i32 (cast y : i32)]
+    (while (!= b (cast 0 : i32))
+      (let [t : i32 (% a b)]
+        (set! a b)
+        (set! b t)))
+    (cast a : i64)))
+
+(define (trap-i32-lt0-div [x : i64] [y : i64]) (:cold) : i64
+  (let
+    [a : i32 (cast x : i32)]
+    [b : i32 (cast y : i32)]
+    (while (< b (cast 0 : i32))
+      (let [t : i32 (/ a b)]
+        (set! a b)
+        (set! b t)))
+    (cast a : i64)))
+
+(define (trap-i32-lt0-mod [x : i64] [y : i64]) (:cold) : i64
+  (let
+    [a : i32 (cast x : i32)]
+    [b : i32 (cast y : i32)]
+    (while (< b (cast 0 : i32))
+      (let [t : i32 (% a b)]
+        (set! a b)
+        (set! b t)))
+    (cast a : i64)))
+
+(define (trap-i16-lt0-div [x : i64] [y : i64]) (:cold) : i64
+  (let
+    [a : i16 (cast x : i16)]
+    [b : i16 (cast y : i16)]
+    (while (< b (cast 0 : i16))
+      (let [t : i16 (/ a b)]
+        (set! a b)
+        (set! b t)))
+    (cast a : i64)))
+
+(define (trap-i8-lt0-div [x : i64] [y : i64]) (:cold) : i64
+  (let
+    [a : i8 (cast x : i8)]
+    [b : i8 (cast y : i8)]
+    (while (< b (cast 0 : i8))
+      (let [t : i8 (/ a b)]
+        (set! a b)
+        (set! b t)))
+    (cast a : i64)))
+
+(define (main) : i64
+  (let
+    [mode (io.arg 1)]
+    [x : i64 (string.>int (io.arg 2))]
+    [y : i64 (string.>int (io.arg 3))]
+    (cond
+      [(string.eq mode "ok")
+        (io.println
+          "{} {} {} {} {} {} {}"
+          (gcd-i32 1000003 1000000)
+          (gcd-i32 48 18)
+          (gcd-i32 77 4294967296)
+          (gcd-i32 77 8589934591)
+          (gcd-i16 252 105)
+          (gcd-i8 84 36)
+          (+ (neg-div-i32 -100 -3) (boundary-i8-i16-i32 x y)))
+        0]
+      [(string.eq mode "i32-ne0-div") (trap-i32-ne0-div x y)]
+      [(string.eq mode "i32-ne0-mod") (trap-i32-ne0-mod x y)]
+      [(string.eq mode "i32-lt0-div") (trap-i32-lt0-div x y)]
+      [(string.eq mode "i32-lt0-mod") (trap-i32-lt0-mod x y)]
+      [(string.eq mode "i16-lt0-div") (trap-i16-lt0-div x y)]
+      [(string.eq mode "i8-lt0-div") (trap-i8-lt0-div x y)]
+      [else 1])))
+end-file
+
+case signed-narrow-loop-divide
+do none
+run build "{{work}}/signed_narrow_loop_divide.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/snld{{exe}}"
+exit 0
+step values
+exec "{{dir}}/snld{{exe}}" ok 10 20
+exit 0
+stdout is 1 6 77 77 21 12 27
+stderr empty
+step i32-ne0-div-overflow
+exec "{{dir}}/snld{{exe}}" i32-ne0-div -2147483648 -1
+exit 135
+stderr match integer division or remainder error: dividend=-2147483648 divisor=-1
+step i32-ne0-mod-overflow
+exec "{{dir}}/snld{{exe}}" i32-ne0-mod -2147483648 -1
+exit 135
+stderr match integer division or remainder error: dividend=-2147483648 divisor=-1
+step i32-lt0-div-overflow
+exec "{{dir}}/snld{{exe}}" i32-lt0-div -2147483648 -1
+exit 135
+stderr match integer division or remainder error: dividend=-2147483648 divisor=-1
+step i32-lt0-mod-overflow
+exec "{{dir}}/snld{{exe}}" i32-lt0-mod -2147483648 -1
+exit 135
+stderr match integer division or remainder error: dividend=-2147483648 divisor=-1
+step i16-lt0-div-overflow
+exec "{{dir}}/snld{{exe}}" i16-lt0-div -32768 -1
+exit 135
+stderr match integer division or remainder error: dividend=-32768 divisor=-1
+step i8-lt0-div-overflow
+exec "{{dir}}/snld{{exe}}" i8-lt0-div -128 -1
+exit 135
+stderr match integer division or remainder error: dividend=-128 divisor=-1
