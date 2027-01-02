@@ -12149,7 +12149,7 @@ in documentation passes.
   `spmd-reduce` folds; canonical contiguous range-wide AVX2/AVX-512
   `spmd-scan` prefixes over i32/i64 and bool lanes; native AVX2/AVX-512
   `spmd-shuffle` permutations for
-  i32/u32/i64/u64/f32/f64 maps, including active-count
+  i32/u32/i64/u64/f32/f64 maps and reduction values, including active-count
   preserving tails and ordered bounds traps; AVX2/AVX-512 masked varying `if` subsets including
   nested branch-mask composition, value-producing selects, and guarded native
   `i8`/`u8`/`i16`/`u16`/`i32`/`u32`/`i64`/`u64` direct and masked shifts with

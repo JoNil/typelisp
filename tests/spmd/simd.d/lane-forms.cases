@@ -100,8 +100,8 @@ mode sse2
 opt 2
 in fn _tl_loops_turned
 narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_next[.][0-9]+:$
-contains movsd 8(%rdi)
-contains movsd (%rdi)
+match movsd 8\(%r(di|cx)\)
+match movsd \(%r(di|cx)\)
 
 case lane-forms-kept
 source tests/spmd/lane_forms_trap.tl

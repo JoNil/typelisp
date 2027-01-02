@@ -70,7 +70,7 @@ data-parallel lowering inside one task. `compile`, `run`, and `build` accept
   ZMM/opmask state).
 
 Public vector/mask value types are deferred by design. Numeric `spmd-shuffle`
-maps have native AVX2/AVX-512 lowering.
+maps and reduction values have native AVX2/AVX-512 lowering.
 Non-inlined varying helper calls within one program compile and run through the
 private AVX2/AVX-512 ABI. Scalar loops call the ordinary helper. Package
 imports support the scalar/AVX-512 private ABI when the dependency's TLCI v2
