@@ -1,0 +1,251 @@
+# Portable Linux + Windows LSP regression tests for macro rename:
+# - #12440: checked macro arguments discarded by expansion (calls, dotted fields,
+#   StructGet, variadic typed params, : type args, nested macros, dedup, origin order)
+# - #12443: references inside quasiquoted macro bodies (functions, macros, structs,
+#   enums, variants, fields, type annotations, qualified refs, template-local shadowing,
+#   nested quasiquote depth, fail-closed unresolved names)
+do none
+target -
+opt -
+
+case lsp-macro-discarded-checked-args
+file lib.tl
+(module lib)
+(defstruct Box (num i64))
+(defstruct Outer (inner Box))
+(defenum Color (Red) (Blue))
+(define (plain [x : i64]) : i64 (+ x 1))
+(defmacro (drop [v : i64]) : i64 `0)
+(defmacro (drop-all [vs : i64 ...]) : i64 `0)
+(defmacro (drop-type [t : type]) : i64 `0)
+(defmacro (keep [v : i64]) : i64 `,v)
+(defmacro (drop-first-keep-second [a : i64] [b : i64]) : i64 `,b)
+(defmacro (outer-drop [v : i64]) : i64 `0)
+end-file
+file main.tl
+(import lib)
+(define (use-all [x : lib.Box] [y : lib.Box] [o : lib.Outer]) : i64
+  (+
+    (lib.drop (lib.plain 42))
+    (lib.drop x.num)
+    (lib.drop o.inner.num)
+    (lib.drop-all (lib.plain 1) x.num)
+    (lib.drop-type lib.Box)
+    (lib.drop-type lib.Color)
+    (lib.drop-type (Ptr lib.Box))
+    (lib.outer-drop (lib.drop (lib.plain 7)))
+    (lib.keep (lib.plain 9))
+    (lib.drop-first-keep-second x.num y.num)))
+(define (main) : i64 (use-all (lib.Box 1) (lib.Box 2) (lib.Outer (lib.Box 3))))
+end-file
+file run-discarded.sh
+set -eu
+compiler=$1
+dir=$2
+root=$3
+out=$4
+
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+
+json_escape_file() {
+  awk 'BEGIN{ORS=""} {sub(/\r$/, ""); gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); printf "%s\\n", $0}' "$1"
+}
+
+wait_for() {
+  needle=$1
+  i=0
+  while [ "$i" -lt 400 ]; do
+    if [ -f "$out" ] && grep -Fq "$needle" "$out"; then
+      return 0
+    fi
+    sleep 0.05
+    i=$((i + 1))
+  done
+  printf 'timed out waiting for %s\n' "$needle" >&2
+  return 1
+}
+
+lib_text=$(json_escape_file "$dir/lib.tl")
+main_text=$(json_escape_file "$dir/main.tl")
+
+feed() {
+  frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+  wait_for '"id":1,'
+  frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"$lib_text\"}}}"
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"$main_text\"}}}"
+  # Rename `plain` (lib.tl line 4, col 9) -> `plain2`
+  frame "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\"},\"position\":{\"line\":4,\"character\":9},\"newName\":\"plain2\"}}"
+  wait_for '"id":10,'
+  # Rename `num` field (lib.tl line 1, col 16) -> `val`
+  frame "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\"},\"position\":{\"line\":1,\"character\":16},\"newName\":\"val\"}}"
+  wait_for '"id":11,'
+  # Rename `Box` struct (lib.tl line 1, col 11) -> `Crate`
+  frame "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\"},\"position\":{\"line\":1,\"character\":11},\"newName\":\"Crate\"}}"
+  wait_for '"id":12,'
+  # Rename `Color` enum (lib.tl line 3, col 9) -> `Hue`
+  frame "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/lib.tl\"},\"position\":{\"line\":3,\"character\":9},\"newName\":\"Hue\"}}"
+  wait_for '"id":13,'
+  frame '{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}'
+  wait_for '"id":99,'
+  frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+}
+
+: > "$out"
+feed | "$compiler" lsp >> "$out"
+cat "$out"
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+exec bash "{{dir}}/run-discarded.sh" "{{compiler}}" "{{dir}}" "{{root-uri}}" "{{dir}}/discarded.out"
+stderr empty
+# plain2 hits discarded (line 3), variadic (line 6), nested (line 10), spliced (line 11)
+stdout contains "id":10,"result":{"documentChanges":
+stdout contains {"range":{"start":{"line":3,"character":19},"end":{"line":3,"character":24}},"newText":"plain2"}
+stdout contains {"range":{"start":{"line":6,"character":23},"end":{"line":6,"character":28}},"newText":"plain2"}
+stdout contains {"range":{"start":{"line":10,"character":35},"end":{"line":10,"character":40}},"newText":"plain2"}
+stdout contains {"range":{"start":{"line":11,"character":19},"end":{"line":11,"character":24}},"newText":"plain2"}
+# val hits x.num (line 4), o.inner.num (line 5), variadic x.num (line 6), and both x.num & y.num (line 12)
+stdout contains "id":11,"result":{"documentChanges":
+stdout contains {"range":{"start":{"line":4,"character":16},"end":{"line":4,"character":19}},"newText":"val"}
+stdout contains {"range":{"start":{"line":5,"character":22},"end":{"line":5,"character":25}},"newText":"val"}
+stdout contains {"range":{"start":{"line":6,"character":34},"end":{"line":6,"character":37}},"newText":"val"}
+stdout contains {"range":{"start":{"line":12,"character":34},"end":{"line":12,"character":37}},"newText":"val"}
+stdout contains {"range":{"start":{"line":12,"character":40},"end":{"line":12,"character":43}},"newText":"val"}
+# Crate hits : type args lib.Box (line 7) and (Ptr lib.Box) (line 9)
+stdout contains "id":12,"result":{"documentChanges":
+stdout contains {"range":{"start":{"line":7,"character":23},"end":{"line":7,"character":26}},"newText":"Crate"}
+stdout contains {"range":{"start":{"line":9,"character":28},"end":{"line":9,"character":31}},"newText":"Crate"}
+# Hue hits : type arg lib.Color (line 8)
+stdout contains "id":13,"result":{"documentChanges":
+stdout contains {"range":{"start":{"line":8,"character":23},"end":{"line":8,"character":28}},"newText":"Hue"}
+
+case lsp-macro-quasiquote-template-rename
+file helper.tl
+(module helper)
+(define (remote-fn [x : i64]) : i64 (+ x 10))
+end-file
+file main.tl
+(import helper)
+(defstruct Point (px i64))
+(defenum Kind (Alpha) (Beta))
+(define (plain [x : i64]) : i64 (+ x 1))
+(defmacro (inner-m [x : i64]) : i64 `(plain ,x))
+(defmacro (callme [x : i64] [p : Point]) : i64
+  `(let
+    [local-p : Point (Point ,x)]
+    [plain : i64 5]
+    (+
+      (inner-m local-p.px)
+      (let [q : Point ,p] q.px)
+      (helper.remote-fn plain)
+      (match Kind.Alpha
+        [(Kind.Alpha) 1]
+        [(Kind.Beta) 2]))))
+(defmacro (nested-qq [x : i64]) : Expr `(let [y : i64 ,x] `(plain ,y)))
+(defmacro (with-free) : i64 `(let [unknown-sym : i64 1] (plain unknown-sym)))
+(define (main) : i64 (+ (callme 3 (Point 4)) (with-free)))
+end-file
+file run-qq.sh
+set -eu
+compiler=$1
+dir=$2
+root=$3
+out=$4
+
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+
+json_escape_file() {
+  awk 'BEGIN{ORS=""} {sub(/\r$/, ""); gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); printf "%s\\n", $0}' "$1"
+}
+
+wait_for() {
+  needle=$1
+  i=0
+  while [ "$i" -lt 400 ]; do
+    if [ -f "$out" ] && grep -Fq "$needle" "$out"; then
+      return 0
+    fi
+    sleep 0.05
+    i=$((i + 1))
+  done
+  printf 'timed out waiting for %s\n' "$needle" >&2
+  return 1
+}
+
+main_text=$(json_escape_file "$dir/main.tl")
+helper_text=$(json_escape_file "$dir/helper.tl")
+
+feed() {
+  frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+  wait_for '"id":1,'
+  frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"$main_text\"}}}"
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/helper.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"$helper_text\"}}}"
+  # Rename `plain` (line 3, col 9) -> `plain2`
+  frame "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":3,\"character\":9},\"newName\":\"plain2\"}}"
+  wait_for '"id":20,'
+  # Rename `inner-m` macro (line 4, col 11) -> `inner-m2`
+  frame "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":4,\"character\":11},\"newName\":\"inner-m2\"}}"
+  wait_for '"id":21,'
+  # Rename `Point` struct (line 1, col 11) -> `Vec2`
+  frame "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":11},\"newName\":\"Vec2\"}}"
+  wait_for '"id":22,'
+  # Rename `px` field (line 1, col 18) -> `coord`
+  frame "{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":18},\"newName\":\"coord\"}}"
+  wait_for '"id":23,'
+  # Rename `Kind` enum (line 2, col 9) -> `Tag`
+  frame "{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":2,\"character\":9},\"newName\":\"Tag\"}}"
+  wait_for '"id":24,'
+  # Rename `Alpha` variant (line 2, col 15) -> `First`
+  frame "{\"jsonrpc\":\"2.0\",\"id\":25,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":2,\"character\":15},\"newName\":\"First\"}}"
+  wait_for '"id":25,'
+  # Rename `remote-fn` (helper.tl line 1, col 9) -> `remote-fn2`
+  frame "{\"jsonrpc\":\"2.0\",\"id\":26,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/helper.tl\"},\"position\":{\"line\":1,\"character\":9},\"newName\":\"remote-fn2\"}}"
+  wait_for '"id":26,'
+  frame '{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}'
+  wait_for '"id":99,'
+  frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+}
+
+: > "$out"
+feed | "$compiler" lsp >> "$out"
+cat "$out"
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+exec bash "{{dir}}/run-qq.sh" "{{compiler}}" "{{dir}}" "{{root-uri}}" "{{dir}}/qq.out"
+stderr empty
+# plain2 hits inner-m (line 4), nested-qq (line 16), with-free (line 17), NOT shadowed plain on line 8 or 12
+stdout contains "id":20,"result":{"documentChanges":
+stdout contains {"range":{"start":{"line":4,"character":38},"end":{"line":4,"character":43}},"newText":"plain2"}
+stdout contains {"range":{"start":{"line":16,"character":60},"end":{"line":16,"character":65}},"newText":"plain2"}
+stdout contains {"range":{"start":{"line":17,"character":57},"end":{"line":17,"character":62}},"newText":"plain2"}
+stdout not-contains {"line":8,"character":5},"end":{"line":8,"character":10}},"newText":"plain2"
+stdout not-contains {"line":12,"character":24},"end":{"line":12,"character":29}},"newText":"plain2"
+# inner-m2 hits template call on line 10
+stdout contains "id":21,"result":{"documentChanges":
+stdout contains {"range":{"start":{"line":10,"character":7},"end":{"line":10,"character":14}},"newText":"inner-m2"}
+# Vec2 hits Point type annotations & ctor on lines 7 and 11
+stdout contains "id":22,"result":{"documentChanges":
+stdout contains {"range":{"start":{"line":7,"character":15},"end":{"line":7,"character":20}},"newText":"Vec2"}
+stdout contains {"range":{"start":{"line":7,"character":22},"end":{"line":7,"character":27}},"newText":"Vec2"}
+stdout contains {"range":{"start":{"line":11,"character":16},"end":{"line":11,"character":21}},"newText":"Vec2"}
+# coord hits local-p.px (line 10) and q.px (line 11)
+stdout contains "id":23,"result":{"documentChanges":
+stdout contains {"range":{"start":{"line":10,"character":23},"end":{"line":10,"character":25}},"newText":"coord"}
+stdout contains {"range":{"start":{"line":11,"character":28},"end":{"line":11,"character":30}},"newText":"coord"}
+# Tag hits Kind.Alpha expr (line 13) and patterns (lines 14, 15)
+stdout contains "id":24,"result":{"documentChanges":
+stdout contains {"range":{"start":{"line":13,"character":13},"end":{"line":13,"character":17}},"newText":"Tag"}
+stdout contains {"range":{"start":{"line":14,"character":10},"end":{"line":14,"character":14}},"newText":"Tag"}
+stdout contains {"range":{"start":{"line":15,"character":10},"end":{"line":15,"character":14}},"newText":"Tag"}
+# First hits Kind.Alpha expr (line 13) and pattern (line 14)
+stdout contains "id":25,"result":{"documentChanges":
+stdout contains {"range":{"start":{"line":13,"character":18},"end":{"line":13,"character":23}},"newText":"First"}
+stdout contains {"range":{"start":{"line":14,"character":15},"end":{"line":14,"character":20}},"newText":"First"}
+# remote-fn2 hits helper.remote-fn in main.tl template (line 12)
+stdout contains "id":26,"result":{"documentChanges":
+stdout contains {"range":{"start":{"line":12,"character":14},"end":{"line":12,"character":23}},"newText":"remote-fn2"}

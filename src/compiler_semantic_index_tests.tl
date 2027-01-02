@@ -384,6 +384,10 @@
             [(Use)
               (match record.role
                 [(Use) true]
+                [_ false])]
+            [(TemplateUse)
+              (match record.role
+                [(TemplateUse) true]
                 [_ false])])
           (= symbol.local-ordinal local-ordinal)
           (or (string.eq path "") (string.eq record.span.path path)))
@@ -415,6 +419,10 @@
             [(Use)
               (match record.role
                 [(Use) true]
+                [_ false])]
+            [(TemplateUse)
+              (match record.role
+                [(TemplateUse) true]
                 [_ false])])
           (or (string.eq path "") (string.eq record.span.path path)))
           (if (= seen occurrence)
