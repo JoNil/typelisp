@@ -45357,47 +45357,6 @@
           (csym.compiler-composite-pair-right-id canonical-id))
         (No)))))
 
-(define (tc-stdlib-comptime-syntax-alias?
-  [canonical-name : (& canonical-name str)]
-  [type-name : (& str)]) : bool
-  (or
-    (string.eq canonical-name type-name)
-    (string.eq canonical-name (str_cat.str-cat "comptime." type-name))
-    (string.eq
-      canonical-name
-      (str_cat.str-cat (tc-stdlib-comptime-module-name) "." type-name))
-    (string.eq canonical-name (str_cat.str-cat "stdlib/comptime." type-name))
-    (string.eq canonical-name (str_cat.str-cat "comptime/" type-name))
-    (string.eq canonical-name (str_cat.str-cat "stdlib/comptime/" type-name))))
-
-(define (tc-stdlib-comptime-syntax-alias-type [canonical-name : String]) : ast.AstMaybeType
-  (cond
-    [(tc-stdlib-comptime-syntax-alias? canonical-name "Expr") (Some (Expr))]
-    [(tc-stdlib-comptime-syntax-alias? canonical-name "ExprList")
-      (Some (ExprList))]
-    [(tc-stdlib-comptime-syntax-alias? canonical-name "ExprClause")
-      (Some (tc-macro-expr-clause-type))]
-    [(tc-stdlib-comptime-syntax-alias? canonical-name "ExprClauseList")
-      (Some (tc-macro-expr-clause-list-type))]
-    [(tc-stdlib-comptime-syntax-alias? canonical-name "ExprBindingClause")
-      (Some (tc-macro-expr-binding-clause-type))]
-    [(tc-stdlib-comptime-syntax-alias? canonical-name "ExprBindingClauseList")
-      (Some (tc-macro-expr-binding-clause-list-type))]
-    [(tc-stdlib-comptime-syntax-alias? canonical-name "Pattern")
-      (Some (tc-macro-pattern-type))]
-    [(tc-stdlib-comptime-syntax-alias? canonical-name "PatternList")
-      (Some (tc-macro-pattern-list-type))]
-    [(tc-stdlib-comptime-syntax-alias? canonical-name "MatchArm")
-      (Some (tc-macro-match-arm-type))]
-    [(tc-stdlib-comptime-syntax-alias? canonical-name "MatchArmList")
-      (Some (tc-macro-match-arm-list-type))]
-    [else (No)]))
-
-(define (tc-macro-signature-stdlib-comptime-type-id [name : i64]) : ast.AstMaybeType
-  (match (tc-stdlib-comptime-syntax-type-id name)
-    [(Some ty) (Some ty)]
-    [(No) (tc-stdlib-comptime-syntax-alias-type (tc-env-key-name-text name))]))
-
 (defenum TcStdlibTypeSpec
   (I64)
   (Bool)
@@ -79638,7 +79597,12 @@
   [message : String]) : ResultTcType
   (let
     [kinds : i64 (tc-context-shared-field ctx ctfe-int-kinds i64)]
-    [_ : unit (when (= kinds 0) (return (Err message)))]
+    [comptime-walk? : bool
+      (tc-macro-walk-field
+        (tc-context-macro-state ctx)
+        macro-comptime-body-active)]
+    [_ : unit
+      (when (and (= kinds 0) (not comptime-walk?)) (return (Err message)))]
     [name : i64
       (tc-expr-var-name-id
         (tc-context-expr-segment-bases ctx)
@@ -79661,7 +79625,12 @@
           (and (= helper cbi.compiler-builtin-id-length) (!= name helper))
           (= helper cbi.compiler-builtin-id-string-to-int)
           (ctfe_support.ctfe-builtin-int-to-string-id? helper))
-        (ctfe_support.ctfe-call-targets-checked? kinds))
+        (if (!= kinds 0)
+          (ctfe_support.ctfe-call-targets-checked? kinds)
+          (not
+            (tc-macro-walk-field
+              (tc-context-macro-state ctx)
+              defmacro-transformer-active))))
       ;; Specialization reports the error before the body suggestion pass.
       (return (Err (tc-unbound-finalize-located-error message))))
     (when
@@ -93756,6 +93725,9 @@
     (tc-macro-walk-field
       (tc-context-macro-state ctx)
       defmacro-transformer-active)
+    (tc-macro-walk-field
+      (tc-context-macro-state ctx)
+      macro-comptime-body-active)
     (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)))
 
 ;; Type comptime body ID in ENV at EXPECTED, recording its facts into KINDS.
@@ -107447,58 +107419,22 @@
 (define (tc-resolve-macro-signature-type
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]) : ast.AstType
-  (macro-normalize-signature-syntax-type
-    (tc-resolve-type ctx (tc-macro-signature-type (deref ty)))))
-
-(define (tc-macro-signature-type [ty : ast.AstType]) : ast.AstType
-  (match (& ty)
-    [(Var name)
-      (match (tc-macro-signature-stdlib-comptime-type-id name)
-        [(Some syntax-ty) syntax-ty]
-        [(No)
-          (cond
-            [(= name cbi.compiler-builtin-id-fix-Expr) (Expr)]
-            [(= name cbi.compiler-builtin-id-fix-ExprList) (ExprList)]
-            [(= name cbi.compiler-builtin-id-fix-ExprClause)
-              (tc-macro-expr-clause-type)]
-            [(= name cbi.compiler-builtin-id-fix-ExprClauseList)
-              (tc-macro-expr-clause-list-type)]
-            [(= name cbi.compiler-builtin-id-fix-ExprBindingClause)
-              (tc-macro-expr-binding-clause-type)]
-            [(= name cbi.compiler-builtin-id-fix-ExprBindingClauseList)
-              (tc-macro-expr-binding-clause-list-type)]
-            [(= name cbi.compiler-builtin-id-fix-Pattern)
-              (tc-macro-pattern-type)]
-            [(= name cbi.compiler-builtin-id-fix-PatternList)
-              (tc-macro-pattern-list-type)]
-            [(= name cbi.compiler-builtin-id-fix-MatchArm)
-              (tc-macro-match-arm-type)]
-            [(= name cbi.compiler-builtin-id-fix-MatchArmList)
-              (tc-macro-match-arm-list-type)]
-            [else ty])])]
-    [(or (VarArgs name _) (Enum name) (EnumArgs name _) (Struct name)
-         (StructArgs name _))
-      (match (tc-macro-signature-stdlib-comptime-type-id name)
-        [(Some syntax-ty) syntax-ty]
-        [(No) ty])]
-    [_ ty]))
+  (macro-normalize-signature-syntax-type (tc-resolve-type ctx (deref ty))))
 
 (define (tc-macro-produced-type-compatible?
   [ctx : TcContext]
-  [ret : ast.AstType]
+  [expected : ast.AstType]
   [produced : ast.AstType]) : bool
-  (let
-    [expected : ast.AstType (tc-resolve-macro-signature-type ctx (& ret))]
-    (or
-      (tc-type-eq-ref (& expected) (& (Expr)))
-      (tc-type-eq-ref (& produced) (& (Expr)))
-      (ctfe_support.ctfe-untyped-expr-type? produced)
-      (ctfe_support.ctfe-captured-expr-type? (& produced))
-      (let
-        [resolved-produced : ast.AstType (tc-resolve-type ctx produced)]
-        (or
-          (tc-never-type-ref? (& resolved-produced))
-          (tc-coercion-equal? ctx (& expected) (& resolved-produced)))))))
+  (or
+    (tc-type-eq-ref (& expected) (& (Expr)))
+    (tc-type-eq-ref (& produced) (& (Expr)))
+    (ctfe_support.ctfe-untyped-expr-type? produced)
+    (ctfe_support.ctfe-captured-expr-type? (& produced))
+    (let
+      [resolved-produced : ast.AstType (tc-resolve-type ctx produced)]
+      (or
+        (tc-never-type-ref? (& resolved-produced))
+        (tc-coercion-equal? ctx (& expected) (& resolved-produced))))))
 
 (define (tc-comptime-purity-error
   [pools : (& pools ast.AstNodePoolContext)]
@@ -109790,15 +109726,18 @@
             [(Ok value _)
               (if (tc-macro-result-module? ret)
                 (match value
-                  [(Expr _ _) Ok]
+                  [(or (Expr _ _) (CapturedExpr _ _ _)) Ok]
                   [_ (Err "typecheck: Module macro body must return Expr")])
                 (if (tc-macro-result-decls? ret)
                   (match value
-                    [(Expr _ _) Ok]
+                    [(or (Expr _ _) (CapturedExpr _ _ _)) Ok]
                     [_ (Err "typecheck: Decls macro body must return Expr")])
                   (match value
-                    [(Expr _ produced)
-                      (if (tc-macro-produced-type-compatible? ctx ret produced)
+                    [(or (Expr _ produced) (CapturedExpr _ produced _))
+                      (if (tc-macro-produced-type-compatible?
+                        ctx
+                        (tc-resolve-macro-signature-type ctx (& ret))
+                        produced)
                         Ok
                         (Err
                           "typecheck: macro body produced type does not match declaration"))]
@@ -127622,6 +127561,9 @@
   (macro-expression-capture-roots MacroPendingOperands)
   ;; See `macro-bool-operand-deferred?`.
   (macro-bool-operands-main-checked bool)
+  ;; Set while macro expansion walks inside a `(comptime ...)` or `(:comptime)`
+  ;; body so typed macro operand checks admit compile-time helpers and queries.
+  (macro-comptime-body-active bool)
   ;; The `[comptime T : type]` parameters of the function whose body is walked.
   (macro-template-type-params (__tl_dyn-array i64))
   (macro-deferred-bool-operands ast.AstExprList)
@@ -127793,6 +127735,7 @@
     false
     false
     (MacroPendingOperands.Unchecked)
+    false
     false
     (__tl_make-array i64 0)
     (ast.ast-expr-list-with-capacity 0)
@@ -129934,7 +129877,10 @@
       (>= node 0)
       (string.eq
         (cdiag.compiler-diagnostic-message (& diag))
-        (ctfe_support.ctfe-expr-type-untyped-message)))
+        (ctfe_support.ctfe-expr-type-untyped-message))
+      (ctfe_support.ctfe-node-pools-share-storage?
+        (tc-context-pools ctx)
+        noted-pools))
       (begin
         (ast.ast-node-pool-context-adopt-newer!
           (tc-context-pools-live ctx)
@@ -130188,6 +130134,7 @@
     fetched?
     (match v
       [(Expr n _) (macro-expr-fetched? (tc-context-pools-ref (& ctx)) n true)]
+      [(CapturedExpr n _ pools) (macro-expr-fetched? (& pools) n true)]
       [_ false]))
     -1
     (macro-definition-path-id ctx (ci.intern-borrowed name))))
@@ -136855,7 +136802,8 @@
   [origin : (& ast.AstExpr)]
   [dispatch : sym_i64_env.SymI64Env]) : ResultMacroParsedDecls
   (match value
-    [(Expr node _) (macro-parse-decls-from-expr-id owner dispatch node origin)]
+    [(or (Expr node _) (CapturedExpr node _ _))
+      (macro-parse-decls-from-expr-id owner dispatch node origin)]
     [_
       (Err
         (box
@@ -136869,7 +136817,8 @@
   [origin : (& ast.AstExpr)]
   [dispatch : sym_i64_env.SymI64Env]) : ResultMacroParsedDecls
   (match value
-    [(Expr node _) (macro-parse-decls-from-expr-id owner dispatch node origin)]
+    [(or (Expr node _) (CapturedExpr node _ _))
+      (macro-parse-decls-from-expr-id owner dispatch node origin)]
     [_
       (Err
         (box
@@ -145938,9 +145887,11 @@
   [fallback-module-id : i64]
   [ty : ast.AstType]) : ast.AstType
   (tc-resolve-macro-signature-type
-    (if (> (string.string-length fallback-module) 0)
-      (tc-context-with-module-id ctx fallback-module fallback-module-id)
-      ctx)
+    (if (or
+      (csym.compiler-symbol-root-module-id? fallback-module-id)
+      (= (string.string-length fallback-module) 0))
+      (tc-context-with-module-id ctx "" cbi.compiler-builtin-id-fix-empty)
+      (tc-context-with-module-id ctx fallback-module fallback-module-id))
     (& ty)))
 
 (define (macro-check-operand
@@ -155251,11 +155202,15 @@
           [state : TcMacroState (tc-context-macro-state ctx)]
           [saved : bool
             (tc-macro-walk-field state macro-bool-operands-main-checked)]
+          [saved-comptime : bool
+            (tc-macro-walk-field state macro-comptime-body-active)]
           (tc-macro-walk-set! state macro-bool-operands-main-checked false)
+          (tc-macro-walk-set! state macro-comptime-body-active true)
           (let
             [result : ResultMacroExpr
               (macro-expand-expr-children ctx env decls depth expr)]
             (tc-macro-walk-set! state macro-bool-operands-main-checked saved)
+            (tc-macro-walk-set! state macro-comptime-body-active saved-comptime)
             (return result)))]
       [_ unit])
     (match expr
@@ -156098,18 +156053,28 @@
     (match decl
       [(Def decl-meta name maybe-ty expr-box)
         (let
-          [nexpr : i64
-            (try
-              (match (& maybe-ty)
-                [(No) (macro-expand-node ctx global-env decls 0 expr-box)]
-                [(Some ty)
-                  (macro-expand-node-annotated-type
-                    ctx
-                    global-env
-                    decls
-                    0
-                    expr-box
-                    ty)]))]
+          [macro-state : TcMacroState (tc-context-macro-state ctx)]
+          [saved-comptime : bool
+            (tc-macro-walk-field macro-state macro-comptime-body-active)]
+          [_comptime : unit
+            (tc-macro-walk-set! macro-state macro-comptime-body-active false)]
+          [nexpr-result : ResultMacroExpr
+            (match (& maybe-ty)
+              [(No) (macro-expand-node ctx global-env decls 0 expr-box)]
+              [(Some ty)
+                (macro-expand-node-annotated-type
+                  ctx
+                  global-env
+                  decls
+                  0
+                  expr-box
+                  ty)])]
+          [_restore : unit
+            (tc-macro-walk-set!
+              macro-state
+              macro-comptime-body-active
+              saved-comptime)]
+          [nexpr : i64 (try nexpr-result)]
           (Ok (ast.ast-decl-def-id name maybe-ty nexpr)))]
       [(DefFn decl-meta name params ret body-box metadata)
         (let
@@ -156150,6 +156115,8 @@
           ;; comptime-only or has a comptime parameter.
           [saved-main-checked : bool
             (tc-macro-walk-field macro-state macro-bool-operands-main-checked)]
+          [saved-comptime : bool
+            (tc-macro-walk-field macro-state macro-comptime-body-active)]
           [_main-checked : unit
             (tc-macro-walk-set!
               macro-state
@@ -156158,6 +156125,11 @@
                 (or
                   comptime-only?
                   (parser.ast-param-list-has-comptime? (& params)))))]
+          [_comptime : unit
+            (tc-macro-walk-set!
+              macro-state
+              macro-comptime-body-active
+              comptime-only?)]
           [saved-type-params : (__tl_dyn-array i64)
             (tc-macro-walk-field macro-state macro-template-type-params)]
           [_type-params : unit
@@ -156222,6 +156194,10 @@
                 macro-state
                 macro-bool-operands-main-checked
                 saved-main-checked)
+              (tc-macro-walk-set!
+                macro-state
+                macro-comptime-body-active
+                saved-comptime)
               (tc-macro-walk-set!
                 macro-state
                 macro-template-type-params
@@ -157446,7 +157422,7 @@
               (& (Bool true))))
           (ctfe_support.ctfe-fuel-limit)
           false)
-          [(Ok (Expr node _) _)
+          [(Ok (or (Expr node _) (CapturedExpr node _ _)) _)
             (macro-hygiene-env-root-begin! state)
             (let
               [env : MacroHygieneEnv
@@ -157783,57 +157759,74 @@
                                         [output? : bool (not is-module)]
                                         [depth : i64 1]
                                         (match (& value)
-                                          [(Expr node produced)
-                                            (macro-hygiene-env-root-begin!
-                                              state)
+                                          [(or (Expr node produced)
+                                               (CapturedExpr node produced _))
                                             (let
-                                              [expr-bases : i64
-                                                (ast.ast-node-pool-context-expr-segment-bases
-                                                  pools)]
-                                              [expr : ast.AstExpr
-                                                (ast.ast-expr-segment-bases-get
-                                                  expr-bases
-                                                  node)]
-                                              [root-env : MacroHygieneEnv
-                                                (macro-hygiene-env-empty
-                                                  state
-                                                  pools)]
-                                              [_output : unit
-                                                (set! root-env.output? output?)]
-                                              [_generated : unit
-                                                (set! root-env.generated? true)]
-                                              [_decl-position : unit
-                                                (set!
-                                                  root-env.decl-position?
-                                                  true)]
-                                              [param-env : MacroHygieneEnv
-                                                (macro-hygiene-output-macro-param-env
-                                                  (& params)
-                                                  0
-                                                  root-env)]
-                                              [output-env : MacroHygieneEnv
-                                                (macro-hygiene-output-decl-env
-                                                  expr
-                                                  param-env)]
-                                              [output-pools : ast.AstNodePoolContext
-                                                output-env.pools]
-                                              [out : ctfe_support.CompilerCtfeValue
-                                                (Expr
-                                                  (macro-hygiene-produced-expr
-                                                    node
-                                                    output-env
-                                                    hygiene
-                                                    depth)
-                                                  produced)]
-                                              ;; Hygiene owns every push while the copied tree is being built.
-                                              ;; Publish only at this durable output boundary so declaration and
-                                              ;; expression consumers using legacy global getters see the
-                                              ;; committed root and all of its children.
-                                              (ast.ast-node-pool-context-publish-to-compat!
-                                                output-pools)
-                                              (macro-hygiene-env-root-finish!
+                                              [pools : ast.AstNodePoolContext
+                                                (match (& value)
+                                                  [(CapturedExpr _ _ captured)
+                                                    (ast.ast-node-pool-context-adopt-newer!
+                                                      (tc-context-pools-live
+                                                        call-ctx)
+                                                      captured)
+                                                    (tc-context-install-pools!
+                                                      call-ctx)
+                                                    captured]
+                                                  [_ pools])]
+                                              (macro-hygiene-env-root-begin!
                                                 state)
-                                              out)]
+                                              (let
+                                                [expr-bases : i64
+                                                  (ast.ast-node-pool-context-expr-segment-bases
+                                                    pools)]
+                                                [expr : ast.AstExpr
+                                                  (ast.ast-expr-segment-bases-get
+                                                    expr-bases
+                                                    node)]
+                                                [root-env : MacroHygieneEnv
+                                                  (macro-hygiene-env-empty
+                                                    state
+                                                    pools)]
+                                                [_output : unit
+                                                  (set!
+                                                    root-env.output?
+                                                    output?)]
+                                                [_generated : unit
+                                                  (set!
+                                                    root-env.generated?
+                                                    true)]
+                                                [_decl-position : unit
+                                                  (set!
+                                                    root-env.decl-position?
+                                                    true)]
+                                                [param-env : MacroHygieneEnv
+                                                  (macro-hygiene-output-macro-param-env
+                                                    (& params)
+                                                    0
+                                                    root-env)]
+                                                [output-env : MacroHygieneEnv
+                                                  (macro-hygiene-output-decl-env
+                                                    expr
+                                                    param-env)]
+                                                [output-pools : ast.AstNodePoolContext
+                                                  output-env.pools]
+                                                [out : ctfe_support.CompilerCtfeValue
+                                                  (Expr
+                                                    (macro-hygiene-produced-expr
+                                                      node
+                                                      output-env
+                                                      hygiene
+                                                      depth)
+                                                    produced)]
+                                                ;; Hygiene owns every push while the copied tree is being built.
+                                                ;; Publish only at this durable output boundary so declaration and
+                                                ;; expression consumers using legacy global getters see the
+                                                ;; committed root and all of its children.
+                                                (ast.ast-node-pool-context-publish-to-compat!
+                                                  output-pools)
+                                                (macro-hygiene-env-root-finish!
+                                                  state)
+                                                out))]
                                           [_ value]))]
                                     [needs-ctx : bool
                                       (tc-macro-param-list-needs-call-context-at?
@@ -157853,6 +157846,11 @@
                                             (macro-expr-fetched?
                                               (tc-context-pools-ref
                                                 (& call-ctx))
+                                              n
+                                              true)]
+                                          [(CapturedExpr n _ pools)
+                                            (macro-expr-fetched?
+                                              (& pools)
                                               n
                                               true)]
                                           [_ false]))]

@@ -1,0 +1,7 @@
+# Safety corpus cases: nested macro expansion inside (comptime ...) admits
+# comptime-error and compile-time queries during operand checking (#13494).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+comptime_nested_error_reject|check-fail|tests/safety/comptime_nested_error/nested_error_reject.tl|-|error[E0505]: author says no
+comptime_nested_error_runtime_outside_reject|check-fail|tests/safety/comptime_nested_error/runtime_outside_comptime_reject.tl|-|error[E0201]: typecheck: unbound name comptime-error
+comptime_nested_error_untaken_and_sizeof_ok|run-exit|tests/safety/comptime_nested_error/untaken_branch_and_sizeof_ok.tl|42|-
