@@ -161,19 +161,9 @@ exit 42
 
 case c420-gang-kept-run
 source tests/spmd/gather_overlap_gang.tl
-mode scalar avx2 avx512
+mode scalar sse2 avx2 avx512
 do link-run
 exit 42
-
-# SSE2 has no gather plan for its two overlapping lane-identity loops.
-case c420-gang-kept-sse2-reject
-source tests/spmd/gather_overlap_gang.tl
-mode sse2
-do compile
-exit 1
-in stderr
-contains error[E0711]
-contains another lane of the SPMD gang may reach the element of this store
 
 # Two masked stores to one array at different offsets, in one branch and in the
 # two branches of an `if`. This pins today's result, the scalar one at every gang

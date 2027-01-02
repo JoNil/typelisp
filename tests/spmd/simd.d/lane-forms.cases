@@ -1,0 +1,364 @@
+# Loops that number their lanes or read elements of other lanes. A gang reads all of its
+# lanes before it stores, also where the element that it finds leads to a trap.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file first_element.tl
+(define (run [a : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i)
+      (+ (+ (array-ref a i) (- (program-index) (program-index))) (array-ref o 0)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [o (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref a k) (+ k 1)) (set! k (+ k 1)))
+    (set! (array-ref o 0) 10)
+    (run (& a) (&mut o) 16)
+    (+ (* 4 (array-ref o 1)) (array-ref o 15))))
+end-file
+
+file loops.tl
+(define (shuffled [a : (& (Slice i32))] [b : (& (Slice i32))] [s : (& (Slice i64))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (spmd-shuffle (+ (array-ref a i) (array-ref b i)) (array-ref s i)))))
+(define (chosen [o : (&mut (Slice i64))] [a : (& (Slice i64))] [s : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (begin (foreach ([i : i64 0 n]) (set! (array-ref o i) (spmd-shuffle (array-ref a i) (array-ref s i)))) 0))
+(define (shifted [a : (& (Slice i64))] [s : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (array-ref a (+ i (array-ref s (program-index)))))))
+(define (turned [a : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (array-ref a (- (- (program-count) 1) (program-index))))))
+(define (numbers [o : (&mut (Slice u8))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (cast (+ (* (program-count) 100) (program-index)) : u8))))
+(define (main) : i64
+  (let [q (make-array u8 24)] [a (make-array i32 24)] [b (make-array i32 24)] [s (make-array i64 24)] [o (make-array i32 24)] [p (make-array i64 24)]
+    (shuffled (& a) (& b) (& s) (&mut o) 16)
+    (shifted (& s) (& s) (&mut p) 16)
+    (chosen (&mut p) (& s) (& s) 16)
+    (turned (& s) (&mut p) 16)
+    (numbers (&mut q) 16)
+    7))
+end-file
+
+# Each local uses the one before it twice. A compiler that writes a local's expression
+# out at every use needs 2^32 of them.
+file chain.tl
+(define (f [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let
+      [v0 (array-ref b i)]
+      [v1 (- (* v0 2) v0)] [v2 (- (* v1 2) v1)] [v3 (- (* v2 2) v2)] [v4 (- (* v3 2) v3)]
+      [v5 (- (* v4 2) v4)] [v6 (- (* v5 2) v5)] [v7 (- (* v6 2) v6)] [v8 (- (* v7 2) v7)]
+      [v9 (- (* v8 2) v8)] [v10 (- (* v9 2) v9)] [v11 (- (* v10 2) v10)] [v12 (- (* v11 2) v11)]
+      [v13 (- (* v12 2) v12)] [v14 (- (* v13 2) v13)] [v15 (- (* v14 2) v14)] [v16 (- (* v15 2) v15)]
+      [v17 (- (* v16 2) v16)] [v18 (- (* v17 2) v17)] [v19 (- (* v18 2) v18)] [v20 (- (* v19 2) v19)]
+      [v21 (- (* v20 2) v20)] [v22 (- (* v21 2) v21)] [v23 (- (* v22 2) v22)] [v24 (- (* v23 2) v23)]
+      [v25 (- (* v24 2) v24)] [v26 (- (* v25 2) v25)] [v27 (- (* v26 2) v26)] [v28 (- (* v27 2) v27)]
+      [v29 (- (* v28 2) v28)] [v30 (- (* v29 2) v29)] [v31 (- (* v30 2) v30)] [v32 (- (* v31 2) v31)]
+      (set! (array-ref d i) (+ v32 (spmd-shuffle v0 0))))))
+(define (main) : i64
+  (let [b (make-array i64 16)] [d (make-array i64 16)] [k : i64 0]
+    (while (< k 16) (set! (array-ref b k) (+ k 10)) (set! k (+ k 1)))
+    (f (&mut d) (& b) 16)
+    (array-ref d 3)))
+end-file
+
+# One way of the `if` loads at a computed index, and the other, which runs, reads what lanes
+# before it store. Each gang of a loop that sees its lanes reads before it stores. The scalar
+# loop, where a gang goes that doesn't run the way it was made for, does not.
+file ways.tl
+(cfg shuffle (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 1 n]) (set! (array-ref o i) (if (> u 3) (array-ref a (array-ref x i)) (spmd-shuffle (array-ref o i) (- (program-index) (bit-and (program-index) 1))))))))
+(cfg shuffle (define (want [o : (& (Slice i64))] [old : (& (Slice i64))] [i : i64] [lane : i64]) : i64 (array-ref old (- i (bit-and lane 1)))))
+(cfg shuffle-swapped (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 1 n]) (set! (array-ref o i) (if (<= u 3) (spmd-shuffle (array-ref o i) (- (program-index) (bit-and (program-index) 1))) (array-ref a (array-ref x i)))))))
+(cfg shuffle-swapped (define (want [o : (& (Slice i64))] [old : (& (Slice i64))] [i : i64] [lane : i64]) : i64 (array-ref old (- i (bit-and lane 1)))))
+(cfg before (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 1 n]) (set! (array-ref o i) (if (> u 3) (array-ref a (array-ref x i)) (+ (array-ref o (- i 1)) (program-index)))))))
+(cfg before (define (want [o : (& (Slice i64))] [old : (& (Slice i64))] [i : i64] [lane : i64]) : i64 (+ lane (if (= lane 0) (array-ref o (- i 1)) (array-ref old (- i 1))))))
+(cfg before-swapped (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 1 n]) (set! (array-ref o i) (if (<= u 3) (+ (array-ref o (- i 1)) (program-index)) (array-ref a (array-ref x i)))))))
+(cfg before-swapped (define (want [o : (& (Slice i64))] [old : (& (Slice i64))] [i : i64] [lane : i64]) : i64 (+ lane (if (= lane 0) (array-ref o (- i 1)) (array-ref old (- i 1))))))
+(cfg first (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 1 n]) (set! (array-ref o i) (if (> u 3) (array-ref a (array-ref x i)) (spmd-broadcast (array-ref o i) 0))))))
+(cfg first (define (want [o : (& (Slice i64))] [old : (& (Slice i64))] [i : i64] [lane : i64]) : i64 (array-ref old (- i lane))))
+(cfg first-swapped (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 1 n]) (set! (array-ref o i) (if (<= u 3) (spmd-broadcast (array-ref o i) 0) (array-ref a (array-ref x i)))))))
+(cfg first-swapped (define (want [o : (& (Slice i64))] [old : (& (Slice i64))] [i : i64] [lane : i64]) : i64 (array-ref old (- i lane))))
+(cfg let-first (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 1 n]) (let [y : i64 (if (> u 3) (array-ref a (array-ref x i)) (spmd-broadcast (array-ref o i) 0))] (set! (array-ref o i) (+ y 1))))))
+(cfg let-first (define (want [o : (& (Slice i64))] [old : (& (Slice i64))] [i : i64] [lane : i64]) : i64 (+ 1 (array-ref old (- i lane)))))
+(define (choose [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [i : i64] [u : i64]) : i64
+  (if (> u 3) (array-ref a (array-ref x i)) (array-ref o (- i 1))))
+(cfg helper (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 1 n]) (set! (array-ref o i) (+ (choose a x o i u) (program-index))))))
+(cfg helper (define (want [o : (& (Slice i64))] [old : (& (Slice i64))] [i : i64] [lane : i64]) : i64 (+ lane (if (= lane 0) (array-ref o (- i 1)) (array-ref old (- i 1))))))
+(define (main) : i64
+  (let [a (make-array i64 40)] [x (make-array i64 40)] [o (make-array i64 40)] [old (make-array i64 40)] [w (make-array i64 1)] [k : i64 0]
+    (foreach ([j : i64 0 1]) (set! (array-ref w j) (program-count)))
+    (while (< k 40)
+      (set! (array-ref o k) (+ (* k k) 100)) (set! (array-ref old k) (array-ref o k))
+      (set! (array-ref a k) (+ k 7)) (set! (array-ref x k) (% (* k 7) 40)) (+= k 1))
+    (run (& a) (& x) (&mut o) 36 0)
+    (set! k 1)
+    (while (< k 36)
+      (let [lane : i64 (% (- k 1) (array-ref w 0))]
+        (when (!= (array-ref o k) (want (& o) (& old) k lane)) (return k)))
+      (+= k 1))
+    42))
+end-file
+
+# The loads across lanes find what the gang read before it stored, also in the scalar loop
+# of the last lanes. That loop keeps the old element at its one store: it can't if a helper
+# stores, and it can next to a helper that only loads.
+file held.tl
+(define (put [o : (&mut (Slice i64))] [i : i64] [v : i64]) : unit (set! (array-ref o i) v))
+(define (put-less [o : (&mut (Slice i64))] [i : i64] [v : i64]) : unit (put o i (- v 1)))
+(define (get [a : (& (Slice i64))] [i : i64]) : i64 (array-ref a i))
+(cfg helper (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [y : i64 (+ (spmd-broadcast (array-ref o i) 0) (array-ref a (array-ref x i)))]
+      (put o i 7) (set! (array-ref p i) y)))))
+(cfg nested (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [y : i64 (+ (spmd-broadcast (array-ref o i) 0) (array-ref a (array-ref x i)))]
+      (put-less o i 8) (set! (array-ref p i) y)))))
+(cfg both (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [y : i64 (+ (spmd-broadcast (array-ref o i) 0) (array-ref a (array-ref x i)))]
+      (put o i 7) (set! (array-ref o i) y)))))
+(cfg one-way (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [y : i64 (spmd-broadcast (array-ref o i) 0)] [z : i64 (if (> u 3) (array-ref a (array-ref x i)) 0)]
+      (put o i 7) (set! (array-ref p i) (+ y z))))))
+(cfg one-store (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (+ (spmd-broadcast (array-ref o i) 0) (get a (array-ref x i)))))))
+(cfg (not (any both one-store)) (define (result [o : (& (Slice i64))] [p : (& (Slice i64))] [i : i64]) : i64 (array-ref p i)))
+(cfg (any both one-store) (define (result [o : (& (Slice i64))] [p : (& (Slice i64))] [i : i64]) : i64 (array-ref o i)))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [o (make-array i64 24)] [p (make-array i64 24)] [w (make-array i64 1)] [n : i64 0]
+    (foreach ([j : i64 0 1]) (set! (array-ref w j) (program-count)))
+    (while (< n 24)
+      (let [k : i64 0]
+        (while (< k 24) (set! (array-ref o k) (+ k 100)) (set! (array-ref p k) (+ k 50)) (+= k 1))
+        (run (& a) (& x) (&mut o) (&mut p) n 0)
+        (set! k 0)
+        (while (< k n)
+          (when (!= (result (& o) (& p) k) (+ 100 (- k (% k (array-ref w 0))))) (return n))
+          (+= k 1)))
+      (+= n 1))
+    42))
+end-file
+
+# A value that is the same in every lane, from a lane of it. Only a lane that there is not
+# tells such a loop that it has gangs.
+file uniform.tl
+(define (sums [a : (& (Slice i64))] [n : i64] [w : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (+ (spmd-shuffle w 0) (array-ref a i))))
+(define (sums-at [a : (& (Slice i64))] [n : i64] [w : i64] [k : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (+ (spmd-shuffle (+ w 1) k) (array-ref a i))))
+(define (most [a : (& (Slice i64))] [n : i64] [w : i64]) (:cold) : i64
+  (spmd-reduce max ([i : i64 0 n]) 0 (- (spmd-shuffle w 0) (array-ref a i))))
+(define (some [a : (& (Slice i64))] [n : i64] [w : i64]) (:cold) : bool
+  (spmd-reduce any ([i : i64 0 n]) false (> (array-ref a i) (spmd-shuffle w 0))))
+(define (floats [a : (& (Slice f64))] [n : i64] [w : f64]) (:cold) : f64
+  (spmd-reduce sum ([i : i64 0 n]) 0.0 (+ (spmd-shuffle w 0) (array-ref a i))))
+(define (map [a : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64] [w : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref o i) (+ (spmd-shuffle w 0) (array-ref a i)))))
+(define (main) : i64
+  (let [a (make-array i64 19)] [f (make-array f64 19)] [o (make-array i64 19)] [k : i64 0]
+    (while (< k 19) (set! (array-ref a k) k) (set! (array-ref f k) (cast k : f64)) (+= k 1))
+    (map (& a) (&mut o) 19 5)
+    (cond
+      [(!= (sums (& a) 19 5) 266) 1]
+      [(!= (sums-at (& a) 19 5 0) 285) 2]
+      [(!= (most (& a) 19 5) 5) 3]
+      [(not (some (& a) 19 17)) 4]
+      [(some (& a) 19 18) 5]
+      [(!= (floats (& f) 19 5.0) 266.0) 6]
+      [(!= (+ (array-ref o 0) (array-ref o 18)) 28) 7]
+      [else 42])))
+end-file
+
+case lane-forms
+source tests/spmd/lane_forms_gangs.tl
+do link-run
+exit 42
+in stderr
+empty
+
+# Each of the loops runs in gangs: 13 with stores or a sum, and groups of gangs for 3 sums.
+# SSE2 leaves the sum of shuffled elements to the scalar loop, which is faster.
+case lane-forms-gangs
+source tests/spmd/lane_forms_gangs.tl
+opt 1
+mode sse2 avx2 avx512
+in fn _tl_lane_forms_gangs_run
+if-mode sse2
+count = 14 ^[.]L[^ ]*_foreach_(avx2|avx512_mask|group)_body[.][0-9]+:
+end-if
+if-mode avx2 avx512
+count = 16 ^[.]L[^ ]*_foreach_(avx2|avx512_mask|group)_body[.][0-9]+:
+end-if
+
+# The sum is shuffled, and not each of its parts.
+case lane-forms-one-permute
+source {{work}}/loops.tl
+mode avx2
+opt 2
+in fn _tl_loops_shuffled
+narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_next[.][0-9]+:$
+count = 1 vpermd
+count = 1 vpmovmskb
+
+# The offsets don't change, so each index is a scalar sum and not read back from a buffer.
+case lane-forms-offsets
+source {{work}}/loops.tl
+mode sse2 avx2
+opt 2
+in fn _tl_loops_shifted
+narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_next[.][0-9]+:$
+not-match vpaddq|paddq
+not-match movdqu [^,]*, [^,]*%rsp
+
+# Each lane loads from a fixed address.
+case lane-forms-turned
+source {{work}}/loops.tl
+mode sse2
+opt 2
+in fn _tl_loops_turned
+narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_next[.][0-9]+:$
+match movsd 8\(%r(di|cx)\)
+match movsd \(%r(di|cx)\)
+
+# The check of a gang's lanes ends in its branch, without the bit that it tests.
+case lane-forms-check
+source {{work}}/loops.tl
+mode avx2
+opt 2
+in fn _tl_loops_chosen
+narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_next[.][0-9]+:$
+count = 1 vpmovmskb
+not-match set[a-z]+ %
+not-match vpxor
+
+# The lanes' numbers are put together once, in front of the loop.
+case lane-forms-numbers
+source {{work}}/loops.tl
+mode sse2 avx2
+opt 2
+in fn _tl_loops_numbers
+narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_avx2_header[.][0-9]+:$
+count = 1 movdqu
+not-match %rsp
+
+case lane-forms-kept
+source tests/spmd/lane_forms_trap.tl
+do link-run
+args --cfg kept
+exit 42
+in stderr
+empty
+
+case lane-forms-trap-shuffle
+source tests/spmd/lane_forms_trap.tl
+do link-run
+args --cfg shuffle
+exit 134
+in stderr
+contains tests/spmd/lane_forms_trap.tl:
+contains array index out of bounds: index=50 length=20
+
+case lane-forms-trap-{{each}}
+source tests/spmd/lane_forms_trap.tl
+each no-lane tail
+do link-run
+args --cfg {{each}}
+exit 134
+in stderr
+contains array index out of bounds
+
+# The first lane of each gang reads element 0 for all of them.
+case lane-forms-first-element
+source {{work}}/first_element.tl
+mode scalar avx2 avx512
+do link-run
+if-mode scalar
+exit 79
+end-if
+if-mode avx2 avx512
+exit 75
+end-if
+
+case lane-forms-first-element-reject
+source {{work}}/first_element.tl
+mode sse2
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains another lane of the SPMD gang may reach the element of this store
+
+case lane-forms-local-chain
+source {{work}}/chain.tl
+do link-run
+exit scalar=26 sse2=25 avx2=23 avx512=23
+
+case lane-forms-uniform
+source {{work}}/uniform.tl
+do link-run
+exit 42
+in stderr
+empty
+
+case lane-forms-ways-{{each}}
+source {{work}}/ways.tl
+each shuffle shuffle-swapped before before-swapped first first-swapped let-first helper
+opt 1
+mode scalar
+do link-run
+args --cfg {{each}}
+exit 42
+
+case lane-forms-ways-{{each}}-reject
+source {{work}}/ways.tl
+each shuffle shuffle-swapped before before-swapped first first-swapped let-first helper
+opt 1
+mode sse2 avx2 avx512
+do compile
+args --cfg {{each}}
+exit 1
+in stderr
+contains error[E0711]
+
+case lane-forms-held-{{each}}
+source {{work}}/held.tl
+each helper nested both one-way
+opt 1
+mode scalar
+do link-run
+args --cfg {{each}}
+exit 42
+
+case lane-forms-held-{{each}}-reject
+source {{work}}/held.tl
+each helper nested both one-way
+opt 1
+mode sse2 avx2 avx512
+do compile
+args --cfg {{each}}
+exit 1
+in stderr
+contains error[E0711]
+
+case lane-forms-held-one-store
+source {{work}}/held.tl
+mode sse2 avx2 avx512
+do link-run
+args --cfg one-store
+exit 42
+in stderr
+empty

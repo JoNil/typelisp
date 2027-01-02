@@ -1,4 +1,4 @@
-;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; With `--cfg call` a loop has a `while`, so that it calls its helper. Without it the loop
 ;; takes in the helper's code.
 ;; Out-of-line direct SPMD helper call with a varying bool result.
 (define (large-enough? [x : i64]) : bool
@@ -8,7 +8,14 @@
   (foreach
     ([i : i64 0 n])
     (let
-      [_ (cfg call (program-index) 0)]
+      [_
+        (cfg
+          call
+          (begin
+            (while (< (program-index) 0)
+              unit)
+            (program-index))
+          0)]
       (if (large-enough? i)
         (set! (array-ref out i) 1)
         (set! (array-ref out i) 0)))))

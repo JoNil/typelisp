@@ -1,4 +1,4 @@
-;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; With `--cfg call` a loop has a `while`, so that it calls its helper. Without it the loop
 ;; takes in the helper's code.
 ;; A foreach helper takes a struct by value between two slices (#12477): one
 ;; word, two integer, float or mixed words, a slice view, and a 32-byte struct
@@ -57,7 +57,14 @@
   (foreach
     ([i : i64 16 (+ 16 n)])
     (let
-      [_ (cfg call (program-index) 0)]
+      [_
+        (cfg
+          call
+          (begin
+            (while (< (program-index) 0)
+              unit)
+            (program-index))
+          0)]
       (if (< i end)
         (skip-one a g b i (array-ref b i))
         unit))))
@@ -118,7 +125,14 @@
   (foreach
     ([i : i64 16 (+ 16 n)])
     (let
-      [_ (cfg call (program-index) 0)]
+      [_
+        (cfg
+          call
+          (begin
+            (while (< (program-index) 0)
+              unit)
+            (program-index))
+          0)]
       (if (< i end)
         (skip-ints a g b i (array-ref b i))
         unit))))
@@ -179,7 +193,14 @@
   (foreach
     ([i : i64 16 (+ 16 n)])
     (let
-      [_ (cfg call (program-index) 0)]
+      [_
+        (cfg
+          call
+          (begin
+            (while (< (program-index) 0)
+              unit)
+            (program-index))
+          0)]
       (if (< i end)
         (skip-floats a g b i (array-ref b i))
         unit))))
@@ -240,7 +261,14 @@
   (foreach
     ([i : i64 16 (+ 16 n)])
     (let
-      [_ (cfg call (program-index) 0)]
+      [_
+        (cfg
+          call
+          (begin
+            (while (< (program-index) 0)
+              unit)
+            (program-index))
+          0)]
       (if (< i end)
         (skip-mixed a g b i (array-ref b i))
         unit))))
@@ -301,7 +329,14 @@
   (foreach
     ([i : i64 16 (+ 16 n)])
     (let
-      [_ (cfg call (program-index) 0)]
+      [_
+        (cfg
+          call
+          (begin
+            (while (< (program-index) 0)
+              unit)
+            (program-index))
+          0)]
       (if (< i end)
         (skip-big a g b i (array-ref b i))
         unit))))
@@ -362,7 +397,14 @@
   (foreach
     ([i : i64 16 (+ 16 n)])
     (let
-      [_ (cfg call (program-index) 0)]
+      [_
+        (cfg
+          call
+          (begin
+            (while (< (program-index) 0)
+              unit)
+            (program-index))
+          0)]
       (if (< i end)
         (skip-view a g b i (array-ref b i))
         unit))))

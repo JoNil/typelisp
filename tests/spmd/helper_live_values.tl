@@ -1,4 +1,4 @@
-;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; With `--cfg call` a loop has a `while`, so that it calls its helper. Without it the loop
 ;; takes in the helper's code.
 ;; Varying values and lane masks that live across calls of out-of-line foreach
 ;; helpers, more of them than there are vector registers: each needs a frame slot
@@ -30,7 +30,14 @@
   (foreach
     ([i : i64 0 n])
     (let
-      [_ (cfg call (program-index) 0)]
+      [_
+        (cfg
+          call
+          (begin
+            (while (< (program-index) 0)
+              unit)
+            (program-index))
+          0)]
       (let
         [x : i64 (array-ref a i)]
         [y : i64 (array-ref b i)]

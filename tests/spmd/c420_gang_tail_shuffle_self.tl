@@ -1,7 +1,5 @@
 ;; An in-place shuffle whose gang tail must read every lane before the first
-;; store (#12407). SSE2 has no shuffle plan and rejects it (#12426), so it is not
-;; part of c420_gang_tail.tl. The kernel is compared with a per-element model of
-;; its gang, over all trips from one lane to two gangs and three lanes. Returns 42.
+;; store (#12407). The kernel is compared with a per-element model of its gang, over all trips from one lane to two gangs and three lanes. Returns 42.
 (define slots : i64
   64)
 

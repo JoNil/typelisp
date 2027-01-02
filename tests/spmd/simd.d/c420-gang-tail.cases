@@ -59,7 +59,7 @@ file c420_view16.tl
 end-file
 
 # In-place kernels: lane 0 is broadcast to a three-lane tail, and a three-lane
-# tail is reversed. SSE2 has two-lane gangs; its shuffles select one lane.
+# tail is reversed. SSE2 has two-lane gangs, so lane 0 selects a lane that is not there.
 file c420_alias.tl
 (define (bump [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
   (foreach ([i : i64 0 n])
@@ -364,22 +364,10 @@ empty
 
 case c420-gang-tail-shuffle-self
 source tests/spmd/c420_gang_tail_shuffle_self.tl
-mode scalar avx2 avx512
+mode scalar sse2 avx2 avx512
 exit 42
 in stderr
 empty
-
-# SSE2 has no plan for a shuffle or a gather, and an overlapping loop that
-# observes the gang must not run one lane at a time (#12426).
-case c420-gang-tail-shuffle-self-sse2
-source tests/spmd/c420_gang_tail_shuffle_self.tl
-mode sse2
-do compile
-exit 1
-in stderr
-contains error[E0711]
-contains another lane of the SPMD gang may reach the element of this store, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order
-contains the overlapping read is here
 
 case c420-view8-trap
 source {{work}}/c420_view8.tl
@@ -502,20 +490,10 @@ empty
 
 case c420-alias-shuffle-inactive
 source {{work}}/c420_alias_shuffle.tl
-mode scalar
+mode scalar sse2
 exit 134
 in stderr
 contains array index out of bounds
-
-case c420-alias-shuffle-sse2
-source {{work}}/c420_alias_shuffle.tl
-mode sse2
-do compile
-exit 1
-in stderr
-contains error[E0711]
-contains another lane of the SPMD gang may reach the element of this store, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order
-contains the overlapping read is here
 
 case c420-gather-scalar-order
 source {{work}}/c420_gather_order.tl
@@ -597,18 +575,10 @@ contains array index out of bounds
 # partial gang with a shift lane by lane.
 case c420-order-partial-gang
 source {{work}}/c420_order_masked_gang.tl
-mode avx2
+mode scalar sse2 avx2 avx512
 exit 134
 in stderr
 contains array index out of bounds
-
-# AVX-512 masks it, evaluating operand by operand like a full gang.
-case c420-order-masked-gang
-source {{work}}/c420_order_masked_gang.tl
-mode avx512
-exit 129
-in stderr
-contains shift count out of range
 
 case c420-let-selector-i64
 source {{work}}/c420_let_selector_i64.tl

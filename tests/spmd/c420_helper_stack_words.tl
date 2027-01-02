@@ -1,4 +1,4 @@
-;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; With `--cfg call` a loop has a `while`, so that it calls its helper. Without it the loop
 ;; takes in the helper's code.
 ;; Uniform integers use up the argument registers of a foreach helper, so a slice
 ;; and the integer after it arrive on the stack (#12477).
@@ -25,12 +25,26 @@
   (foreach
     ([i : i64 0 n])
     (let
-      [_ (cfg call (program-index) 0)]
+      [_
+        (cfg
+          call
+          (begin
+            (while (< (program-index) 0)
+              unit)
+            (program-index))
+          0)]
       (put 1 2 n 4 5 a b end i (+ i 40))))
   (foreach
     ([i : i64 16 (+ 16 n)])
     (let
-      [_ (cfg call (program-index) 0)]
+      [_
+        (cfg
+          call
+          (begin
+            (while (< (program-index) 0)
+              unit)
+            (program-index))
+          0)]
       (if (< i end)
         (put 1 2 n 4 5 a b end i (+ i 40))
         unit))))

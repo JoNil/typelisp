@@ -31,6 +31,18 @@
 (import compiler_spmd_numeric_policy as numeric)
 (import (hashmap.hashmap i64 i64) as key_map)
 
+;; What the iterations of a `spmd-reduce` make: its last block does ACC = OP(ACC, VALUE)
+;; with the value of type TY that the blocks before it leave in the variable VALUE.
+(defstruct Fold
+  (op ast.AstReduceOp)
+  (acc i64)
+  (value i64)
+  (ty ast.AstType))
+
+(defenum MaybeFold
+  (No)
+  (Some Fold))
+
 ;; BLOCKS are the loop's header and its body in textual order, INDEX its variable, and
 ;; FIRST-VAR the first variable that lowering the loop made. TAIL-MASKS says whether the
 ;; backend runs the last lanes as a masked gang. HELPERS are the functions with a known
@@ -47,7 +59,12 @@
   (backend numeric.CompilerSpmdNumericBackend)
   (tail-masks bool)
   (pools ast.AstNodePoolContext)
-  (helpers ir.CompilerIrFunctionBuilder))
+  (helpers ir.CompilerIrFunctionBuilder)
+  (fold MaybeFold)
+  ;; How many lanes the gangs must have, as the body asks for its lane, or 0.
+  (gang i64)
+  ;; Whether the scalar loop alone gives the same, so that it may run without gangs.
+  (alone bool))
 
 ;; ENTRY ends the block that jumped to the scalar loop's header. BLOCKS follow it: the
 ;; gangs and then the scalar loop.
@@ -89,7 +106,24 @@
   ;; variable, at an index that is such lanes of a type, extended to 64 bits.
   (Scattered i64 i64 ast.AstType i64)
   ;; One `bool` per lane.
-  (Mask ir.CompilerIrValue))
+  (Mask ir.CompilerIrValue)
+  ;; The lane's number plus a variable (-1 for none) and a constant.
+  (Lane i64 i64)
+  ;; The index of the gang's first lane plus such a variable and a constant.
+  (Base i64 i64)
+  ;; The same plus the number of one lane.
+  (Picked i64 i64 ir.CompilerIrValue)
+  ;; The same plus the number of a lane for each lane: 64-bit registers in VALUES.
+  (Chosen i64 i64 i64)
+  ;; The addresses of such elements, of some bytes, behind the data pointer in the first
+  ;; variable.
+  (PickedElement i64 i64 i64 ir.CompilerIrValue i64)
+  (ChosenElement i64 i64 i64 i64 i64)
+  ;; The address of the element of some bytes behind the data pointer in the first variable,
+  ;; at the lane's number plus a constant.
+  (LaneElement i64 i64 i64)
+  ;; How many lanes there are from the gang's first one to the end of the range.
+  (Left))
 
 ;; An instruction whose result is the same in every gang. It runs once before the loop,
 ;; if something needs it. ALWAYS says that every iteration runs it. OLDER is the
@@ -119,7 +153,9 @@
   (bytes i64))
 
 ;; An access of a gang body, in the order of the text. MASKED: under a branch. DATA is
-;; -1 for a load from PLACE, which is the same in every lane.
+;; -1 for a load from PLACE, which is the same in every lane. ACROSS is the variable of a
+;; load that may take the gang's element of another lane, or -1, and it is SCATTERED if it
+;; may take any other element, too.
 (defstruct Access
   (data i64)
   (place Place)
@@ -127,7 +163,9 @@
   (shift i64)
   (offset i64)
   (store bool)
-  (masked bool))
+  (masked bool)
+  (across i64)
+  (scattered bool))
 
 ;; The lanes of a load that VALUE still has: no store to an array that may be the one
 ;; behind DATA came after it. One array can have several data pointers.
@@ -154,8 +192,30 @@
   ;; They in 64 bits, in VALUES from here on, or -1.
   (lanes i64)
   ;; The consecutive elements that they are, if they are to be read from there.
-  (elements checked.MaybeCheckedAccess))
+  (elements checked.MaybeCheckedAccess)
+  ;; Which of the gang's `LaneSum`s they are, or -1.
+  (sum i64))
 
+;; The 64-bit lanes AT as a sum: the gang's first index if FIRST, the variable SHIFT (-1 for
+;; none), OFFSET, SCALE times the lane's number, and element FROM plus that number of the
+;; array at TABLE (-1 for none).
+(defstruct LaneSum
+  (at i64)
+  (first bool)
+  (shift i64)
+  (offset i64)
+  (scale i64)
+  (table i64)
+  (from i64))
+
+;; The lanes AT are those of the register FROM that the numbers CHOSEN name.
+(defstruct Permuted
+  (at i64)
+  (from i64)
+  (chosen i64))
+
+(import (vector.vector LaneSum core) as lane_sum_vec)
+(import (vector.vector Permuted core) as permuted_vec)
 (import (vector.vector ir.CompilerIrValue core) as value_vec)
 (import (vector.vector LaneCheck core) as lane_check_vec)
 (import (vector.vector Scalars core) as scalars_vec)
@@ -186,8 +246,11 @@
 ;; replaced so far, and SPARE where in BODY the loads for them are that no way out of the
 ;; gang needs yet. SCALAR-TAIL says that a gang reads lanes one by one, and that the
 ;; scalar loop runs the last ones. UNIFORM-KEYS and COMPUTED-KEYS lead from the operands
-;; to the last definition that has them. WAITING is the last check of lanes one by one, if
-;; none of it is emitted yet, or has the index -1.
+;; to the last definition that has them. In a loop with a fold, a gang that leaves goes to
+;; FOLDED first, which puts SUMS, the registers that the gangs fold into, back in the
+;; accumulator. A group runs COPIES gangs from one index on, of which PART is open, and
+;; each has its own registers. WAITING is the last check of lanes one by one, if none of it
+;; is emitted yet, or has the index -1.
 (defstruct Gangs
   (loop ScalarLoop)
   (why String)
@@ -205,6 +268,14 @@
   (values value_vec.Vec)
   (lane-checks lane_check_vec.Vec)
   (waiting LaneCheck)
+  ;; The numbers of lanes, in VALUES, that the gang has compared with how many it has.
+  (chosen i64_vec.Vec)
+  ;; The variable of the load that is open, and those of the loads that read an element of
+  ;; another lane that the loop stores.
+  (across i64)
+  (held i64_vec.Vec)
+  (sums-of-lanes lane_sum_vec.Vec)
+  (permuted permuted_vec.Vec)
   (scalars scalars_vec.Vec)
   (computed computed_vec.Vec)
   (computed-keys key_map.Map)
@@ -229,7 +300,11 @@
   (scalar-tail bool)
   (frame-words i64)
   (next-var i64)
-  (next-label i64))
+  (next-label i64)
+  (folded i64)
+  (sums (__tl_dyn-array i64))
+  (copies i64)
+  (part i64))
 
 ;; An index, a shift or a bound past this may overflow, and runs in the scalar loop.
 (define index-limit : i64
@@ -239,6 +314,36 @@
 
 (define (give-up! [g : (&mut Gangs)] [why : String]) : unit
   (when (= (string.string-length (& g.why)) 0) (set! g.why why)))
+
+(define (reduces? [g : (& Gangs)]) : bool
+  (match (& g.loop.fold)
+    [(Some _) true]
+    [(No) false]))
+
+;; Whether SSE2 leaves the loop to scalar code that is faster than the gang.
+(define (scalar-first? [g : (& Gangs)]) : bool
+  (match (& g.loop.backend)
+    [(Sse2) g.loop.alone]
+    [_ false]))
+
+;; Whether the gangs fold integers of 64 bits on SSE2. Two lanes only pay there for values
+;; that memory gives a register at a time. The index is free in the scalar loop, and an
+;; EXTREME takes so long to compare that it leaves no time for work on one lane after
+;; the other.
+(define (folds-pairs? [g : (& Gangs)] [extreme : bool]) : bool
+  (and
+    (scalar-first? g)
+    (match (& g.loop.fold)
+      [(Some fold)
+        (and
+          (lane-integer? (& fold.ty))
+          (= (lane-bytes (& fold.ty)) 8)
+          (or
+            (not extreme)
+            (match fold.op
+              [(or (Min) (Max)) true]
+              [_ false])))]
+      [(No) false])))
 
 (define (unsupported! [g : (&mut Gangs)] [why : String]) : Fact
   (give-up! g why)
@@ -289,6 +394,12 @@
 (define (lane-integer? [ty : (& ast.AstType)]) : bool
   (numeric.compiler-spmd-numeric-integer-lane?
     (numeric.compiler-spmd-numeric-lane (deref ty))))
+
+;; The type of the lanes that hold elements of TY. A `bool` is a byte, 0 or 1.
+(define (element-lanes [ty : (& ast.AstType)]) : ast.AstType
+  (match ty
+    [(Bool) (U8)]
+    [_ (deref ty)]))
 
 (define (bool-type? [ty : (& ast.AstType)]) : bool
   (match ty
@@ -770,9 +881,17 @@
   [lane : i64]
   [value : ir.CompilerIrValue]
   [ty : (& ast.AstType)]) : unit
+  (store-at! g base (I64 lane) value ty))
+
+(define (store-at!
+  [g : (&mut Gangs)]
+  [base : (& ir.CompilerIrValue)]
+  [lane : ir.CompilerIrValue]
+  [value : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]) : unit
   (let
     [address : i64 (fresh-var! g)]
-    (emit! g (Gep address (deref base) (I64 lane) (ir.ir-type-pack-ref ty)))
+    (emit! g (Gep address (deref base) lane (ir.ir-type-pack-ref ty)))
     (emit! g (StorePtr (Var address) value (deref ty)))))
 
 ;; The lanes of TY in BUFFER, as in a `Fact`.
@@ -903,11 +1022,19 @@
         [each : i64 (scalars! g at from to)]
         (when (< (lane-bytes to) g.bytes) (return each))
         ;; Its scalar loop is faster than the way through memory.
-        (match (& g.loop.backend)
-          [(Sse2)
-            (give-up! g "lanes that change their width")
-            (return each)]
-          [_ unit])
+        (when
+          (scalar-first? g)
+          (give-up! g "lanes that change their width")
+          (return each))
+        ;; The vector is loaded right after its lanes are stored one by one, which stalls.
+        ;; A scalar loop folds wider lanes faster than that.
+        (when
+          (> (lane-bytes to) (lane-bytes from))
+          (match (& g.loop.fold)
+            [(Some _)
+              (give-up! g "a fold of lanes that get wider")
+              (return each)]
+            [(No) unit]))
         (let
           [buffer : ir.CompilerIrValue (buffer! g to)]
           (for [lane (iterator.range 0 g.lanes)]
@@ -941,13 +1068,10 @@
 
 ;; The mask of the whole gang from those of its COUNT parts from AT on.
 (define (join-masks! [g : (&mut Gangs)] [at : i64] [count : i64]) : ir.CompilerIrValue
-  (match (& g.loop.backend)
-    [(Sse2)
-      ;; Its scalar loop is faster than such a mask for small elements.
-      (when
-        (and (> count 1) (< g.bytes 4))
-        (give-up! g "a mask of lanes that are wider than the gang's"))]
-    [_ unit])
+  ;; The scalar loop is faster than such a mask for small elements.
+  (when
+    (and (> count 1) (< g.bytes 4) (scalar-first? g))
+    (give-up! g "a mask of lanes that are wider than the gang's"))
   (while (> count 1)
     (set! at (join! g at count (& (ast.AstType.Bool)) (& (ast.AstType.Bool))))
     (set! count (/ count 2)))
@@ -1028,24 +1152,16 @@
     [(Extended at from _) (convert! g at (& from) ty)]
     [(Linear shift offset)
       (let
-        [first : ir.CompilerIrValue (Var g.loop.index)]
+        [first : ir.CompilerIrValue (base-value! g shift offset)]
         [lanes : i64 (register-lanes g ty)]
         [ids : i64 (fresh-var! g)]
         [base : i64 (fresh-var! g)]
         [sum : i64 (fresh-var! g)]
         [at : i64 g.values.len]
         (when
-          (>= shift 0)
-          (let
-            [var : i64 (fresh-var! g)]
-            (emit! g (ir.ir-binop var Add first (use! g (Var shift)) (I64)))
-            (set! first (Var var))))
-        (when
-          (!= offset 0)
-          (let
-            [var : i64 (fresh-var! g)]
-            (emit! g (ir.ir-binop var Add first (I64 offset) (I64)))
-            (set! first (Var var))))
+          (folds-pairs? g false)
+          (give-up! g "a fold of the index in two lanes")
+          (return 0))
         (emit! g (Splat base first lanes (I64)))
         (emit!
           g
@@ -1067,9 +1183,92 @@
               (ir.ir-instr-vector-bin-op next Add (Var sum) step lanes (I64)))
             (add-value! g (Var next))))
         at)]
+    [(Lane shift offset)
+      (let
+        [lanes : i64 (register-lanes g ty)]
+        [at : i64 g.values.len]
+        (for [part (iterator.range 0 (registers g ty))]
+          (let
+            [ids : i64 (fresh-var! g)]
+            [first : i64 (+ offset (* part lanes))]
+            [value : ir.CompilerIrValue
+              (use! g (uniform! g ids (LaneId ids lanes (deref ty))))]
+            (when (!= first 0) (set! value (add-same! g value (I64 first) ty)))
+            (when (>= shift 0) (set! value (add-same! g value (Var shift) ty)))
+            (add-value! g value)))
+        at)]
+    [(Base shift offset)
+      (let
+        [first : ir.CompilerIrValue (base-value! g shift offset)]
+        (same-lanes! g first ty))]
+    [(Picked shift offset lane)
+      (let
+        [first : ir.CompilerIrValue (base-value! g shift offset)]
+        [var : i64 (fresh-var! g)]
+        (emit! g (ir.ir-binop var Add first (use! g lane) (I64)))
+        (same-lanes! g (Var var) ty))]
+    [(Chosen shift offset lanes)
+      (let
+        [first : ir.CompilerIrValue (base-value! g shift offset)]
+        [bases : i64 (same-lanes! g first ty)]
+        (combine-lanes! g (& (ir.CompilerIrBinOp.Add)) bases lanes ty))]
     [_
       (give-up! g "a value with no lanes")
       0]))
+
+;; The index of the gang's first lane plus SHIFT, a variable or -1, and OFFSET.
+(define (base-value! [g : (&mut Gangs)] [shift : i64] [offset : i64]) : ir.CompilerIrValue
+  (let
+    [first : ir.CompilerIrValue (Var g.loop.index)]
+    [offset : i64 (+ offset (* g.part g.lanes))]
+    (when
+      (>= shift 0)
+      (let
+        [var : i64 (fresh-var! g)]
+        (emit! g (ir.ir-binop var Add first (use! g (Var shift)) (I64)))
+        (set! first (Var var))))
+    (when
+      (!= offset 0)
+      (let
+        [var : i64 (fresh-var! g)]
+        (emit! g (ir.ir-binop var Add first (I64 offset) (I64)))
+        (set! first (Var var))))
+    first))
+
+;; VALUE, which the gang computed, in all lanes of TY.
+(define (same-lanes!
+  [g : (&mut Gangs)]
+  [value : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]) : i64
+  (let
+    [var : i64 (fresh-var! g)]
+    [at : i64 g.values.len]
+    (emit! g (Splat var value (register-lanes g ty) (deref ty)))
+    (for [_ (iterator.range 0 (registers g ty))]
+      (add-value! g (Var var)))
+    at))
+
+;; The register LANES plus MORE, where both are the same in every gang.
+(define (add-same!
+  [g : (&mut Gangs)]
+  [lanes : ir.CompilerIrValue]
+  [more : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]) : ir.CompilerIrValue
+  (let
+    [step : ir.CompilerIrValue (splat! g more ty)]
+    [var : i64 (fresh-var! g)]
+    (use!
+      g
+      (uniform!
+        g
+        var
+        (ir.ir-instr-vector-bin-op
+          var
+          Add
+          lanes
+          step
+          (register-lanes g ty)
+          (deref ty))))))
 
 ;; FACT as a mask.
 (define (mask-of! [g : (&mut Gangs)] [fact : (& Fact)]) : ir.CompilerIrValue
@@ -1240,7 +1439,7 @@
     some))
 
 ;; Fill DOMS and POSTDOMS. False if the blocks are not a region of forward branches
-;; that ends in one jump to the header.
+;; whose last one alone goes back to the header.
 (define (order-blocks! [g : (&mut Gangs)]) : bool
   (let
     [count : i64 (array-length g.loop.blocks)]
@@ -1252,7 +1451,7 @@
       (let
         [dom : i64 -1]
         [back : Edges (edges-to g block header)]
-        (when (or back.no (!= back.yes (= block (- count 1)))) (return false))
+        (when (!= (or back.yes back.no) (= block (- count 1))) (return false))
         (for [from (iterator.range 1 count)]
           (let
             [edges : Edges (edges-to g from (block-label g block))]
@@ -1354,16 +1553,21 @@
       [narrow : i64 (fresh-var! g)]
       (uniform! g narrow (ir.ir-cast narrow bound (I64) (deref unsigned))))))
 
-;; Whether lanes of FROM are best compared one by one: they are scalars already, or SSE2
-;; would have to, which compares no 64-bit lanes.
-(define (checks-each? [g : (& Gangs)] [from : (& ast.AstType)]) : bool
+;; Whether the lanes AT of FROM are best compared one by one: they are scalars already, or
+;; SSE2 would have to, which compares no 64-bit lanes and takes long to get any lane out of a
+;; register.
+(define (checks-each? [g : (&mut Gangs)] [at : i64] [from : (& ast.AstType)]) : bool
   (or
     (< (lane-bytes from) g.bytes)
-    (and
-      (= (lane-bytes from) 8)
-      (match (& g.loop.backend)
-        [(Avx512) false]
-        [_ true]))))
+    (match (& g.loop.backend)
+      [(Avx512) false]
+      [(Sse2)
+        (or
+          (= (lane-bytes from) 8)
+          (match (loaded-elements! g at from)
+            [(Some _) true]
+            [(No) false]))]
+      [_ (= (lane-bytes from) 8)])))
 
 ;; A check of lanes one by one while it is emitted: against BOUND, with the lanes that are
 ;; done in VALUES from FIRST on, or -1 if there is nothing to check.
@@ -1436,7 +1640,7 @@
         (return unit)))
     (scalars_vec.push-ref!
       (&mut g.scalars)
-      (Scalars at (deref from) Unit check.first (No)))))
+      (Scalars at (deref from) Unit check.first (No) -1))))
 
 ;; Emit the check that waits, in front of anything but the load that it is for.
 (define (check-waiting! [g : (&mut Gangs)]) : unit
@@ -1502,7 +1706,7 @@
           (dominates? g old.block g.block))
         (return unit))))
   (when
-    (checks-each? g from)
+    (checks-each? g at from)
     (set! g.waiting (LaneCheck (copy-value (& length)) at (deref from) g.block))
     (lane_check_vec.push-ref!
       (&mut g.lane-checks)
@@ -1528,17 +1732,126 @@
       (&mut g.lane-checks)
       (LaneCheck length at (deref from) g.block))))
 
+;; Leave the gang if the number of a lane, AT in 64-bit registers, is not one of the gang's.
+(define (check-chosen! [g : (&mut Gangs)] [at : i64]) : unit
+  (let
+    [ty : ast.AstType (I64)]
+    [count : i64 (registers g (& ty))]
+    [others : i64 (lanes-of! g (& (Uniform (I64 (- 0 g.lanes)))) (& ty))]
+    [zero : i64 (lanes-of! g (& (Uniform (I64 0))) (& ty))]
+    [lanes : i64 (register-lanes g (& ty))]
+    [and-others : ir.CompilerIrBinOp (BitAnd)]
+    ;; One compare does for all registers if all lanes run.
+    (match (block-mask g)
+      [(No)
+        (let
+          [all : ir.CompilerIrValue (value-at g at)]
+          [good : i64 (fresh-var! g)]
+          [every : i64 (fresh-var! g)]
+          [next : i64 (fresh-label! g "foreach_gang_checked")]
+          [leave : i64 (leave-label! g)]
+          (for [part (iterator.range 1 count)]
+            (set!
+              all
+              (packed!
+                g
+                (& (ir.CompilerIrBinOp.BitOr))
+                all
+                (value-at g (+ at part))
+                (& ty))))
+          (set! all (packed! g (& and-others) all (value-at g others) (& ty)))
+          (emit!
+            g
+            (ir.ir-instr-vector-compare good Eq all (value-at g zero) lanes ty))
+          (emit! g (MaskReduce every All (Var good) lanes))
+          (end-block! g (Branch (Var every) next leave) next))]
+      [(Some _)
+        (let
+          [bits : i64 (combine-lanes! g (& and-others) at others (& ty))]
+          [bad : i64 (compare-lanes! g Ne bits zero (& ty))]
+          (check-lanes! g (join-masks! g bad count)))])))
+
+;; How many lanes a gang of the tail runs.
+(define (lanes-left! [g : (&mut Gangs)]) : ir.CompilerIrValue
+  (let
+    [var : i64 (fresh-var! g)]
+    (emit!
+      g
+      (ir.ir-binop var Sub (copy-value (& g.loop.end)) (Var g.loop.index) (I64)))
+    (Var var)))
+
+;; Compare the number INDEX of a lane with how many the gang runs. Every gang but the
+;; tail runs all of them, and scalar lowering compares INDEX with that first.
+(define (check-left! [g : (&mut Gangs)] [index : (& Fact)]) : unit
+  (match (checked.gang-active (& g.guards))
+    [(No) (return unit)]
+    [(Some _) unit])
+  (match index
+    [(Uniform lane)
+      (let
+        [past : i64 (fresh-var! g)]
+        [next : i64 (fresh-label! g "foreach_gang_checked")]
+        [leave : i64 (leave-label! g)]
+        [left : ir.CompilerIrValue (lanes-left! g)]
+        (emit! g (ir.ir-binop past Ge (use! g lane) left (U64)))
+        (end-block! g (Branch (Var past) leave next) next))]
+    [_
+      (let
+        [ty : ast.AstType (I64)]
+        [at : i64 (lanes-of! g index (& ty))]
+        [left : ir.CompilerIrValue (lanes-left! g)]
+        [bound : i64 (same-lanes! g left (& ty))]
+        (when (gave-up? g) (return unit))
+        (let
+          [bad : i64 (compare-lanes! g Ge at bound (& ty))]
+          (check-lanes! g (join-masks! g bad (registers g (& ty))))))]))
+
+;; Whether INDEX is the number of a lane of the gang, if LENGTH is how many it has. The
+;; gang then has left if it is not.
+(define (lane-check!
+  [g : (&mut Gangs)]
+  [index : (& Fact)]
+  [length : (& ir.CompilerIrValue)]) : bool
+  (unless (= (literal-of length -1) g.lanes) (return false))
+  (match index
+    [(Lane shift offset) (when (and (< shift 0) (= offset 0)) (return true))]
+    [(or (Lanes _ _) (Extended _ _ _)) unit]
+    [_ (return false)])
+  (let
+    [at : i64 (lanes-of! g index (& (ast.AstType.I64)))]
+    (when (gave-up? g) (return true))
+    (i64_vec.push-ref! (&mut g.chosen) at)
+    (check-chosen! g at)
+    true))
+
 (define (bounds-check!
   [g : (&mut Gangs)]
   [index : (& Fact)]
   [length : (& Fact)]) : unit
+  (match length
+    [(Left)
+      (check-left! g index)
+      (return unit)]
+    [(Uniform len) (when (lane-check! g index (& len)) (return unit))]
+    [_ unit])
   (match length
     [(Uniform len)
       (let
         [check : Check
           (match index
             [(Uniform at) (Check len true at -1 0)]
-            [(Linear shift offset) (Check len false Unit shift offset)]
+            [(or (Linear shift offset) (Base shift offset)
+                 (Picked shift offset _) (Chosen shift offset _))
+              ;; The lane of a pick is compared with the gang: all of its elements
+              ;; have to be in the array.
+              (Check len false Unit shift offset)]
+            ;; The guard compares the last lane, for the tail too.
+            [(Lane -1 offset)
+              (when
+                (< offset 0)
+                (give-up! g "a lane below its gang")
+                (return unit))
+              (Check len true (I64 (+ offset (- g.lanes 1))) -1 0)]
             [_
               (match (scattered index)
                 [(Some at from)
@@ -1639,7 +1952,30 @@
         (&mut g.next-var)
         shift
         offset)]
-    (checked.guard-access (& element) (Var data) pointer active (lane-bytes ty))))
+    (if (= g.copies 1)
+      (checked.guard-access
+        (& element)
+        (Var data)
+        pointer
+        active
+        (lane-bytes ty))
+      (match (checked.guard-access
+        (& element)
+        (Var data)
+        pointer
+        (No)
+        (lane-bytes ty))
+        [(No) (No)]
+        [(Some group)
+          (Some
+            (checked.access-group-part!
+              (& group)
+              (&mut g.body)
+              (&mut g.next-var)
+              g.part
+              g.lanes
+              active
+              (deref ty)))]))))
 
 ;; Part PART of the lanes of ACCESS, whose masks for all parts MASKS has.
 (define (access-part!
@@ -1748,7 +2084,16 @@
   [ty : (& ast.AstType)]) : Fact
   (access_vec.push-ref!
     (&mut g.accesses)
-    (Access data (Place Unit 0) false shift offset false (not (runs-always? g))))
+    (Access
+      data
+      (Place Unit 0)
+      false
+      shift
+      offset
+      false
+      (not (runs-always? g))
+      -1
+      false))
   (for [i (iterator.range 0 g.loads.len)]
     (let
       [old : Loaded (array-ref g.loads.slots i)]
@@ -1789,7 +2134,9 @@
         shift
         offset
         true
-        (not (runs-always? g))))
+        (not (runs-always? g))
+        -1
+        false))
     (match (gang-access! g data shift offset ty)
       [(No)
         (give-up! g "an access that the guard does not hold")
@@ -1829,6 +2176,7 @@
   (let
     [scalar : i64 (block-label g 0)]
     [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    (when (> (array-length g.sums) 0) (return g.folded))
     (when (= g.saved.len 0) (return scalar))
     (for [step (iterator.range 1 (+ g.saved.len 1))]
       (ir.compiler-ir-instr-builder-push!
@@ -1867,8 +2215,9 @@
 ;; A gang runs an access for all of its lanes before the next access, so a pair on one
 ;; element is out of order if the later one is 1 to LANES - 1 elements ahead. Two masked
 ;; stores at different offsets are no such pair at any distance: SPEC section 5.15
-;; rejects them.
-(define (reorders? [g : (& Gangs)]) : bool
+;; rejects them. A load across lanes takes the value from before the store, as in
+;; `hold-elements!`.
+(define (reorders? [g : (&mut Gangs)]) : bool
   (for [i (iterator.range 0 g.accesses.len)]
     (for [j (iterator.range (+ i 1) g.accesses.len)]
       (let
@@ -1885,8 +2234,59 @@
               (and a.store b.store a.masked b.masked (!= ahead 0))
               (and (> ahead 0) (< ahead g.lanes)))
             (may-meet? g (& a) (& b)))
-          (return true)))))
+          (if (and
+            (>= a.across 0)
+            (= a.data b.data)
+            (< b.shift 0)
+            (= b.offset 0)
+            (or a.scattered (and (< a.shift 0) (= a.offset 0))))
+            (unless
+              (held? g a.across)
+              (i64_vec.push-ref! (&mut g.held) a.across))
+            (return true))))))
   false)
+
+;; Whether INSTR may change memory: each one that is not known to leave it alone.
+(define (may-write? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(or (Mov _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (BinOp _ _ _ _ _)
+         (UnOp _ _ _ _) (Phi _ _ _) (Word _ _ _ _) (Load _ _ _)
+         (BoundsCheck _ _ _) (Jump _) (Branch _ _ _))
+      false]
+    [_ true]))
+
+;; Whether a loop that asks for its lanes has an access that no gang has seen. The scalar
+;; loop runs one lane after the other, but every lane of such a gang reads before any of
+;; them stores. These ways lead to the scalar loop with lanes that a gang should run:
+;; - the guard in front of the gangs fails, or too few lanes are left for a gang,
+;; - a check in a gang fails, which first puts back what the gang stored,
+;; - a gang meets the way of `takes-one-way!` that it doesn't run, and puts it back, too.
+;; Each of them is safe because the scalar loop gives the lanes what a gang would:
+;; `reorders?` finds no lane that reads what one before it stores, except for the loads
+;; that `hold-elements!` gives the old element. That holds for the accesses that a gang
+;; has logged, and a gang logs nothing in a block that it doesn't run. So such a block
+;; may have no store or call, and no load if anything in the loop stores. The
+;; give-ups of `scalar-first?` are for loops that may run without gangs, and a gang that
+;; decides an `all` or `any` leaves the loop for good.
+(define (skips-access? [g : (& Gangs)]) : bool
+  (let
+    [loads : bool false]
+    [changes : bool false]
+    [skipped : bool false]
+    (when (= g.loop.gang 0) (return false))
+    (for [block (iterator.range 1 (array-length g.loop.blocks))]
+      (for [i (iterator.range 0 (instr-count g block))]
+        (let
+          [instr : ir.CompilerIrInstr (instr-at g block i)]
+          [skips : bool (= (array-ref g.ways block) 0)]
+          (when
+            (may-write? (& instr))
+            (set! changes true)
+            (when skips (set! skipped true)))
+          (match instr
+            [(Load _ _ _) (when skips (set! loads true))]
+            [_ unit]))))
+    (or skipped (and loads changes))))
 
 ;; --- instructions ----------------------------------------------------------
 (define (ast-op [op : (& ir.CompilerIrBinOp)]) : ast.AstBinOp
@@ -2044,6 +2444,9 @@
                 (uniform! g cast (ir.ir-cast cast narrow count-ty (deref ty))))))
           (set! amount (lanes-of! g (& (Uniform narrow)) ty)))]
       [_
+        (when
+          (folds-pairs? g true)
+          (return (unsupported! g "an extreme of two lanes with a shift each")))
         (set! amount (lanes-of! g count (& count-ty)))
         (when (gave-up? g) (return (Unknown)))
         (let
@@ -2105,6 +2508,133 @@
                     (I64)))))
             offset))])))
 
+;; Whether FACT is the index of each lane from the start of the loop on.
+(define (from-start? [g : (&mut Gangs)] [fact : (& Fact)]) : bool
+  (match fact
+    [(Linear shift offset)
+      (match (& g.loop.start)
+        [(I64 start) (and (< shift 0) (= offset (- 0 start)))]
+        [_
+          (let
+            [var : i64 (fresh-var! g)]
+            [minus : ir.CompilerIrValue
+              (uniform!
+                g
+                var
+                (ir.ir-binop
+                  var
+                  Sub
+                  (I64 0)
+                  (copy-value (& g.loop.start))
+                  (I64)))]
+            (and (= offset 0) (= shift (var-of (& minus)))))])]
+    [_ false]))
+
+;; Whether FACT is the 64-bit lanes AT.
+(define (same-chosen? [fact : (& Fact)] [at : i64]) : bool
+  (match fact
+    [(Lanes lanes _) (= lanes at)]
+    [_ false]))
+
+;; A OP B on 64-bit integers, where OP is a sum or a difference, if it is a number that a
+;; gang has for its lanes or for its first one.
+(define (lane-sum!
+  [g : (&mut Gangs)]
+  [minus : bool]
+  [a : (& Fact)]
+  [b : (& Fact)]
+  [op : (& ir.CompilerIrBinOp)]
+  [dst : i64]) : Fact
+  (match a
+    [(Lane shift offset)
+      (match b
+        [(Uniform y)
+          (match (linear-sum! g shift offset op y dst)
+            [(Linear s o) (Lane s o)]
+            [_ (Unknown)])]
+        [(Base first more)
+          (if (or minus (and (>= shift 0) (>= first 0)))
+            (Unknown)
+            (Linear
+              (if (>= shift 0)
+                shift
+                first)
+              (+ offset more)))]
+        [_ (Unknown)])]
+    [(Linear shift offset)
+      (match b
+        [(Lane s o)
+          (if (and minus (< s 0))
+            (Base shift (- offset o))
+            (Unknown))]
+        [(Linear s o)
+          (if (and minus (= s shift))
+            (Uniform (I64 (- offset o)))
+            (Unknown))]
+        [_ (Unknown)])]
+    [(Base shift offset)
+      (when minus (return (Unknown)))
+      (match b
+        [(Uniform lane) (Picked shift offset lane)]
+        [(Lane s o)
+          (if (and (>= shift 0) (>= s 0))
+            (Unknown)
+            (Linear
+              (if (>= shift 0)
+                shift
+                s)
+              (+ offset o)))]
+        [(or (Lanes _ _) (Extended _ _ _))
+          (Chosen shift offset (lanes-of! g b (& (ast.AstType.I64))))]
+        [_ (Unknown)])]
+    [(Picked shift offset lane)
+      (match b
+        [(Uniform y)
+          (when
+            (and minus (same-value? (& y) (& lane)))
+            (return (Base shift offset)))
+          (match (linear-sum! g shift offset op y dst)
+            [(Linear s o) (Picked s o lane)]
+            [_ (Unknown)])]
+        [_ (Unknown)])]
+    [(Chosen shift offset lanes)
+      (when (and minus (same-chosen? b lanes)) (return (Base shift offset)))
+      (match b
+        [(Uniform y)
+          (match (linear-sum! g shift offset op y dst)
+            [(Linear s o) (Chosen s o lanes)]
+            [_ (Unknown)])]
+        [_ (Unknown)])]
+    [(Uniform x)
+      (if minus
+        (match b
+          [(Base shift offset)
+            (if (and
+              (< shift 0)
+              (= offset 0)
+              (or
+                (same-value? (& x) (& g.loop.end))
+                (same-value? (& (copy-of g (& x))) (& g.loop.end))))
+              (Left)
+              (Unknown))]
+          [_ (Unknown)])
+        (match b
+          [(or (Lane _ _) (Picked _ _ _) (Chosen _ _ _))
+            (lane-sum! g false b a op dst)]
+          [_ (Unknown)]))]
+    [_ (Unknown)]))
+
+;; What the uniform VALUE is a copy of, or itself.
+(define (copy-of [g : (& Gangs)] [value : (& ir.CompilerIrValue)]) : ir.CompilerIrValue
+  (let
+    [at : i64 (uniform-at g (var-of value))]
+    (when
+      (>= at 0)
+      (match (& (array-ref g.uniforms.slots at).instr)
+        [(Mov _ from _) (return (copy-value from))]
+        [_ unit]))
+    (copy-value value)))
+
 ;; The value of FACT, of the narrow type TY, in each lane, from the index on in VALUES.
 (define (each-of! [g : (&mut Gangs)] [fact : (& Fact)] [ty : (& ast.AstType)]) : i64
   (match fact
@@ -2158,6 +2688,9 @@
           (& word))]
       (Mask (value-at g mask)))))
 
+(define (small-literal? [value : (& ir.CompilerIrValue)]) : bool
+  (and (>= (literal-of value -1) 0) (<= (literal-of value -1) offset-limit)))
+
 (define (binary!
   [g : (&mut Gangs)]
   [dst : i64]
@@ -2190,6 +2723,14 @@
                     (>= (literal-of y -1) 0)
                     (< (literal-of y -1) (* 8 (lane-bytes (& ty)))))))
               (return (unsupported! g "a uniform operation that may fault")))
+            (when
+              (and word (small-literal? x) (small-literal? y))
+              (match op
+                [(Add)
+                  (return (Uniform (I64 (+ (literal-of x 0) (literal-of y 0)))))]
+                [(Mul)
+                  (return (Uniform (I64 (* (literal-of x 0) (literal-of y 0)))))]
+                [_ unit]))
             (return
               (Uniform (uniform! g dst (BinOp dst (deref op) x y packed-ty))))]
           [(Linear shift offset)
@@ -2201,6 +2742,23 @@
         (match b
           [(Uniform y)
             (when (and sum word) (return (linear-sum! g shift offset op y dst)))]
+          [_ unit])]
+      [_ unit])
+    (when
+      (and sum word)
+      (let
+        [lane : Fact (lane-sum! g (not plus) a b op dst)]
+        (match (& lane)
+          [(Unknown) unit]
+          [_ (return lane)])))
+    ;; The lane of an index, as scalar lowering numbers it.
+    (match op
+      [(BitAnd)
+        (match b
+          [(Uniform (I64 most))
+            (when
+              (and word (= most (- g.lanes 1)) (from-start? g a))
+              (return (Lane -1 0)))]
           [_ unit])]
       [_ unit])
     (when
@@ -2236,7 +2794,16 @@
             g
             (compare-lanes! g (deref op) x y (& ty))
             (registers g (& ty))))
-        (Lanes (combine-lanes! g op x y (& ty)) ty)))))
+        (let
+          [both : i64 (permuted! g op x y (& ty))]
+          [at : i64
+            (if (>= both 0)
+              both
+              (combine-lanes! g op x y (& ty)))]
+          (when
+            (and sum word (checks-each? g at (& ty)))
+            (note-sum! g at (not plus) a b))
+          (Lanes at ty))))))
 
 ;; The element at INDEX of DATA, which is the same in every lane. The guard compares
 ;; the index, so the load may run before the loop if every iteration makes it.
@@ -2274,7 +2841,7 @@
         [var : i64 (fresh-var! g)]
         (access_vec.push-ref!
           (&mut g.accesses)
-          (Access data (Place Unit 0) true -1 0 false false))
+          (Access data (Place Unit 0) true -1 0 false false -1 false))
         (Uniform (uniform! g var (Load var at (deref ty)))))]))
 
 ;; The elements of DATA at the index AT, lanes of FROM that the gang has compared with
@@ -2292,17 +2859,31 @@
     [(Some _) (return (unsupported! g "a gather in a part of the lanes"))]
     [(No) unit])
   ;; The scalar loop of SSE2 is as fast for smaller elements.
-  (match (& g.loop.backend)
-    [(Sse2)
-      (when
-        (< (lane-bytes ty) 4)
-        (return (unsupported! g "a gather of small elements")))]
-    [_ unit])
+  (when
+    (and (< (lane-bytes ty) 4) (scalar-first? g))
+    (return (unsupported! g "a gather of small elements")))
+  (when
+    (folds-pairs? g true)
+    (return
+      (unsupported! g "an extreme of two lanes that a gather puts together")))
   (set! g.scalar-tail true)
   (mark-used! g data)
   (access_vec.push-ref!
     (&mut g.accesses)
-    (Access data (Place Unit 0) true -1 0 false (not (runs-always? g))))
+    (Access
+      data
+      (Place Unit 0)
+      true
+      -1
+      0
+      false
+      (not (runs-always? g))
+      ;; A loop that asks for its lanes is defined by its gangs, which load before they
+      ;; store.
+      (if (> g.loop.gang 0)
+        g.across
+        -1)
+      true))
   ;; Each lane is checked right in front of its load: many branches in a row are slow.
   (unless
     (and
@@ -2377,6 +2958,114 @@
         (return (gang-access! g old.data old.shift old.offset ty)))))
   (No))
 
+;; Which of the gang's sums the 64-bit lanes AT are, or -1.
+(define (find-sum [g : (& Gangs)] [at : i64]) : i64
+  (for [i (iterator.range 0 g.sums-of-lanes.len)]
+    (when (= (array-ref g.sums-of-lanes.slots i).at at) (return i)))
+  -1)
+
+;; FACT as a sum, or one with lanes at -1.
+(define (sum-of [g : (& Gangs)] [fact : (& Fact)]) : LaneSum
+  (match fact
+    [(Uniform (I64 value)) (LaneSum 0 false -1 value 0 -1 0)]
+    [(Uniform (Var var)) (LaneSum 0 false var 0 0 -1 0)]
+    [(Linear shift offset) (LaneSum 0 true shift offset 1 -1 0)]
+    [(Base shift offset) (LaneSum 0 true shift offset 0 -1 0)]
+    [(Lane shift offset) (LaneSum 0 false shift offset 1 -1 0)]
+    [(Lanes at _)
+      (let
+        [found : i64 (find-sum g at)]
+        (if (>= found 0)
+          (array-ref g.sums-of-lanes.slots found)
+          (LaneSum -1 false -1 0 0 -1 0)))]
+    [_ (LaneSum -1 false -1 0 0 -1 0)]))
+
+;; Note that the 64-bit lanes AT are A plus B, or A less B if MINUS, if that is a sum.
+(define (note-sum!
+  [g : (&mut Gangs)]
+  [at : i64]
+  [minus : bool]
+  [a : (& Fact)]
+  [b : (& Fact)]) : unit
+  (let
+    [x : LaneSum (sum-of g a)]
+    [y : LaneSum (sum-of g b)]
+    (when
+      (or
+        (< x.at 0)
+        (< y.at 0)
+        (and minus (or y.first (>= y.shift 0) (>= y.table 0)))
+        (and x.first y.first)
+        (and (>= x.shift 0) (>= y.shift 0))
+        (and (>= x.table 0) (>= y.table 0)))
+      (return unit))
+    (lane_sum_vec.push-ref!
+      (&mut g.sums-of-lanes)
+      (LaneSum
+        at
+        (or x.first y.first)
+        (if (>= x.shift 0)
+          x.shift
+          y.shift)
+        (if minus
+          (- x.offset y.offset)
+          (+ x.offset y.offset))
+        (if minus
+          (- x.scale y.scale)
+          (+ x.scale y.scale))
+        (if (>= x.table 0)
+          x.table
+          y.table)
+        (+ x.from y.from)))))
+
+;; Lane LANE of SUM.
+(define (lane-of-sum! [g : (&mut Gangs)] [sum : LaneSum] [lane : i64]) : ir.CompilerIrValue
+  (let
+    [word : ast.AstType (I64)]
+    [offset : i64 (+ sum.offset (* sum.scale lane))]
+    [value : ir.CompilerIrValue
+      (cond
+        [sum.first (base-value! g sum.shift offset)]
+        [(< sum.shift 0) (I64 offset)]
+        [(= offset 0) (use! g (Var sum.shift))]
+        [else (scalar! g Add (use! g (Var sum.shift)) (I64 offset))])]
+    (when (< sum.table 0) (return value))
+    ;; `load-by-lane!` has found the guard to hold as many elements.
+    (match (checked.buffer-access
+      (Var sum.table)
+      (+ sum.from g.lanes)
+      (+ sum.from lane)
+      1
+      (No)
+      8)
+      [(No)
+        (give-up! g "an access that the guard does not hold")
+        value]
+      [(Some access)
+        (let
+          [address : i64 (fresh-var! g)]
+          [element : i64 (fresh-var! g)]
+          [gep : ir.CompilerIrInstr
+            (Gep
+              address
+              (deref (checked.access-data (& access)))
+              (deref (checked.access-first (& access)))
+              (ir.ir-type-pack-ref (& word)))]
+          [more
+            : ir.CompilerIrValue
+            ;; A few stay in registers all through the loop.
+            (if (<= g.lanes 4)
+              (let
+                [from : ir.CompilerIrValue (uniform! g address gep)]
+                (use! g (uniform! g element (Load element from word))))
+              (begin
+                (emit! g gep)
+                (emit! g (Load element (Var address) word))
+                (Var element)))]
+          (if (= (literal-of (& value) -1) 0)
+            more
+            (scalar! g Add value more)))])))
+
 (define (index-lanes! [g : (&mut Gangs)] [at : i64] [from : (& ast.AstType)]) : Scalars
   (for [i (iterator.range 0 g.scalars.len)]
     (let
@@ -2385,24 +3074,29 @@
         (and (= old.index at) (ast.ast-type-eq? old.ty (deref from)))
         (return old))))
   (let
-    [indexes : Scalars (Scalars at (deref from) Unit -1 (No))]
+    [indexes : Scalars (Scalars at (deref from) Unit -1 (No) -1)]
     (when
       (>= (lane-bytes from) g.bytes)
       (when
-        (checks-each? g from)
+        (checks-each? g at from)
         (match (loaded-elements! g at from)
           [(Some access)
             (set! g.scalar-tail true)
             (set! indexes.elements (Some access))
             (return indexes)]
-          [(No) unit]))
-      ;; The scalar loop of SSE2 is faster than two lanes that go through memory.
-      (match (& g.loop.backend)
-        [(Sse2)
-          (when
-            (= (lane-bytes from) 8)
-            (give-up! g "an index of 64 bits that the gang computes"))]
-        [_ unit])
+          [(No) unit])
+        (when
+          (ir.ir-type-ref-int64? from)
+          (set! indexes.sum (find-sum g at))
+          (when (>= indexes.sum 0) (set! g.scalar-tail true) (return indexes))))
+      ;; The scalar loop of SSE2 is faster than two lanes that go through memory, unless it
+      ;; has to find their number and store them.
+      (when
+        (and
+          (= (lane-bytes from) 8)
+          (scalar-first? g)
+          (or (= g.loop.gang 0) (reduces? g)))
+        (give-up! g "an index of 64 bits that the gang computes"))
       (set! indexes.buffer (to-buffer! g at from)))
     (scalars_vec.push-ref! (&mut g.scalars) indexes)
     indexes))
@@ -2411,6 +3105,9 @@
 ;; than there are registers.
 (define (index-lane! [g : (&mut Gangs)] [indexes : (& Scalars)] [lane : i64]) : ir.CompilerIrValue
   (when (>= indexes.lanes 0) (return (value-at g (+ indexes.lanes lane))))
+  (when
+    (>= indexes.sum 0)
+    (return (lane-of-sum! g (array-ref g.sums-of-lanes.slots indexes.sum) lane)))
   (let
     [value : ir.CompilerIrValue
       (match (& indexes.elements)
@@ -2480,9 +3177,257 @@
         (add-value! g into)))
     first))
 
+;; The elements of an array of `bool`, as a mask.
+(define (load-flags!
+  [g : (&mut Gangs)]
+  [data : i64]
+  [shift : i64]
+  [offset : i64]) : Fact
+  (let
+    [ty : ast.AstType (U8)]
+    [zero : Fact (Uniform (I64 0))]
+    (when
+      (> g.bytes 1)
+      (return (unsupported! g "a flag narrower than the gang's lanes")))
+    (match (load-element! g data shift offset (& ty))
+      [(Lanes at _)
+        (let
+          [mask : i64
+            (compare-lanes! g Ne at (lanes-of! g (& zero) (& ty)) (& ty))]
+          (Mask (value-at g mask)))]
+      [_ (Unknown)])))
+
+;; Whether the guard or the gang has compared the uniform number LANE with how many lanes
+;; a gang has.
+(define (checked-pick? [g : (& Gangs)] [lane : (& ir.CompilerIrValue)]) : bool
+  (match lane
+    [(I64 n) (when (and (>= n 0) (< n g.lanes)) (return true))]
+    [_ unit])
+  (for [i (iterator.range 0 g.checks.len)]
+    (let
+      [check : Check (array-ref g.checks.slots i)]
+      (when
+        (and
+          check.uniform
+          (= (literal-of (& check.length) -1) g.lanes)
+          (same-value? (& check.index) lane))
+        (return true))))
+  false)
+
+;; Record a load of the gang's elements that reads them in another order, into ACROSS.
+(define (add-across!
+  [g : (&mut Gangs)]
+  [data : i64]
+  [shift : i64]
+  [offset : i64]) : unit
+  (access_vec.push-ref!
+    (&mut g.accesses)
+    (Access
+      data
+      (Place Unit 0)
+      true
+      shift
+      offset
+      false
+      (not (runs-always? g))
+      g.across
+      false)))
+
+;; The element of one lane, in all of them.
+(define (load-picked!
+  [g : (&mut Gangs)]
+  [data : i64]
+  [shift : i64]
+  [offset : i64]
+  [lane : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]) : Fact
+  (unless
+    (checked-pick? g (& lane))
+    (return (unsupported! g "a lane without a check")))
+  (when
+    (< (lane-bytes ty) g.bytes)
+    (return (unsupported! g "a pick narrower than the gang's lanes")))
+  (add-across! g data shift offset)
+  (match (gang-access! g data shift offset ty)
+    [(No) (unsupported! g "an access that the guard does not hold")]
+    [(Some gang)
+      (let
+        [at : i64 (fresh-var! g)]
+        (emit!
+          g
+          (ir.ir-binop
+            at
+            Add
+            (deref (checked.access-first (& gang)))
+            (use! g lane)
+            (I64)))
+        (let
+          [one : checked.CheckedAccess
+            (checked.check-lane!
+              (deref (checked.access-data (& gang)))
+              (Var at)
+              (lane-bytes ty))]
+          [value : ir.CompilerIrValue
+            (load-one-lane!
+              g
+              (checked.access-data (& one))
+              (deref (checked.access-first (& one)))
+              ty)]
+          (Lanes (same-lanes! g value ty) (deref ty))))]))
+
+;; The register FROM of TY with its lanes in the order that the 64-bit registers CHOSEN
+;; name, which the gang has compared with how many it has.
+(define (permute!
+  [g : (&mut Gangs)]
+  [from : i64]
+  [chosen : i64]
+  [ty : (& ast.AstType)]) : i64
+  (let
+    [var : i64 (fresh-var! g)]
+    [at : i64 g.values.len]
+    (emit!
+      g
+      (ir.ir-instr-vector-shuffle
+        var
+        (value-at g from)
+        (value-at g chosen)
+        (if (= (registers g (& (ast.AstType.I64))) 2)
+          (Some (value-at g (+ chosen 1)))
+          (No))
+        Unit
+        g.lanes
+        (deref ty)))
+    (add-value! g (Var var))
+    (permuted_vec.push-ref! (&mut g.permuted) (Permuted at from chosen))
+    at))
+
+;; A OP B, where OP is no compare, if both are lanes in the same new order: it is enough to
+;; put the result in that order. -1 if they are not.
+(define (permuted!
+  [g : (&mut Gangs)]
+  [op : (& ir.CompilerIrBinOp)]
+  [a : i64]
+  [b : i64]
+  [ty : (& ast.AstType)]) : i64
+  (for [i (iterator.range 0 g.permuted.len)]
+    (for [j (iterator.range 0 g.permuted.len)]
+      (let
+        [x : Permuted (array-ref g.permuted.slots i)]
+        [y : Permuted (array-ref g.permuted.slots j)]
+        (when
+          (and (= x.at a) (= y.at b) (= x.chosen y.chosen))
+          (return
+            (permute! g (combine-lanes! g op x.from y.from ty) x.chosen ty))))))
+  -1)
+
+;; The element of the lane that each lane names in the 64-bit registers LANES.
+(define (load-chosen!
+  [g : (&mut Gangs)]
+  [data : i64]
+  [shift : i64]
+  [offset : i64]
+  [lanes : i64]
+  [ty : (& ast.AstType)]) : Fact
+  (let
+    [known : bool false]
+    [permutes : bool
+      (match (& g.loop.backend)
+        [(Sse2) false]
+        [_ (and (= (lane-bytes ty) g.bytes) (>= g.bytes 4))])]
+    (for [i (iterator.range 0 g.chosen.len)]
+      (when (= (array-ref g.chosen.slots i) lanes) (set! known true)))
+    (unless known (return (unsupported! g "a lane without a check")))
+    (when
+      (or (< (lane-bytes ty) g.bytes) (< (lane-bytes ty) 4))
+      (return (unsupported! g "a shuffle narrower than the gang's lanes")))
+    (add-across! g data shift offset)
+    (if permutes
+      (match (load-element! g data shift offset ty)
+        [(Lanes at _) (Lanes (permute! g at lanes ty) (deref ty))]
+        [_ (Unknown)])
+      (match (gang-access! g data shift offset ty)
+        [(No) (unsupported! g "an access that the guard does not hold")]
+        [(Some gang)
+          ;; Each lane is read from memory on its own.
+          (when
+            (folds-pairs? g false)
+            (return (unsupported! g "a fold of two lanes in another order")))
+          (let
+            [first : i64 (fresh-var! g)]
+            [from : ast.AstType (I64)]
+            (set! g.scalar-tail true)
+            (emit!
+              g
+              (Gep
+                first
+                (deref (checked.access-data (& gang)))
+                (deref (checked.access-first (& gang)))
+                (ir.ir-type-pack-ref ty)))
+            (let
+              [indexes : Scalars (index-lanes! g lanes (& from))]
+              [none : EachCheck (EachCheck Unit -1 -1)]
+              (Lanes (insert-lanes! g first (& none) (& indexes) ty) (deref ty))))]))))
+
+;; The elements of DATA from OFFSET on, one for each lane. They are the same in every gang.
+(define (load-by-lane!
+  [g : (&mut Gangs)]
+  [data : i64]
+  [offset : i64]
+  [ty : (& ast.AstType)]) : Fact
+  (let
+    [last : ir.CompilerIrValue (I64 (+ offset (- g.lanes 1)))]
+    (unless
+      (checked-element? g data (& last) -1 0)
+      (return (unsupported! g "an access without a check"))))
+  (when
+    (< (lane-bytes ty) g.bytes)
+    (return (unsupported! g "elements narrower than the gang's lanes")))
+  (access_vec.push-ref!
+    (&mut g.accesses)
+    (Access data (Place Unit 0) true -1 0 false false -1 false))
+  (let
+    [lanes : i64 (register-lanes g ty)]
+    [first : i64 g.values.len]
+    (for [part (iterator.range 0 (registers g ty))]
+      ;; The guard holds the last of the OFFSET + LANES elements.
+      (match (checked.buffer-access
+        (Var data)
+        (+ offset g.lanes)
+        (+ offset (* part lanes))
+        lanes
+        (No)
+        (lane-bytes ty))
+        [(No)
+          (return (unsupported! g "an access that the guard does not hold"))]
+        [(Some access)
+          (let
+            [var : i64 (fresh-var! g)]
+            (add-value!
+              g
+              (use!
+                g
+                (uniform!
+                  g
+                  var
+                  (ir.ir-vector-load
+                    var
+                    (deref (checked.access-data (& access)))
+                    (deref (checked.access-first (& access)))
+                    lanes
+                    (deref ty))))))]))
+    (when
+      (ir.ir-type-ref-int64? ty)
+      (lane_sum_vec.push-ref!
+        (&mut g.sums-of-lanes)
+        (LaneSum first false -1 0 0 data offset)))
+    (Lanes first (deref ty))))
+
 (define (load! [g : (&mut Gangs)] [address : (& Fact)] [ty : (& ast.AstType)]) : Fact
   (match address
-    [(Element data shift offset) (load-element! g data shift offset ty)]
+    [(Element data shift offset)
+      (if (bool-type? ty)
+        (load-flags! g data shift offset)
+        (load-element! g data shift offset ty))]
     [(One data index bytes)
       (if (= bytes (lane-bytes ty))
         (load-one! g data index ty)
@@ -2496,8 +3441,20 @@
           (return (unsupported! g "a load from a place with no known home")))
         (access_vec.push-ref!
           (&mut g.accesses)
-          (Access -1 place true -1 0 false false))
+          (Access -1 place true -1 0 false false -1 false))
         (Uniform (uniform! g var (Load var at (deref ty)))))]
+    [(PickedElement data shift offset lane bytes)
+      (if (= bytes (lane-bytes ty))
+        (load-picked! g data shift offset lane ty)
+        (unsupported! g "a load of another width"))]
+    [(ChosenElement data shift offset lanes bytes)
+      (if (= bytes (lane-bytes ty))
+        (load-chosen! g data shift offset lanes ty)
+        (unsupported! g "a load of another width"))]
+    [(LaneElement data offset bytes)
+      (if (= bytes (lane-bytes ty))
+        (load-by-lane! g data offset ty)
+        (unsupported! g "a load of another width"))]
     [(Scattered data at from bytes)
       (if (= bytes (lane-bytes ty))
         (load-scattered! g data at (& from) ty)
@@ -2542,13 +3499,31 @@
               (if (>= data 0)
                 (One data n bytes)
                 (Uniform (uniform! g var (Gep var at n ty))))))]
-        [(Linear shift offset)
+        [(or (Linear shift offset) (Base shift offset) (Picked shift offset _)
+             (Chosen shift offset _))
           (let
-            [data : i64
-              (array-at! g (& at) (ir.ir-type-unpack ty) (& Unit) shift offset)]
+            [element : ast.AstType (element-lanes (& (ir.ir-type-unpack ty)))]
+            [bytes : i64 (lane-bytes (& element))]
+            [data : i64 (array-at! g (& at) element (& Unit) shift offset)]
             (if (< data 0)
               (unsupported! g "an element of another width")
-              (Element data shift offset)))]
+              (match index
+                [(Base _ _) (PickedElement data shift offset (I64 0) bytes)]
+                [(Picked _ _ lane) (PickedElement data shift offset lane bytes)]
+                [(Chosen _ _ lanes)
+                  (ChosenElement data shift offset lanes bytes)]
+                [_ (Element data shift offset)])))]
+        [(Lane -1 offset)
+          (let
+            [element : ast.AstType (element-lanes (& (ir.ir-type-unpack ty)))]
+            [last : ir.CompilerIrValue (I64 (+ offset (- g.lanes 1)))]
+            [data : i64
+              (if (data-pointer? g (& at))
+                (var-of (& at))
+                (fixed-array! g (& at) element true (& last) -1 0))]
+            (if (< data 0)
+              (unsupported! g "an element of another width")
+              (LaneElement data offset (lane-bytes (& element)))))]
         [_
           (match (scattered index)
             [(Some lanes from)
@@ -2608,6 +3583,18 @@
               [at : i64 (lanes-of! g value (& a))]
               (cast-lanes! g at (& a) (& b)))]
           [else (unsupported! g "a cast of the index")])]
+      [(Lane shift offset)
+        (cond
+          [words (Lane shift offset)]
+          [(and integers (< shift 0) (>= (lane-bytes (& b)) g.bytes))
+            (Lanes (lanes-of! g value (& b)) b)]
+          [integers (cast-lanes! g (lanes-of! g value (& a)) (& a) (& b))]
+          [else (unsupported! g "a cast of a lane")])]
+      [(or (Base _ _) (Picked _ _ _) (Chosen _ _ _))
+        (cond
+          [words (deref value)]
+          [integers (cast-lanes! g (lanes-of! g value (& a)) (& a) (& b))]
+          [else (unsupported! g "a cast of an index")])]
       [(or (Lanes at _) (Each at _))
         (if (or integers (ast.ast-type-eq? a b))
           (cast-lanes! g at (& a) (& b))
@@ -2799,9 +3786,14 @@
     (match cond
       [(Uniform _) unit]
       [_
-        (match (& g.loop.backend)
-          [(Sse2) (give-up! g "a gather that a condition of each lane guards")]
-          [_ unit])])
+        (when
+          (scalar-first? g)
+          (give-up! g "a gather that a condition of each lane guards"))])
+    ;; The scalar loop would do the gangs before this one in its group again. After a
+    ;; check that fails it does so too, but then it ends in a trap.
+    (when
+      (> (array-length g.sums) 0)
+      (give-up! g "a fold that a gang leaves without a trap"))
     (when (gave-up? g) (return true))
     (let
       [test : ir.CompilerIrValue
@@ -2872,6 +3864,7 @@
     [(Gep dst base index ty)
       (set-fact! g dst (gep! g (& (fact-of g base)) (& (fact-of g index)) ty))]
     [(Load dst address ty)
+      (set! g.across dst)
       (set-fact! g dst (load! g (& (fact-of g address)) ty))]
     [(Word dst value index ty)
       (set-fact!
@@ -2912,6 +3905,346 @@
       (give-up! g "an instruction with no lanes")
       unit]))
 
+;; --- folds -----------------------------------------------------------------
+;; A sum of integers and an extreme stay in registers from gang to gang, since their
+;; order does not matter. A sum of floats adds each gang to the accumulator, and `all`
+;; and `any` have one bit for it.
+(define (folds-in-registers? [fold : (& Fold)]) : bool
+  (match fold.op
+    [(or (All) (Any)) false]
+    [_ (lane-integer? (& fold.ty))]))
+
+;; SUM = OP(SUM, LANES).
+(define (fold-lanes!
+  [g : (&mut Gangs)]
+  [fold : (& Fold)]
+  [sum : i64]
+  [lanes : ir.CompilerIrValue]) : unit
+  (let
+    [count : i64 (register-lanes g (& fold.ty))]
+    [compare : ir.CompilerIrBinOp
+      (match fold.op
+        [(Min) (Lt)]
+        [_ (Gt)])]
+    (match fold.op
+      [(Sum)
+        (emit!
+          g
+          (ir.ir-instr-vector-bin-op
+            sum
+            Add
+            (Var sum)
+            lanes
+            count
+            (deref (& fold.ty))))]
+      [_
+        (let
+          [mask : i64 (fresh-var! g)]
+          (emit!
+            g
+            (ir.ir-instr-vector-compare
+              mask
+              compare
+              lanes
+              (Var sum)
+              count
+              (deref (& fold.ty))))
+          (emit!
+            g
+            (ir.ir-instr-select
+              sum
+              (Var mask)
+              lanes
+              (Var sum)
+              count
+              (deref (& fold.ty)))))])))
+
+(define (reduce-op [op : (& ast.AstReduceOp)]) : ir.CompilerIrVectorReduceOp
+  (match op
+    [(Min) (Min)]
+    [(Max) (Max)]
+    [_ (Sum)]))
+
+;; ACC = OP(ACC, VALUE) for one value.
+(define (fold-one!
+  [g : (&mut Gangs)]
+  [fold : (& Fold)]
+  [op : ir.CompilerIrBinOp]
+  [value : i64]) : unit
+  (let
+    [next : i64 (fresh-var! g)]
+    (emit!
+      g
+      (ir.ir-binop next op (Var fold.acc) (Var value) (deref (& fold.ty))))
+    (emit! g (Mov fold.acc (Var next) (deref (& fold.ty))))))
+
+;; Fold the values of the open gang, at the end of its body.
+(define (fold-gang! [g : (&mut Gangs)] [fold : (& Fold)]) : unit
+  (let
+    [fact : Fact (fact-of g (& (ir.CompilerIrValue.Var fold.value)))]
+    (if (bool-type? (& fold.ty))
+      ;; A gang that decides the result ends the loop.
+      (let
+        [mask : ir.CompilerIrValue (mask-of! g (& fact))]
+        [bit : i64 (fresh-var! g)]
+        [next : i64 (fresh-label! g "foreach_gang_undecided")]
+        (match fold.op
+          [(All)
+            (emit! g (MaskReduce bit All mask g.lanes))
+            (end-block! g (Branch (Var bit) next g.folded) next)]
+          [_
+            (emit! g (MaskReduce bit Any mask g.lanes))
+            (end-block! g (Branch (Var bit) g.folded next) next)]))
+      (let
+        [at : i64 (lanes-of! g (& fact) (& fold.ty))]
+        [count : i64 (registers g (& fold.ty))]
+        (when (gave-up? g) (return unit))
+        (for [i (iterator.range 0 count)]
+          (if (folds-in-registers? fold)
+            (fold-lanes!
+              g
+              fold
+              (array-ref g.sums (+ (* (% g.part fold-sums) count) i))
+              (value-at g (+ at i)))
+            (let
+              [sum : i64 (fresh-var! g)]
+              (emit!
+                g
+                (ir.ir-vector-reduce
+                  sum
+                  (Sum)
+                  (value-at g (+ at i))
+                  (register-lanes g (& fold.ty))
+                  (deref (& fold.ty))))
+              (fold-one! g fold Add sum))))))))
+
+;; Fold what the gangs of the groups found into the registers of the first one, which the
+;; single gangs go on with.
+(define (join-sums! [g : (&mut Gangs)] [fold : (& Fold)]) : unit
+  (let
+    [count : i64 (registers g (& fold.ty))]
+    (for [i (iterator.range count (array-length g.sums))]
+      (fold-lanes!
+        g
+        fold
+        (array-ref g.sums (% i count))
+        (Var (array-ref g.sums i))))))
+
+;; Put what the gangs found in the accumulator.
+(define (finish-fold! [g : (&mut Gangs)] [fold : (& Fold)]) : unit
+  (match fold.op
+    [(All)
+      (emit! g (Mov fold.acc (Bool false) (Bool)))
+      (return unit)]
+    [(Any)
+      (emit! g (Mov fold.acc (Bool true) (Bool)))
+      (return unit)]
+    [_ unit])
+  (let
+    [first : i64 (array-ref g.sums 0)]
+    [all : i64 (fresh-var! g)]
+    (for [i (iterator.range 1 (registers g (& fold.ty)))]
+      (fold-lanes! g fold first (Var (array-ref g.sums i))))
+    (emit!
+      g
+      (ir.ir-vector-reduce
+        all
+        (reduce-op (& fold.op))
+        (Var first)
+        (register-lanes g (& fold.ty))
+        (deref (& fold.ty))))
+    (match fold.op
+      [(Sum) (fold-one! g fold Add all)]
+      ;; The lanes of an extreme start at the accumulator.
+      [_ (emit! g (Mov fold.acc (Var all) (deref (& fold.ty))))])))
+
+;; --- elements of other lanes ------------------------------------------------
+(define (held? [g : (& Gangs)] [dst : i64]) : bool
+  (for [i (iterator.range 0 g.held.len)]
+    (when (= (array-ref g.held.slots i) dst) (return true)))
+  false)
+
+(define (scalar!
+  [g : (&mut Gangs)]
+  [op : ir.CompilerIrBinOp]
+  [a : ir.CompilerIrValue]
+  [b : ir.CompilerIrValue]) : ir.CompilerIrValue
+  (let
+    [var : i64 (fresh-var! g)]
+    (emit! g (ir.ir-binop var op a b (I64)))
+    (Var var)))
+
+;; The lane that runs INDEX.
+(define (lane-number! [g : (&mut Gangs)] [index : ir.CompilerIrValue]) : ir.CompilerIrValue
+  (let
+    [run : ir.CompilerIrValue
+      (scalar! g Sub index (copy-value (& g.loop.start)))]
+    (scalar! g BitAnd run (I64 (- g.lanes 1)))))
+
+;; The scalar loop runs the lanes of a gang one by one, and a lane that stores an element
+;; changes it for the next ones, which the gang read before. So the store of BLOCKS keeps
+;; the old element and the gang's first index, for its lane, and the loads in HELD take
+;; what is kept if it is of their gang. OUT gets what runs before the loop. BLOCKS call
+;; the helpers that the gangs take in. False if a helper has one of the loads, or if the
+;; loop and its helpers write more than the one store of BLOCKS.
+(define (hold-elements!
+  [g : (&mut Gangs)]
+  [blocks : (&mut (__tl_dyn-array ir.CompilerIrBlock))]
+  [count : i64]
+  [out : (&mut ir.CompilerIrInstrBuilder)]) : bool
+  (let
+    [word : ast.AstType (I64)]
+    [elem : ast.AstType (I64)]
+    [writes : i64 0]
+    [stores : i64 0]
+    [loads : i64 0]
+    [olds : ir.CompilerIrValue Unit]
+    [firsts : ir.CompilerIrValue Unit]
+    [index : ir.CompilerIrValue (Var g.loop.index)]
+    [emitted : ir.CompilerIrInstrBuilder
+      (replace! g.body (ir.compiler-ir-instr-builder-new))]
+    ;; The store of BLOCKS is among the writes of the loop with its helpers.
+    (for [block (iterator.range 0 (array-length g.loop.blocks))]
+      (for [i (iterator.range 0 (instr-count g block))]
+        (when (may-write? (& (instr-at g block i))) (+= writes 1))))
+    (for [b (iterator.range 0 count)]
+      (match (& (array-ref (deref blocks) b))
+        [(Block _ instrs)
+          (let
+            [addresses : key_map.Map (key_map.new)]
+            (for [i (iterator.range 0 instrs.len)]
+              (match (& (array-ref instrs.slots i))
+                [(StorePtr _ _ ty)
+                  (+= stores 1)
+                  (set! elem ty)]
+                [(Gep dst _ at _)
+                  (key_map.insert-ref! (&mut addresses) dst (var-of (& at)))]
+                [(Load dst address _)
+                  (when
+                    (and
+                      (held? g dst)
+                      (>=
+                        (key_map.get-value-or
+                          (& addresses)
+                          (var-of (& address))
+                          -1)
+                        0))
+                    (+= loads 1))]
+                [_ unit])))]))
+    (when
+      (or (!= writes 1) (!= stores 1) (!= loads g.held.len))
+      (set! g.body emitted)
+      (return false))
+    (set! olds (buffer! g (& elem)))
+    (set! firsts (buffer! g (& word)))
+    ;; No gang starts there.
+    (let
+      [none : i64 (fresh-var! g)]
+      (emit!
+        g
+        (ir.ir-binop none Sub (copy-value (& g.loop.start)) (I64 1) (I64)))
+      (for [lane (iterator.range 0 g.lanes)]
+        (store-one-lane! g (& firsts) lane (Var none) (& word))))
+    (let
+      [before : ir.CompilerIrInstrBuilder
+        (replace! g.body (ir.compiler-ir-instr-builder-new))]
+      (for [i (iterator.range 0 before.len)]
+        (ir.compiler-ir-instr-builder-push!
+          out
+          (owned_view.compiler-owned-element-view (& before.slots) i))))
+    (for [b (iterator.range 0 count)]
+      (match (& (array-ref (deref blocks) b))
+        [(Block label instrs)
+          (let
+            [addresses : key_map.Map (key_map.new)]
+            (for [i (iterator.range 0 instrs.len)]
+              (let
+                [instr : ir.CompilerIrInstr
+                  (owned_view.compiler-owned-element-view (& instrs.slots) i)]
+                (match (& instr)
+                  [(StorePtr address _ ty)
+                    (let
+                      [old : i64 (fresh-var! g)]
+                      [lane : ir.CompilerIrValue (lane-number! g index)]
+                      (emit! g (Load old (copy-value (& address)) ty))
+                      (let
+                        [first : ir.CompilerIrValue
+                          (scalar! g Sub (copy-value (& index)) lane)]
+                        (store-at!
+                          g
+                          (& olds)
+                          (copy-value (& lane))
+                          (Var old)
+                          (& ty))
+                        (store-at! g (& firsts) lane first (& word))))
+                    (emit! g instr)]
+                  [(Load dst address ty)
+                    (if (held? g dst)
+                      (let
+                        [now : i64 (fresh-var! g)]
+                        [same : i64 (fresh-var! g)]
+                        [own : ir.CompilerIrValue
+                          (lane-number! g (copy-value (& index)))]
+                        [first : ir.CompilerIrValue
+                          (scalar! g Sub (copy-value (& index)) own)]
+                        [from : ir.CompilerIrValue
+                          (Var
+                            (key_map.get-value-or
+                              (& addresses)
+                              (var-of (& address))
+                              -1))]
+                        [lane : ir.CompilerIrValue
+                          (lane-number! g (copy-value (& from)))]
+                        [home : ir.CompilerIrValue
+                          (scalar! g Sub from (copy-value (& lane)))]
+                        [near : i64 (fresh-var! g)]
+                        [held : i64 (fresh-var! g)]
+                        (emit! g (Load now (copy-value (& address)) ty))
+                        (let
+                          [old : ir.CompilerIrValue
+                            (load-one-lane!
+                              g
+                              (& olds)
+                              (copy-value (& lane))
+                              (& ty))]
+                          [kept : ir.CompilerIrValue
+                            (load-one-lane! g (& firsts) lane (& word))]
+                          ;; The element is of this gang, and its lane has stored.
+                          (emit!
+                            g
+                            (ir.ir-binop
+                              near
+                              Eq
+                              home
+                              (copy-value (& first))
+                              (I64)))
+                          (emit! g (ir.ir-binop held Eq kept first (I64)))
+                          (emit!
+                            g
+                            (ir.ir-binop same And (Var near) (Var held) (Bool)))
+                          (emit!
+                            g
+                            (ir.ir-instr-select
+                              dst
+                              (Var same)
+                              old
+                              (Var now)
+                              0
+                              ty))))
+                      (emit! g instr))]
+                  [(Gep dst _ at _)
+                    (key_map.insert-ref! (&mut addresses) dst (var-of (& at)))
+                    (emit! g instr)]
+                  [_ (emit! g instr)])))
+            (set!
+              (array-ref (deref blocks) b)
+              (ir.CompilerIrBlock.Block
+                label
+                (ir.compiler-ir-instr-builder-to-seq
+                  (replace! g.body (ir.compiler-ir-instr-builder-new))))))]))
+    (set! g.body emitted)
+    true))
+
 ;; --- the loop --------------------------------------------------------------
 ;; One gang of the body, run by the lanes of ENTRY.
 (define (gang-body! [g : (&mut Gangs)] [entry : ir.CompilerIrMaybeValue]) : unit
@@ -2919,12 +4252,21 @@
   (set! g.loads (loaded_vec.new))
   (set! g.lane-checks (lane_check_vec.new))
   (set! g.waiting.index -1)
+  (set! g.chosen (i64_vec.new))
   (set! g.scalars (scalars_vec.new))
   (set! g.computed (computed_vec.new))
   (set! g.computed-keys (key_map.new))
   (set! g.saved (ir.compiler-ir-instr-builder-new))
   (for [block (iterator.range 1 (array-length g.loop.blocks))]
     (set! g.block block)
+    (match (& g.loop.fold)
+      [(Some fold)
+        (when
+          (= block (- (array-length g.loop.blocks) 1))
+          (check-waiting! g)
+          (fold-gang! g fold)
+          (return unit))]
+      [(No) unit])
     (when
       (enter-block! g entry)
       (for [i (iterator.range 0 (instr-count g block))]
@@ -2943,6 +4285,26 @@
   (spmd_gang.compiler-spmd-native-lanes
     (copy-backend (& loop.backend))
     (numeric.compiler-spmd-numeric-lane (deref ty))))
+
+;; The type whose lanes fill the gangs of a fold: its own, or for `bool` the narrowest
+;; that the loop loads.
+(define (fold-lane-type [g : (& Gangs)] [fold : (& Fold)]) : ast.AstType
+  (let
+    [result : ast.AstType (I64)]
+    (unless (bool-type? (& fold.ty)) (return (deref (& fold.ty))))
+    (for [block (iterator.range 1 (array-length g.loop.blocks))]
+      (for [i (iterator.range 0 (instr-count g block))]
+        (match (instr-at g block i)
+          [(Load _ _ ty)
+            (let
+              [lanes : ast.AstType (element-lanes (& ty))]
+              (when
+                (and
+                  (> (lane-bytes (& lanes)) 0)
+                  (< (lane-bytes (& lanes)) (lane-bytes (& result))))
+                (set! result lanes)))]
+          [_ unit])))
+    result))
 
 ;; Count the definitions of each variable, fill GATHERS, and take the gang's width from the
 ;; first store. An index is COMPUTED if it is more than a sum with the loop's own index,
@@ -2990,8 +4352,22 @@
                 (= g.lanes 0)
                 (set! g.bytes (lane-bytes ty))
                 (set! g.lanes (native-lanes (& g.loop) (& ty))))]
-            [(Branch _ _ _) (set! g.masked true)]
+            ;; The last block may leave the loop, which masks nothing.
+            [(Branch _ _ _) (when (< block (- count 1)) (set! g.masked true))]
             [_ unit]))))
+    (match (& g.loop.fold)
+      [(Some fold)
+        (let
+          [ty : ast.AstType (fold-lane-type g fold)]
+          (set! g.bytes (lane-bytes (& ty)))
+          (set! g.lanes (native-lanes (& g.loop) (& ty))))]
+      [(No) unit])
+    (when
+      (> g.loop.gang 0)
+      (set! g.lanes g.loop.gang)
+      (set!
+        g.bytes
+        (/ (* 8 (native-lanes (& g.loop) (& (ast.AstType.I64)))) g.lanes)))
     (for [step (iterator.range 1 count)]
       (let
         [block : i64 (- count step)]
@@ -3013,6 +4389,24 @@
                 (set! first (array-ref g.gathers to))))))
         (set! (array-ref g.gathers block) first)))
     (when (<= g.lanes 1) (give-up! g "no store that sets the gang's width"))))
+
+;; How many registers of their own the gangs of a group have to fold into.
+(define fold-sums : i64
+  4)
+
+;; How many gangs a group has. Those of SSE2 are so small that a loop with little in it
+;; spends as much on its index as on them.
+(define (group-size [g : (& Gangs)]) : i64
+  (let
+    [count : i64 0]
+    (for [block (iterator.range 1 (- (array-length g.loop.blocks) 1))]
+      (+= count (instr-count g block)))
+    (match (& g.loop.backend)
+      [(Sse2)
+        (if (and (<= count 8) (not (folds-pairs? g true)))
+          32
+          fold-sums)]
+      [_ fold-sums])))
 
 ;; End the open block: NEXT is the index LANES further on, and BODY follows if that FITS
 ;; below STOP, else REST, which opens.
@@ -3461,6 +4855,11 @@
         (value_vec.new)
         (lane_check_vec.new)
         (LaneCheck Unit -1 (I64) -1)
+        (i64_vec.new)
+        -1
+        (i64_vec.new)
+        (lane_sum_vec.new)
+        (permuted_vec.new)
         (scalars_vec.new)
         (computed_vec.new)
         (key_map.new)
@@ -3483,7 +4882,11 @@
         false
         0
         vars
-        labels)]
+        labels
+        -1
+        (__tl_make-array i64 0)
+        1
+        0)]
     (unless
       (order-blocks! (&mut g))
       (return (Unsupported "control flow with a loop or an exit")))
@@ -3508,19 +4911,74 @@
       [rest : i64 scalar]
       [next : i64 (fresh-var! (&mut g))]
       [fits : i64 (fresh-var! (&mut g))]
+      [group : i64 1]
+      [wide : i64 (fresh-var! (&mut g))]
+      [wide-fits : i64 (fresh-var! (&mut g))]
+      [wide-header : i64 (fresh-label! (&mut g) "foreach_group_header")]
+      [wide-body : i64 -1]
+      [joined : i64 -1]
+      [wide-blocks : i64 0]
       ;; A loop that gangs leave from inside tests again at its end, in a block of its own,
       ;; which saves a jump back for each gang. The optimizer turns and unrolls the others.
       [latch : i64 header]
+      [wide-latch : i64 wide-header]
+      (match (& g.loop.fold)
+        [(Some fold)
+          (set! masks? false)
+          (set! g.folded (fresh-label! (&mut g) "foreach_gang_fold"))
+          (when
+            (folds-in-registers? fold)
+            (set! group (group-size (& g)))
+            (set!
+              g.sums
+              (__tl_make-array i64 (* fold-sums (registers (& g) (& fold.ty)))))
+            (for [i (iterator.range 0 (array-length g.sums))]
+              (set! (array-ref g.sums i) (fresh-var! (&mut g))))
+            (set! rest g.folded))]
+        [(No) unit])
+      (when
+        (> group 1)
+        (set! g.copies group)
+        (set! joined (fresh-label! (&mut g) "foreach_group_joined"))
+        (set!
+          g.guards
+          (checked.guarded-arrays-widen (& g.guards) (* group g.lanes)))
+        (set! g.label (fresh-label! (&mut g) "foreach_group_body"))
+        (set! wide-body g.label)
+        (for [part (iterator.range 0 group)]
+          (set! g.part part)
+          (gang-body! (&mut g) (No))
+          (when (gave-up? (& g)) (return (Unsupported g.why))))
+        (emit! (&mut g) (Mov index (Var wide) (I64)))
+        (when
+          (> g.blocks.len 0)
+          (set! wide-latch (fresh-label! (&mut g) "foreach_group_next")))
+        (end-block! (&mut g) (Jump wide-latch) header)
+        (set! wide-blocks g.blocks.len)
+        (set! g.copies 1)
+        (set! g.part 0)
+        (set! g.guards (checked.guarded-arrays-widen (& g.guards) g.lanes)))
       (set! g.label body)
       (gang-body! (&mut g) (No))
       (when (gave-up? (& g)) (return (Unsupported g.why)))
       (when g.scalar-tail (set! masks? false))
       (when
-        (reorders? (& g))
+        (reorders? (&mut g))
         (return (Unsupported "accesses that a gang would reorder")))
+      (when
+        (skips-access? (& g))
+        (return (Unsupported "accesses in a way that no gang runs")))
+      ;; SSE2 stores some of the lanes one by one, which costs more than to run them so.
+      ;; The scalar loop can, unless it would read what a lane before has stored.
+      (match (& g.loop.backend)
+        [(Sse2)
+          (when
+            (and g.masked (> g.loop.gang 0) (= g.held.len 0))
+            (return (Unsupported "a condition of each lane")))]
+        [_ unit])
       (emit! (&mut g) (Mov index (Var next) (I64)))
       (when
-        (> g.blocks.len 0)
+        (> g.blocks.len wide-blocks)
         (set! latch (fresh-label! (&mut g) "foreach_gang_next")))
       (end-block! (&mut g) (Jump latch) header)
       (let
@@ -3547,10 +5005,28 @@
         (when
           (not (near-literal? (& end)))
           (require! (&mut g) (&mut guard) Le end (I64 index-limit) (I64)))
-        (require! (&mut g) (&mut guard) Lt start end (I64))
+        (if (folds-pairs? (& g) true)
+          ;; The scalar loop has an extreme of a few elements before the gangs start.
+          (let
+            [some : ir.CompilerIrValue
+              (guard-value! (&mut g) (&mut guard) Sub end (I64 31) (I64))]
+            (require! (&mut g) (&mut guard) Lt start some (I64)))
+          (require! (&mut g) (&mut guard) Lt start end (I64)))
         (let
           [stop : ir.CompilerIrValue (check-arrays! (&mut g) (&mut guard))]
           [entry : ir.CompilerIrInstrBuilder guard.out]
+          (when
+            (and
+              (> g.held.len 0)
+              (not
+                (hold-elements!
+                  (&mut g)
+                  (&mut scalar-blocks)
+                  scalar-count
+                  (&mut entry))))
+            (return
+              (Unsupported
+                "elements of other lanes that a helper reads or stores")))
           (ir.compiler-ir-instr-builder-push!
             (&mut entry)
             (Branch guard.ok ready scalar))
@@ -3572,9 +5048,77 @@
             [gangs : ir.CompilerIrBlockBuilder
               (replace! g.blocks (ir.compiler-ir-block-builder-new))]
             (set! g.label ready)
-            (end-block! (&mut g) (Jump header) header)
+            (match (& g.loop.fold)
+              [(Some fold)
+                (for [i (iterator.range 0 (array-length g.sums))]
+                  (emit!
+                    (&mut g)
+                    (Splat
+                      (array-ref g.sums i)
+                      (match fold.op
+                        [(Sum) (I64 0)]
+                        [_ (Var fold.acc)])
+                      (register-lanes (& g) (& fold.ty))
+                      (deref (& fold.ty)))))]
+              [(No) unit])
+            (if (= group 1)
+              (end-block! (&mut g) (Jump header) header)
+              (begin
+                ;; Gangs that no group ran before need no join.
+                (if (= wide-latch wide-header)
+                  (begin
+                    (let
+                      [first : i64 (fresh-var! (&mut g))]
+                      [first-fits : i64 (fresh-var! (&mut g))]
+                      (gang-test!
+                        (&mut g)
+                        (* group g.lanes)
+                        stop
+                        first
+                        first-fits
+                        wide-header
+                        header))
+                    (set! g.label wide-header)
+                    (gang-test!
+                      (&mut g)
+                      (* group g.lanes)
+                      stop
+                      wide
+                      wide-fits
+                      wide-body
+                      joined))
+                  (begin
+                    (end-block! (&mut g) (Jump wide-header) wide-header)
+                    (gang-test!
+                      (&mut g)
+                      (* group g.lanes)
+                      stop
+                      wide
+                      wide-fits
+                      wide-body
+                      header)))
+                (for [i (iterator.range 0 wide-blocks)]
+                  (ir.compiler-ir-block-builder-push!
+                    (&mut g.blocks)
+                    (owned_view.compiler-owned-element-view (& gangs.slots) i)))
+                (when
+                  (!= wide-latch wide-header)
+                  (set! g.label wide-latch)
+                  (gang-test!
+                    (&mut g)
+                    (* group g.lanes)
+                    stop
+                    wide
+                    wide-fits
+                    wide-body
+                    joined))
+                (set! g.label joined)
+                (match (& g.loop.fold)
+                  [(Some fold) (join-sums! (&mut g) fold)]
+                  [(No) unit])
+                (end-block! (&mut g) (Jump header) header)))
             (gang-test! (&mut g) g.lanes stop next fits body rest)
-            (for [i (iterator.range 0 full)]
+            (for [i (iterator.range wide-blocks full)]
               (ir.compiler-ir-block-builder-push!
                 (&mut g.blocks)
                 (owned_view.compiler-owned-element-view (& gangs.slots) i)))
@@ -3592,6 +5136,21 @@
                 (ir.compiler-ir-block-builder-push!
                   (&mut g.blocks)
                   (owned_view.compiler-owned-element-view (& gangs.slots) i))))
+            (match (& g.loop.fold)
+              [(Some fold)
+                (when
+                  (or (> (array-length g.sums) 0) (bool-type? (& fold.ty)))
+                  (when (= (array-length g.sums) 0) (set! g.label g.folded))
+                  (finish-fold! (&mut g) fold)
+                  ;; A gang that decided an `all` or `any` is the last one.
+                  (end-block!
+                    (&mut g)
+                    (Jump
+                      (if (bool-type? (& fold.ty))
+                        exit
+                        scalar))
+                    scalar))]
+              [(No) unit])
             (for [i (iterator.range 0 g.restores.len)]
               (ir.compiler-ir-block-builder-push!
                 (&mut g.blocks)

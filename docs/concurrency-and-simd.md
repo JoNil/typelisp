@@ -60,9 +60,10 @@ data-parallel lowering inside one task. `compile`, `run`, and `build` accept
 - `(program-index)` and `(program-count)` are lane identity forms inside
   SPMD scopes; programs using them intentionally observe backend gang
   width.
-- AVX2 and AVX-512 lower eligible numeric `spmd-shuffle` values/selectors to
-  native dword/qword permutations. Ordered selector checks and gang-preserving
-  tails retain the scalar bounds-trap contract.
+- AVX2 and AVX-512 lower eligible numeric `spmd-shuffle` values/selectors in
+  `foreach` maps and reductions to native dword/qword permutations. Ordered
+  selector checks and gang-preserving tails retain the scalar bounds-trap
+  contract.
 - `defdispatch` declares one logical function with scalar/AVX2/AVX-512
   variants; ordinary calls resolve once per process via the CPUID/XGETBV
   checks exposed by `stdlib/cpu.tl` (AVX-512 dispatch requires F+BW+DQ and OS

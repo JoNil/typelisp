@@ -43,14 +43,21 @@
   (:cold) : unit
   (foreach ([i : i64 0 n]) (forward a i)))
 
-;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; With `--cfg call` a loop has a `while`, so that it calls its helper. Without it the loop
 ;; takes in the helper's code.
 (define (add-here [a : (&mut (__tl_dyn-array i64))] [n : i64])
   (:cold) : unit
   (foreach
     ([i : i64 0 n])
     (let
-      [_ (cfg call (program-index) 0)]
+      [_
+        (cfg
+          call
+          (begin
+            (while (< (program-index) 0)
+              unit)
+            (program-index))
+          0)]
       (add-at a i (array-ref a i)))))
 
 (define (check [n : i64]) : bool

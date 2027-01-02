@@ -1,0 +1,27 @@
+# Elements of `bool` arrays run in gangs of bytes, and give what the scalar loop does.
+target -
+
+case flag-array-lanes
+source tests/spmd/flag_array_lanes.tl
+do link-run
+opt 0 2
+mode scalar sse2 avx2 avx512
+exit 42
+in stderr
+empty
+
+case flag-array-lanes-shape
+source tests/spmd/flag_array_lanes.tl
+opt 2
+mode sse2 avx2 avx512
+in fn _tl_flag_array_lanes_all_set
+contains foreach_gang_undecided
+if-mode sse2
+contains pcmpeqb
+end-if
+if-mode avx2
+match vpcmpeqb [^,]*, %ymm
+end-if
+if-mode avx512
+match vpcmpu?b [$]4, [^,]*, %zmm
+end-if

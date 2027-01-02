@@ -27,7 +27,6 @@
 
 (defenum CompilerSpmdNumericContext
   (DirectMap)
-  (FusedReduction)
   (MaskedControl)
   (InlineHelper)
   (PrivateHelper))
@@ -164,8 +163,7 @@
       (if (compiler-spmd-numeric-integer-lane? source)
         (match context
           [(or (DirectMap) (InlineHelper)) (MaskedPlannerExpansion)]
-          [(or (MaskedControl) (PrivateHelper)) (CheckedActiveLaneExpansion)]
-          [(FusedReduction) (Unsupported)])
+          [(or (MaskedControl) (PrivateHelper)) (CheckedActiveLaneExpansion)])
         (Unsupported))]
     [(or (BitAnd) (BitOr) (BitXor))
       (if (compiler-spmd-numeric-integer-lane? source)
@@ -235,7 +233,7 @@
 (define (compiler-spmd-numeric-conversion-replan-context?
   [context : CompilerSpmdNumericContext]) : bool
   (match context
-    [(or (DirectMap) (FusedReduction) (InlineHelper)) true]
+    [(or (DirectMap) (InlineHelper)) true]
     [(or (MaskedControl) (PrivateHelper)) false]))
 
 (define (compiler-spmd-numeric-conversion-decision
@@ -309,7 +307,6 @@
   [context : CompilerSpmdNumericContext]) : String
   (match context
     [(DirectMap) "direct map"]
-    [(FusedReduction) "map-fused reduction"]
     [(MaskedControl) "masked control"]
     [(InlineHelper) "inline helper"]
     [(PrivateHelper) "private helper"]))
@@ -380,9 +377,8 @@
   (define (compiler-spmd-numeric-context-at [index : i64]) : CompilerSpmdNumericContext
     (match index
       [0 (DirectMap)]
-      [1 (FusedReduction)]
-      [2 (MaskedControl)]
-      [3 (InlineHelper)]
+      [1 (MaskedControl)]
+      [2 (InlineHelper)]
       [_ (PrivateHelper)])))
 
 (cfg
@@ -429,7 +425,7 @@
         (let
           [backend : CompilerSpmdNumericBackend
             (compiler-spmd-numeric-backend-at backend-index)]
-          (for [context-index (iterator.range 0 5)]
+          (for [context-index (iterator.range 0 4)]
             (let
               [context : CompilerSpmdNumericContext
                 (compiler-spmd-numeric-context-at context-index)]
@@ -467,10 +463,10 @@
                         (+= supported-casts 1)
                         unit)))))))))
       (and
-        (= binary-rows 3600)
-        (= cast-rows 2000)
-        (= supported-binary 2674)
-        (= supported-casts 986)
+        (= binary-rows 2880)
+        (= cast-rows 1600)
+        (= supported-binary 2152)
+        (= supported-casts 744)
         (match (compiler-spmd-numeric-binary-decision
           (I8)
           (I8)

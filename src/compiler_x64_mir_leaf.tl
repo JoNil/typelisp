@@ -1714,7 +1714,9 @@
           [(Some v)
             (and (var-val? v vars) (= (elem-bytes (elem-of (& p.ty))) 4))]
           [(No) (= (elem-bytes (elem-of (& p.ty))) 8)])
-        (gp-arg-ok? (& p.active-lanes) vars))]
+        (match (& p.active-lanes)
+          [(Unit) true]
+          [_ (gp-arg-ok? (& p.active-lanes) vars)]))]
     [(VectorConvert p)
       (let
         [from : i64 (elem-of (& p.from))]
@@ -14856,16 +14858,24 @@
     [halves? : bool (< (vec-op-row t vop-gt e) 0)]
     (cond
       [(and (not halves?) (not unsigned?)) (vop3! b t vop-gt e d s1 s2)]
+      ;; The high half of a lane has the answer: `hi1 > hi2`, and for equal ones the
+      ;; borrow that the low halves of `s2 - s1` leave there.
+      [(not unsigned?)
+        (vop3! b t vop-sub e 0 s2 s1)
+        (vop3! b t vop-eq el-i32 1 s1 s2)
+        (vop3! b t vop-and e 0 0 1)
+        (vop3! b t vop-gt el-i32 1 s1 s2)
+        (vop3! b t vop-or e 1 1 0)
+        (vshuf! b d 1 245)]
       [else
-        ;; The compares are signed: flip the sign bits of unsigned lanes, and
-        ;; those of low halves.
-        (cond
-          [(not halves?) (vec-sign-bit! b t e 0)]
-          [unsigned? (vec-sign-bit! b t el-i32 0)]
-          [else
-            (vop3! b t vop-eq el-i32 0 0 0)
-            (vshi! b t vop-shr-i e 0 0 63)
-            (vshi! b t vop-shl-i e 0 0 31)])
+        ;; The compares are signed: flip the sign bits.
+        (vec-sign-bit!
+          b
+          t
+          (if halves?
+            el-i32
+            e)
+          0)
         (vop3! b t vop-xor e 1 s2 0)
         (vop3! b t vop-xor e 0 s1 0)
         (vop3! b t vop-gt (pick halves? el-i32 e) d 0 1)
@@ -16648,19 +16658,28 @@
         [z? : bool (>= p.lane half)]
         [first? : bool (= p.lane 0)]
         [elems : i64 (load-ptr! b ctx pi (& p.base) ctx.s2)]
-        [literal : opt64.Option (const-val (resolve-val ctx (& p.index)))]
+        [size : i64 (elem-bytes (elem-of (& p.ty)))]
+        ;; A constant index is a part of the address.
+        [fixed : i64
+          (match (const-val (resolve-val ctx (& p.index)))
+            [(Some k)
+              (if (and (>= k 0) (<= k 268435455))
+                (* k size)
+                -1)]
+            [(None) -1])]
         [index : i64
-          (match literal
-            [(Some _) no-reg]
-            [(None) (load-ptr! b ctx pi (& p.index) ctx.s1)])]
-        [scale : i64 (pick (= index no-reg) 0 (pick dword? 2 3))]
-        [disp : i64
-          (match literal
-            [(Some n) (* n (elem-bytes (elem-of (& p.ty))))]
-            [(None) 0])]
+          (if (>= fixed 0)
+            no-reg
+            (load-ptr! b ctx pi (& p.index) ctx.s1))]
+        [from : MirAddr
+          (if (>= fixed 0)
+            (MirAddr true false elems no-reg 0 fixed)
+            (MirAddr true false elems index (pick dword? 2 3) 0))]
         [into : i64 (pick first? 0 (vin! b ctx ins (& p.into)))]
         [x : i64 (pick first? d 1)]
-        (when (or (< d 0) (< elems 0) (< index 0) (< into 0)) (return false))
+        (when
+          (or (< d 0) (< elems 0) (and (< fixed 0) (< index 0)) (< into 0))
+          (return false))
         (when
           (= ctx.vw 16)
           (vec-gather-sse!
@@ -16670,7 +16689,7 @@
             into
             p.lane
             dword?
-            (MirAddr true false elems index scale disp))
+            from)
           (return true))
         (vec-mem!
           b
@@ -16680,7 +16699,7 @@
             [else (pick dword? vf.vpbroadcastd vf.vpbroadcastq)])
           x
           0
-          (MirAddr true false elems index scale disp))
+          from)
         (cond
           [first? unit]
           [z?
@@ -16716,7 +16735,8 @@
     [_ false]))
 
 ;; Abort unless every selector of the shuffle `ins` names an active lane. An
-;; inactive lane's selector is zero.
+;; inactive lane's selector is zero. With `Unit` for the active lanes, the code in front
+;; of it has compared the selectors.
 (define (shuffle-check!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -16727,6 +16747,9 @@
   [ii : i64]) : bool
   (match ins
     [(VectorShuffle p)
+      (match (& p.active-lanes)
+        [(Unit) (return true)]
+        [_ unit])
       (let
         [r : i64 ctx.s1]
         [z? : bool (= ctx.vw 64)]
@@ -16905,13 +16928,18 @@
   (match (& (array-ref instrs.slots ii))
     [(Phi _ _ _) (+ ii 1)]
     ;; A branch on lanes right after they are tested takes the flags. With no
-    ;; free register the test borrows %rax: the load that restores it keeps them.
+    ;; free register the test uses the one of its result, which only the branch
+    ;; reads, or borrows %rax: the load that restores it keeps them.
     [(MaskReduce d _ src _)
       (let
         [ins : (& c ir.CompilerIrInstr) (& (array-ref instrs.slots ii))]
         [next : i64 (+ ii 1)]
+        [scratch : i64
+          (if (and (< ctx.s1 0) (gp-reg? (array-ref ctx.regs d)))
+            (array-ref ctx.regs d)
+            ctx.s1)]
         [borrow? : bool
-          (and (< ctx.s1 0) (not (ty-vk? (vec-of (& ctx.tys) src))))]
+          (and (< scratch 0) (not (ty-vk? (vec-of (& ctx.tys) src))))]
         (when
           (and
             (< next instrs.len)
@@ -16927,7 +16955,7 @@
                   (when borrow? (rsp-store-r! b r-rax ctx.emerg-off))
                   (let
                     [cc : i64
-                      (vec-mask-flags! b ctx ins (pick borrow? r-rax ctx.s1))]
+                      (vec-mask-flags! b ctx ins (pick borrow? r-rax scratch))]
                     (when borrow? (rsp-load! b r-rax ctx.emerg-off))
                     (when (or (< tb 0) (< fb 0) (< cc 0)) (return -1))
                     (return

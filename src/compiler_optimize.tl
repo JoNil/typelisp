@@ -5217,6 +5217,11 @@
          (PredicatedLoad _) (GatherLoad _))
       true]
     [(BinOp _ op _ rhs ty) (not (opt-dce-binop-traps? op rhs ty))]
+    ;; Without a count to compare with, a selector that is out of range can't trap.
+    [(VectorShuffle p)
+      (match p.active-lanes
+        [Unit true]
+        [_ false])]
     [_ false]))
 
 (define (opt-dce-step!

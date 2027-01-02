@@ -205,11 +205,9 @@
   (RegionHidden i64)
   (ArenaRestoreHidden i64)
   (SpmdReduceAccumulator)
-  (SpmdReduceEnd)
   (SpmdReduceValue)
   (SpmdReduceCurrent)
   (SpmdReduceStart)
-  (SpmdReduceUniform)
   (SpmdScanAccumulator)
   (SpmdScanEnd)
   (SpmdScanValue)
@@ -1194,11 +1192,6 @@
         handle
         7
         0)]
-    [(SpmdReduceEnd)
-      (intern-structural-session-lower-private-identity-for-components
-        handle
-        8
-        0)]
     [(SpmdReduceValue)
       (intern-structural-session-lower-private-identity-for-components
         handle
@@ -1213,11 +1206,6 @@
       (intern-structural-session-lower-private-identity-for-components
         handle
         11
-        0)]
-    [(SpmdReduceUniform)
-      (intern-structural-session-lower-private-identity-for-components
-        handle
-        12
         0)]
     [(SpmdScanAccumulator)
       (intern-structural-session-lower-private-identity-for-components
@@ -1307,10 +1295,6 @@
               (if (= component 0)
                 (Some SpmdReduceAccumulator)
                 No)]
-            [(= role 8)
-              (if (= component 0)
-                (Some SpmdReduceEnd)
-                No)]
             [(= role 9)
               (if (= component 0)
                 (Some SpmdReduceValue)
@@ -1322,10 +1306,6 @@
             [(= role 11)
               (if (= component 0)
                 (Some SpmdReduceStart)
-                No)]
-            [(= role 12)
-              (if (= component 0)
-                (Some SpmdReduceUniform)
                 No)]
             [(= role 13)
               (if (= component 0)
