@@ -1,0 +1,102 @@
+# A qualified generic call whose arity is wrong explains when an own global of
+# the same name as the import alias has a field with the called name (#12955).
+do none
+target -
+opt -
+
+case alias-global-field-note
+file dep.tl
+(define (pick [comptime T : type] [value : T]) : T value)
+end-file
+file main.tl
+(import dep as shadow)
+(defstruct Own
+  (pick i64))
+(define shadow : Own
+  (Own 1))
+(define (main) : i64
+  (shadow.pick))
+end-file
+file callable.tl
+(import dep as shadow)
+(defstruct Own
+  (pick (-> i64)))
+(define shadow : Own
+  (Own (lambda () : i64 2)))
+(define (main) : i64
+  (shadow.pick))
+end-file
+step default-prebuilt
+run compile "{{dir}}/main.tl" --target {{host-target}} -o "{{dir}}/main.s"
+exit 1
+stderr contains error[E0701]: specialize: arity mismatch: shadow.pick expected 2 arguments, got 0 arguments
+stderr contains note: `shadow` is the import alias here, not the own global `shadow`, which has a field `pick`; rename the alias or the global to reach the field
+step source-stdlib
+run compile "{{dir}}/main.tl" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" -o "{{dir}}/main-source.s"
+exit 1
+stderr contains error[E0701]: specialize: arity mismatch: shadow.pick expected 2 arguments, got 0 arguments
+stderr contains note: `shadow` is the import alias here, not the own global `shadow`, which has a field `pick`; rename the alias or the global to reach the field
+step callable-field-default
+run compile "{{dir}}/callable.tl" --target {{host-target}} -o "{{dir}}/callable.s"
+exit 1
+stderr contains error[E0701]: specialize: arity mismatch: shadow.pick expected 2 arguments, got 0 arguments
+stderr contains note: `shadow` is the import alias here, not the own global `shadow`, which has a field `pick`; rename the alias or the global to reach the field
+step callable-field-source
+run compile "{{dir}}/callable.tl" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" -o "{{dir}}/callable-source.s"
+exit 1
+stderr contains error[E0701]: specialize: arity mismatch: shadow.pick expected 2 arguments, got 0 arguments
+stderr contains note: `shadow` is the import alias here, not the own global `shadow`, which has a field `pick`; rename the alias or the global to reach the field
+
+case alias-collision-absent-cases
+file dep.tl
+(define (pick [comptime T : type] [value : T]) : T value)
+end-file
+file field-absent.tl
+(import dep as shadow)
+(defstruct Own
+  (other i64))
+(define shadow : Own
+  (Own 1))
+(define (main) : i64
+  (shadow.pick))
+end-file
+file ordinary-import.tl
+(import dep as shadow)
+(define (main) : i64
+  (shadow.pick))
+end-file
+file local-shadow.tl
+(import dep as shadow)
+(defstruct Own
+  (pick i64))
+(define shadow : Own
+  (Own 1))
+(define (main) : i64
+  (let
+    [shadow : Own (Own 2)]
+    shadow.pick))
+end-file
+step field-absent-default
+run compile "{{dir}}/field-absent.tl" --target {{host-target}} -o "{{dir}}/field-absent.s"
+exit 1
+stderr contains error[E0701]: specialize: arity mismatch: shadow.pick expected 2 arguments, got 0 arguments
+stderr not-contains is the import alias here
+step field-absent-source
+run compile "{{dir}}/field-absent.tl" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" -o "{{dir}}/field-absent-source.s"
+exit 1
+stderr contains error[E0701]: specialize: arity mismatch: shadow.pick expected 2 arguments, got 0 arguments
+stderr not-contains is the import alias here
+step ordinary-import-default
+run compile "{{dir}}/ordinary-import.tl" --target {{host-target}} -o "{{dir}}/ordinary-import.s"
+exit 1
+stderr contains error[E0701]: specialize: arity mismatch: shadow.pick expected 2 arguments, got 0 arguments
+stderr not-contains is the import alias here
+step ordinary-import-source
+run compile "{{dir}}/ordinary-import.tl" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" -o "{{dir}}/ordinary-import-source.s"
+exit 1
+stderr contains error[E0701]: specialize: arity mismatch: shadow.pick expected 2 arguments, got 0 arguments
+stderr not-contains is the import alias here
+step local-shadow
+run compile "{{dir}}/local-shadow.tl" --target {{host-target}} -o "{{dir}}/local-shadow.s"
+exit 0
+stderr empty
