@@ -1,0 +1,4 @@
+# A result nobody reads keeps off the registers of live values (#13536).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+regalloc_dead_result|all|0,1,2,s|tests/integration/regalloc_dead_result.tl|42|3 3 3 3 3 3 13\n|-|stdlib/io.tl|-
