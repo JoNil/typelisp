@@ -176,10 +176,24 @@ exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{
 exit 0
 stderr empty
 
+case format-conformance-debug-deque
+source tests/format_conformance/runtime/debug-deque.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-deque.tl" "{{root}}/tests/format_conformance/runtime/debug-deque.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
 case format-conformance-debug-deque-cleanup-element
 source tests/diagnostics/format/debug-deque-cleanup-element.tl
 each source embedded
 exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/diagnostics/format/debug-deque-cleanup-element.tl" "{{root}}/tests/diagnostics/format/debug-deque-cleanup-element.expected" compile-fail none "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-debug-derive-aggregates
+source tests/format_conformance/runtime/debug-derive-aggregates.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-derive-aggregates.tl" "{{root}}/tests/format_conformance/runtime/debug-derive-aggregates.expected" runtime-success String "{{each}}"
 exit 0
 stderr empty
 
@@ -250,6 +264,13 @@ case format-conformance-debug-upper-hex
 source tests/format_conformance/runtime/debug-upper-hex.tl
 each source embedded
 exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-upper-hex.tl" "{{root}}/tests/format_conformance/runtime/debug-upper-hex.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-debug-vector
+source tests/format_conformance/runtime/debug-vector.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-vector.tl" "{{root}}/tests/format_conformance/runtime/debug-vector.expected" runtime-success String "{{each}}"
 exit 0
 stderr empty
 

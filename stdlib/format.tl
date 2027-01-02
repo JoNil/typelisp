@@ -2170,35 +2170,89 @@
         "debug"
         (comptime.module-value-type "stdlib.format" "debug-hook-tail"))]
     [hook : comptime.Expr (comptime.expr-int 0)]
+    [status : i64 0]
     [module : String (type-nominal-module T)]
+    [nominal : String (type-nominal-name T)]
     [length : i64 (__tl_string_length module)]
-    [generated : bool false]
+    [generated : i64 0]
+    [viewer : String ""]
+    (match (comptime.expr-list-nth info 0)
+      [(comptime.Expr.Int found) (set! status found)]
+      [_ unit])
     (if (= (comptime.expr-list-length info) 2)
       (set! hook (comptime.expr-list-nth info 1))
       unit)
-    ;; A generated `hashmap.Map` / `set.Set` has no hook; its Debug is
-    ;; rendered on demand.
-    (if (= (comptime.expr-list-length info) 1)
-      (match (type-nominal-name T)
+    ;; Generated collections have no owner hook; render them on demand unless
+    ;; an explicit `stdlib.debug.derive` registration for `T` is in scope.
+    (if (if (= (comptime.expr-list-length info) 1)
+      (= status 0)
+      false)
+      (match nominal
         ["Map"
           (if (> length 25)
-            (set!
-              generated
-              (string.eq
-                (comptime.string-slice module 0 25)
-                "stdlib.hashmap.generated."))
+            (if (string.eq
+              (comptime.string-slice module 0 25)
+              "stdlib.hashmap.generated.")
+              (set! generated 1)
+              unit)
             unit)]
         ["Set"
           (if (> length 21)
-            (set!
-              generated
-              (string.eq
-                (comptime.string-slice module 0 21)
-                "stdlib.set.generated."))
+            (if (string.eq
+              (comptime.string-slice module 0 21)
+              "stdlib.set.generated.")
+              (set! generated 1)
+              unit)
+            unit)]
+        ["Vec"
+          (if (if (> length 24)
+            (if (string.eq
+              (comptime.string-slice module 0 24)
+              "stdlib.vector.generated.")
+              (if (comptime.module-value?
+                (comptime.string-append "stdlib.debug.generated." (type-key T))
+                "debug-root")
+                false
+                (comptime.module-value? module "view"))
+              false)
+            false)
+            (begin
+              (set! generated 2)
+              (set! viewer "view"))
+            unit)]
+        ["IntoIter"
+          (if (if (> length 24)
+            (if (string.eq
+              (comptime.string-slice module 0 24)
+              "stdlib.vector.generated.")
+              (if (comptime.module-value?
+                (comptime.string-append "stdlib.debug.generated." (type-key T))
+                "debug-root")
+                false
+                (comptime.module-value? module "into-view"))
+              false)
+            false)
+            (begin
+              (set! generated 2)
+              (set! viewer "into-view"))
+            unit)]
+        ["Deque"
+          (if (if (> length 29)
+            (if (string.eq
+              (comptime.string-slice module 0 29)
+              "stdlib.queue.deque.generated.")
+              (if (comptime.module-value?
+                (comptime.string-append "stdlib.debug.generated." (type-key T))
+                "debug-root")
+                false
+                (comptime.module-value? module "physical-index-from"))
+              false)
+            false)
+            (set! generated 3)
             unit)]
         [_ unit])
       unit)
-    (if generated
+    (if (= generated 1)
       `(let
         [result
           (stdlib.format.debug-unordered!
@@ -2207,13 +2261,169 @@
             ,formatter
             ,context)]
         (stdlib.format.debug-note-result! ,formatter result))
-      `(stdlib.format.debug-owner-dispatch!
-        ,(comptime.type-expr T)
-        ,(comptime.expr-list-nth info 0)
-        ,hook
-        ,value
-        ,formatter
-        ,context))))
+      (if (if (= generated 2)
+        true
+        (= generated 3))
+        (let
+          [element-type : comptime.Expr T]
+          (if (= generated 2)
+            (set!
+              element-type
+              (array-element-type
+                (comptime.reference-element-type
+                  (function-return-type
+                    (comptime.module-value-type module viewer)))))
+            (let
+              [field : i64 0]
+              [fields : i64 (struct-field-count T)]
+              (while (< field fields)
+                (if (string.eq (struct-field-name T field) "slots")
+                  (set!
+                    element-type
+                    (array-element-type (struct-field-type T field)))
+                  unit)
+                (set! field (+ field 1)))))
+          (let
+            [element-kind : String (type-kind element-type)]
+            [unsupported? : bool
+              (match element-kind
+                ["function" true]
+                ["c-function" true]
+                ["invalidate" true]
+                ["never" true]
+                [_ false])]
+            (if unsupported?
+              (comptime.comptime-error
+                (comptime.string-append
+                  "format: Debug is not implemented for "
+                  (comptime.string-append
+                    (type-key T)
+                    (comptime.string-append
+                      "[index]: unsupported kind "
+                      element-kind))))
+              (let
+                [collection-name : String
+                  (comptime.syntax-name-fresh "__tl_debug_seq_collection")]
+                [collection-var : comptime.Expr
+                  (comptime.expr-var collection-name)]
+                [builder-name : String
+                  (comptime.syntax-name-fresh "__tl_debug_seq_builder")]
+                [builder-var : comptime.Expr (comptime.expr-var builder-name)]
+                [state-name : String
+                  (comptime.syntax-name-fresh "__tl_debug_seq_state")]
+                [state-var : comptime.Expr (comptime.expr-var state-name)]
+                [index-name : String
+                  (comptime.syntax-name-fresh "__tl_debug_seq_index")]
+                [index-var : comptime.Expr (comptime.expr-var index-name)]
+                [count-name : String
+                  (comptime.syntax-name-fresh "__tl_debug_seq_count")]
+                [count-var : comptime.Expr (comptime.expr-var count-name)]
+                [items-name : String
+                  (comptime.syntax-name-fresh "__tl_debug_seq_items")]
+                [items-var : comptime.Expr (comptime.expr-var items-name)]
+                [head-name : String
+                  (comptime.syntax-name-fresh "__tl_debug_seq_head")]
+                [head-var : comptime.Expr (comptime.expr-var head-name)]
+                [cap-name : String
+                  (comptime.syntax-name-fresh "__tl_debug_seq_cap")]
+                [cap-var : comptime.Expr (comptime.expr-var cap-name)]
+                [result-name : String
+                  (comptime.syntax-name-fresh "__tl_debug_seq_result")]
+                [result-var : comptime.Expr (comptime.expr-var result-name)]
+                [slot-expr : comptime.Expr
+                  (if (= generated 2)
+                    `(array-ref ,items-var ,index-var)
+                    `(array-ref
+                      (__tl-project-field-name ,collection-var "slots")
+                      (,(comptime.module-value-expr
+                          module
+                          "physical-index-from")
+                        ,head-var
+                        ,cap-var
+                        ,index-var)))]
+                [resolved-type : comptime.Expr
+                  (if (string.eq element-kind "mut-ref")
+                    (comptime.expr-call
+                      (comptime.expr-var "&")
+                      (comptime.expr-list-cons
+                        (comptime.type-expr
+                          (comptime.reference-element-type element-type))
+                        (comptime.expr-list-empty)))
+                    (comptime.type-expr element-type))]
+                [resolved-expr : comptime.Expr
+                  (if (string.eq element-kind "mut-ref")
+                    `(& (deref ,slot-expr))
+                    slot-expr)]
+                [entry-expr : comptime.Expr
+                  `(stdlib.format.debug-builder-render!
+                    (&mut (deref ,state-var))
+                    0
+                    unit
+                    stdlib.format.debug-render-resolved!
+                    ,resolved-type
+                    ,resolved-expr)]
+                [loop-expr : comptime.Expr
+                  (comptime.expr-let-scope
+                    state-name
+                    `(&mut (__tl-project-field-name ,builder-var "state"))
+                    `(while (if (< ,index-var ,count-var)
+                      (stdlib.format.debug-formatter-ready?
+                        (__tl-project-field-name ,state-var "formatter"))
+                      false)
+                      ,entry-expr
+                      (set! ,index-var (+ ,index-var 1))))]
+                [finish-expr : comptime.Expr
+                  (comptime.expr-let-scope
+                    result-name
+                    `(stdlib.format.debug-list-finish ,builder-var)
+                    `(stdlib.format.debug-note-result! ,formatter ,result-var))]
+                [sequence-body : comptime.Expr
+                  `(begin
+                    ,loop-expr
+                    ,finish-expr)]
+                [scoped : comptime.Expr
+                  (if (= generated 2)
+                    (comptime.expr-let-scope
+                      builder-name
+                      `(stdlib.format.debug-list ,formatter ,context)
+                      (comptime.expr-let-scope
+                        items-name
+                        `(,(comptime.module-value-expr module viewer)
+                          ,collection-var)
+                        (comptime.expr-let-scope
+                          index-name
+                          `(cast 0 : i64)
+                          (comptime.expr-let-scope
+                            count-name
+                            `(array-length ,items-var)
+                            sequence-body))))
+                    (comptime.expr-let-scope
+                      builder-name
+                      `(stdlib.format.debug-list ,formatter ,context)
+                      (comptime.expr-let-scope
+                        index-name
+                        `(cast 0 : i64)
+                        (comptime.expr-let-scope
+                          count-name
+                          `(__tl-project-field-name ,collection-var "len")
+                          (comptime.expr-let-scope
+                            head-name
+                            `(__tl-project-field-name ,collection-var "head")
+                            (comptime.expr-let-scope
+                              cap-name
+                              `(array-length
+                                (__tl-project-field-name
+                                  ,collection-var
+                                  "slots"))
+                              sequence-body))))))]
+                (comptime.expr-shared-let-scope collection-name value scoped)))))
+        `(stdlib.format.debug-owner-dispatch!
+          ,(comptime.type-expr T)
+          ,(comptime.expr-list-nth info 0)
+          ,hook
+          ,value
+          ,formatter
+          ,context)))))
 
 ;: Render a generated `hashmap.Map` or `set.Set` on demand, at its first Debug
 ;: use, history-independently. Bucket order depends on capacity and
@@ -7165,17 +7375,383 @@
                       (comptime.comptime-error
                         "format: internal retained binding is malformed")])
                   (set! binding-index (- binding-index 1)))
-                ;; Give the public callable its own bound lifetime. The
-                ;; lambda names its input lifetime to borrow projections locally.
-                `(let
-                  [renderer : ,renderer-type
-                    (lambda ([renderer-formatter : stdlib.format.Formatter]
-                      [renderer-anchors : (& captures ,anchors-type)]) : stdlib.format.Formatter
-                      (let
-                        [renderer-sink (&mut renderer-formatter)]
-                        ,body
-                        renderer-formatter))]
-                  (tuple renderer ,anchors)))))]
+                ;; Statically classify whether any placeholder in `plan` requires
+                ;; an unsafe formatting operation (raw pointer leaf, unsafe owner
+                ;; hook, unsafe derived root, including through collections, or
+                ;; `:p` on a raw pointer). Authorize it once at the construction
+                ;; site outside the safe-typed renderer lambda, then permit the
+                ;; deferred renderer body to replay safely.
+                (let
+                  [requires-unsafe? : bool false]
+                  [debug-tail : comptime.Expr
+                    (comptime.module-value-type
+                      "stdlib.format"
+                      "debug-hook-tail")]
+                  [plan-pieces : comptime.ExprList
+                    (comptime.expr-call-args plan)]
+                  [plan-index : i64 0]
+                  [plan-len : i64 (comptime.expr-list-length plan-pieces)]
+                  (while (if requires-unsafe?
+                    false
+                    (< plan-index plan-len))
+                    (let
+                      [piece : comptime.Expr
+                        (comptime.expr-list-nth plan-pieces plan-index)]
+                      [fields : comptime.ExprList (comptime.expr-list-empty)]
+                      (match piece
+                        [(comptime.Expr.Begin found-fields)
+                          (set! fields found-fields)]
+                        [_ unit])
+                      (if (= (comptime.expr-list-length fields) 14)
+                        (let
+                          [selector-expr : comptime.Expr
+                            (comptime.expr-list-nth fields 12)]
+                          [selector-str : String
+                            (if (comptime.expr-string? selector-expr)
+                              (comptime.expr-string-value selector-expr)
+                              "")]
+                          [pointer-selector? : bool
+                            (string.eq selector-str "p")]
+                          [debug-selector? : bool
+                            (match selector-str
+                              ["?" true]
+                              ["x?" true]
+                              ["X?" true]
+                              [_ false])]
+                          (if (if debug-selector?
+                            true
+                            pointer-selector?)
+                            (let
+                              [ref-kind : i64 -1]
+                              [anchor-slot : i64 -1]
+                              [anchor-kind : i64 0]
+                              [slot-count : i64
+                                (comptime.expr-list-length kind-items)]
+                              (match (comptime.expr-list-nth fields 0)
+                                [(comptime.Expr.Int found)
+                                  (set! ref-kind found)]
+                                [_ unit])
+                              (if (= ref-kind 0)
+                                (match (comptime.expr-list-nth fields 1)
+                                  [(comptime.Expr.Int target-pos)
+                                    (let
+                                      [scan : i64 0]
+                                      [pos-seen : i64 0]
+                                      (while (< scan slot-count)
+                                        (match (comptime.expr-list-nth
+                                          kind-items
+                                          scan)
+                                          [(comptime.Expr.Int k)
+                                            (if (if (= k 0)
+                                              true
+                                              (= k 2))
+                                              (begin
+                                                (if (= pos-seen target-pos)
+                                                  (begin
+                                                    (set! anchor-slot scan)
+                                                    (set! anchor-kind k)
+                                                    (set! scan slot-count))
+                                                  unit)
+                                                (set! pos-seen (+ pos-seen 1)))
+                                              unit)]
+                                          [_ unit])
+                                        (set! scan (+ scan 1)))
+                                      unit)]
+                                  [_ unit])
+                                (if (= ref-kind 1)
+                                  (let
+                                    [ref-expr : comptime.Expr
+                                      (comptime.expr-list-nth fields 1)]
+                                    (if (comptime.expr-string? ref-expr)
+                                      (let
+                                        [target-name : String
+                                          (comptime.expr-string-value ref-expr)]
+                                        [scan : i64 0]
+                                        (while (< scan slot-count)
+                                          (match (comptime.expr-list-nth
+                                            kind-items
+                                            scan)
+                                            [(comptime.Expr.Int k)
+                                              (if (if (= k 1)
+                                                true
+                                                (= k 3))
+                                                (match (comptime.expr-list-nth
+                                                  name-items
+                                                  scan)
+                                                  [(comptime.Expr.Var slot-name)
+                                                    (if (string.eq
+                                                      slot-name
+                                                      target-name)
+                                                      (begin
+                                                        (set! anchor-slot scan)
+                                                        (set! anchor-kind k)
+                                                        (set! scan slot-count))
+                                                      unit)]
+                                                  [_ unit])
+                                                unit)]
+                                            [_ unit])
+                                          (set! scan (+ scan 1)))
+                                        unit)
+                                      unit))
+                                  unit))
+                              (if (>= anchor-slot 0)
+                                (let
+                                  [cur : comptime.Expr
+                                    (tuple-element-type
+                                      anchors-type
+                                      anchor-slot)]
+                                  (if (>= anchor-kind 2)
+                                    (if (string.eq (type-kind cur) "ref")
+                                      (set!
+                                        cur
+                                        (comptime.reference-element-type cur))
+                                      unit)
+                                    unit)
+                                  (if pointer-selector?
+                                    (let
+                                      [pkind : String (type-kind cur)]
+                                      (if (if (string.eq pkind "ref")
+                                        true
+                                        (string.eq pkind "mut-ref"))
+                                        (begin
+                                          (set!
+                                            cur
+                                            (comptime.reference-element-type
+                                              cur))
+                                          (set! pkind (type-kind cur)))
+                                        unit)
+                                      (if (if (string.eq pkind "ptr")
+                                        true
+                                        (string.eq pkind "mut-ptr"))
+                                        (set! requires-unsafe? true)
+                                        unit))
+                                    (let
+                                      [steps : i64 0]
+                                      [walking : bool true]
+                                      (while (if walking
+                                        (< steps 64)
+                                        false)
+                                        (let
+                                          [cur-kind : String (type-kind cur)]
+                                          [ref? : bool
+                                            (match cur-kind
+                                              ["ref" true]
+                                              ["mut-ref" true]
+                                              [_ false])]
+                                          [nominal? : bool
+                                            (match cur-kind
+                                              ["struct" true]
+                                              ["enum" true]
+                                              [_ false])]
+                                          [registered-shape? : bool
+                                            (match cur-kind
+                                              ["ref" true]
+                                              ["mut-ref" true]
+                                              ["box" true]
+                                              ["struct" true]
+                                              ["enum" true]
+                                              ["tuple" true]
+                                              ["array" true]
+                                              ["dyn-array" true]
+                                              ["slice" true]
+                                              [_ false])]
+                                          (set! steps (+ steps 1))
+                                          (if (if (string.eq cur-kind "ptr")
+                                            true
+                                            (string.eq cur-kind "mut-ptr"))
+                                            (begin
+                                              (set! requires-unsafe? true)
+                                              (set! walking false))
+                                            unit)
+                                          (if (if walking
+                                            nominal?
+                                            false)
+                                            (let
+                                              [hook-info : comptime.ExprList
+                                                (comptime.borrowed-owner-hook
+                                                  cur
+                                                  "debug"
+                                                  debug-tail)]
+                                              [hook-status : i64 0]
+                                              (match (comptime.expr-list-nth
+                                                hook-info
+                                                0)
+                                                [(comptime.Expr.Int n)
+                                                  (set! hook-status n)]
+                                                [_ unit])
+                                              (if (= hook-status 2)
+                                                (begin
+                                                  (set! requires-unsafe? true)
+                                                  (set! walking false))
+                                                (if (!= hook-status 0)
+                                                  (set! walking false)
+                                                  unit)))
+                                            unit)
+                                          (if (if walking
+                                            registered-shape?
+                                            false)
+                                            (let
+                                              [reg : String
+                                                (comptime.string-append
+                                                  "stdlib.debug.generated."
+                                                  (type-key cur))]
+                                              (if (comptime.module-value?
+                                                reg
+                                                "debug-root")
+                                                (begin
+                                                  (if (comptime.module-value?
+                                                    reg
+                                                    "debug-root-requires-unsafe")
+                                                    (set! requires-unsafe? true)
+                                                    unit)
+                                                  (set! walking false))
+                                                unit))
+                                            unit)
+                                          (if walking
+                                            (begin
+                                              (set! walking false)
+                                              (if ref?
+                                                (let
+                                                  [elem : comptime.Expr
+                                                    (comptime.reference-element-type
+                                                      cur)]
+                                                  [ekind : String
+                                                    (type-kind elem)]
+                                                  (if (if (string.eq
+                                                    ekind
+                                                    "str")
+                                                    true
+                                                    (string.eq ekind "bytes"))
+                                                    unit
+                                                    (begin
+                                                      (set! cur elem)
+                                                      (set! walking true))))
+                                                unit)
+                                              (if (string.eq cur-kind "box")
+                                                (begin
+                                                  (set!
+                                                    cur
+                                                    (box-element-type cur))
+                                                  (set! walking true))
+                                                unit)
+                                              (if (string.eq cur-kind "struct")
+                                                (let
+                                                  [mod : String
+                                                    (type-nominal-module cur)]
+                                                  [mlen : i64
+                                                    (__tl_string_length mod)]
+                                                  [tname : String
+                                                    (type-nominal-name cur)]
+                                                  [vec-view : String
+                                                    (if (> mlen 24)
+                                                      (if (string.eq
+                                                        (comptime.string-slice
+                                                          mod
+                                                          0
+                                                          24)
+                                                        "stdlib.vector.generated.")
+                                                        (match tname
+                                                          ["Vec" "view"]
+                                                          ["IntoIter"
+                                                            "into-view"]
+                                                          [_ ""])
+                                                        "")
+                                                      "")]
+                                                  (if (if (>
+                                                    (__tl_string_length
+                                                      vec-view)
+                                                    0)
+                                                    (comptime.module-value?
+                                                      mod
+                                                      vec-view)
+                                                    false)
+                                                    (begin
+                                                      (set!
+                                                        cur
+                                                        (array-element-type
+                                                          (comptime.reference-element-type
+                                                            (function-return-type
+                                                              (comptime.module-value-type
+                                                                mod
+                                                                vec-view)))))
+                                                      (set! walking true))
+                                                    unit)
+                                                  (if (if (string.eq
+                                                    tname
+                                                    "Deque")
+                                                    (if (> mlen 29)
+                                                      (if (string.eq
+                                                        (comptime.string-slice
+                                                          mod
+                                                          0
+                                                          29)
+                                                        "stdlib.queue.deque.generated.")
+                                                        (comptime.module-value?
+                                                          mod
+                                                          "physical-index-from")
+                                                        false)
+                                                      false)
+                                                    false)
+                                                    (let
+                                                      [field : i64 0]
+                                                      [field-count : i64
+                                                        (struct-field-count cur)]
+                                                      (while (<
+                                                        field
+                                                        field-count)
+                                                        (if (string.eq
+                                                          (struct-field-name
+                                                            cur
+                                                            field)
+                                                          "slots")
+                                                          (begin
+                                                            (set!
+                                                              cur
+                                                              (array-element-type
+                                                                (struct-field-type
+                                                                  cur
+                                                                  field)))
+                                                            (set! walking true)
+                                                            (set!
+                                                              field
+                                                              field-count))
+                                                          unit)
+                                                        (set! field (+ field 1)))
+                                                      unit)
+                                                    unit))
+                                                unit))
+                                            unit)))
+                                      unit)))
+                                unit))
+                            unit))
+                        unit)
+                      (set! plan-index (+ plan-index 1))))
+                  ;; Give the public callable its own bound lifetime. The
+                  ;; lambda names its input lifetime to borrow projections locally.
+                  (let
+                    [renderer-body : comptime.Expr
+                      (if requires-unsafe?
+                        `(unsafe
+                          ,body)
+                        body)]
+                    [package-expr : comptime.Expr
+                      `(let
+                        [renderer : ,renderer-type
+                          (lambda ([renderer-formatter
+                              : stdlib.format.Formatter]
+                            [renderer-anchors : (& captures ,anchors-type)]) : stdlib.format.Formatter
+                            (let
+                              [renderer-sink (&mut renderer-formatter)]
+                              ,renderer-body
+                              renderer-formatter))]
+                        (tuple renderer ,anchors))]
+                    (if requires-unsafe?
+                      `(begin
+                        (let
+                          [_ : (Ptr u8) (int->ptr (cast 0 : u64) : (Ptr u8))]
+                          unit)
+                        ,package-expr)
+                      package-expr))))))]
         [_
           (comptime.comptime-error
             "format: internal retained argument names are malformed")])]

@@ -1,0 +1,13 @@
+format_debug_vector_unsupported_direct_reject|check-fail|tests/safety/format_debug_vector_unsupported_direct_reject.tl|-|Vec[index]: unsupported kind function
+format_debug_vector_unsupported_derive_reject|check-fail|tests/safety/format_debug_vector_unsupported_derive_reject.tl|stdlib/debug.tl|Vec[index].run
+format_debug_vector_empty_unsafe_reject|check-fail|tests/safety/format_debug_vector_empty_unsafe_reject.tl|stdlib/format.tl|error[E0209]
+format_debug_deque_unsupported_direct_reject|check-fail|tests/safety/format_debug_deque_unsupported_direct_reject.tl|-|format: Debug is not implemented for nominal type NoDebug
+format_debug_deque_unsupported_derive_reject|check-fail|tests/safety/format_debug_deque_unsupported_derive_reject.tl|stdlib/debug.tl|Deque[index].run
+format_debug_deque_empty_unsafe_direct_reject|check-fail|tests/safety/format_debug_deque_empty_unsafe_direct_reject.tl|stdlib/format.tl|error[E0209]
+format_debug_deque_empty_unsafe_derive_reject|check-fail|tests/safety/format_debug_deque_empty_unsafe_derive_reject.tl|stdlib/format.tl|error[E0209]
+format_debug_retained_unsafe_ptr_reject|check-fail|tests/safety/format_debug_retained_unsafe_ptr_reject.tl|stdlib/format.tl|error[E0209]
+format_debug_retained_unsafe_hook_reject|check-fail|tests/safety/format_debug_retained_unsafe_hook_reject.tl|stdlib/format.tl|error[E0209]
+format_debug_retained_unsafe_derive_reject|check-fail|tests/safety/format_debug_retained_unsafe_derive_reject.tl|stdlib/format.tl|error[E0209]
+format_debug_retained_unsafe_empty_vec_reject|check-fail|tests/safety/format_debug_retained_unsafe_empty_vec_reject.tl|stdlib/format.tl|error[E0209]
+format_debug_retained_unsafe_empty_deque_reject|check-fail|tests/safety/format_debug_retained_unsafe_empty_deque_reject.tl|stdlib/format.tl|error[E0209]
+format_debug_retained_unsafe_capture_reject|check-fail|tests/safety/format_debug_retained_unsafe_capture_reject.tl|stdlib/format.tl|error[E0209]

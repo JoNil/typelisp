@@ -266,6 +266,24 @@
                   unit)]
               ["Vec" (set! viewer "view")]
               ["IntoIter" (set! viewer "into-view")]
+              ["Deque"
+                (if (> length 29)
+                  (if (string.eq
+                    (comptime.string-slice module 0 29)
+                    "stdlib.queue.deque.generated.")
+                    (if (comptime.module-value? module "physical-index-from")
+                      (let
+                        [field : i64 0]
+                        [fields : i64 (struct-field-count node)]
+                        (while (< field fields)
+                          (if (string.eq (struct-field-name node field) "slots")
+                            (set! viewed (struct-field-type node field))
+                            unit)
+                          (set! field (+ field 1)))
+                        (set! shape "element"))
+                      unit)
+                    unit)
+                  unit)]
               [_ unit])
             ;; A generated vector or its consuming iterator prints as the list
             ;; its module's view returns: its own fields are private (#12626).
@@ -426,6 +444,7 @@
                     ["box" ".box"]
                     ["ref" ".deref"]
                     ["mut-ref" ".deref"]
+                    ["struct" "[index]"]
                     [_ "[0]"])]
                 (set!
                   children
@@ -955,6 +974,22 @@
         ["string" "text"]
         ["str" "text"]
         [_ kind])]
+    (if (string.eq kind "struct")
+      (if (string.eq (type-nominal-name T) "Deque")
+        (let
+          [owner : String (type-nominal-module T)]
+          [owner-len : i64 (__tl_string_length owner)]
+          (if (> owner-len 29)
+            (if (string.eq
+              (comptime.string-slice owner 0 29)
+              "stdlib.queue.deque.generated.")
+              (if (comptime.module-value? owner "physical-index-from")
+                (set! shape "deque")
+                unit)
+              unit)
+            unit))
+        unit)
+      unit)
     (if (match kind
       ["ref" true]
       ["mut-ref" true]
@@ -1043,6 +1078,48 @@
                   ,projection)
                 (set! index (+ index 1))))
             (stdlib.format.debug-list-finish builder)))]
+      ["deque"
+        (let
+          [owner : String (type-nominal-module T)]
+          [phys : Expr (comptime.module-value-expr owner "physical-index-from")]
+          [slots-type : Expr T]
+          [field : i64 0]
+          [fields : i64 (struct-field-count T)]
+          (while (< field fields)
+            (if (string.eq (struct-field-name T field) "slots")
+              (set! slots-type (struct-field-type T field))
+              unit)
+            (set! field (+ field 1)))
+          (let
+            [element : Expr (array-element-type slots-type)]
+            [slots-expr : Expr (comptime.expr-struct-get value "slots")]
+            [head-expr : Expr (comptime.expr-struct-get value "head")]
+            [len-expr : Expr (comptime.expr-struct-get value "len")]
+            [slot-expr : Expr
+              `(array-ref ,slots-expr (,phys ,head-expr cap index))]
+            [projection : Expr
+              (match (type-kind element)
+                ["ref" slot-expr]
+                ["mut-ref" `(& (deref ,slot-expr))]
+                [_ `(& ,slot-expr)])]
+            `(let
+              [builder (stdlib.format.debug-list ,sink ,context)]
+              [index : i64 0]
+              [count : i64 ,len-expr]
+              [cap : i64 (array-length ,slots-expr)]
+              (let
+                [state (&mut builder.state)]
+                (while (and
+                  (< index count)
+                  (stdlib.format.debug-formatter-ready? state.formatter))
+                  (stdlib.debug.entry!
+                    (&mut (deref state))
+                    0
+                    unit
+                    ,(comptime.expr-list-nth children 0)
+                    ,projection)
+                  (set! index (+ index 1))))
+              (stdlib.format.debug-list-finish builder))))]
       ["enum"
         (let
           [selected : i64 -2]
