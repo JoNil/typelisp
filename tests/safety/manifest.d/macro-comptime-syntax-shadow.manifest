@@ -1,0 +1,10 @@
+# Safety corpus cases: macro signature types resolve in the macro's module before
+# normalizing stdlib.comptime syntax types (#12898).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_comptime_syntax_shadow_expr_reject|check-fail|tests/safety/macro_comptime_syntax_shadow/shadowed_expr_reject.tl|-|error[E0206]: typecheck: macro operand type mismatch: expected comptime/Expr
+macro_comptime_syntax_shadow_sibling_reject|check-fail|tests/safety/macro_comptime_syntax_shadow/shadowed_sibling_reject.tl|-|error[E0206]: typecheck: macro operand type mismatch: expected comptime/ExprList
+macro_comptime_syntax_shadow_expr_value_ok|run-exit|tests/safety/macro_comptime_syntax_shadow/shadowed_expr_value_ok.tl|42|-
+macro_comptime_syntax_shadow_stdlib_neighbor_ok|run-exit|tests/safety/macro_comptime_syntax_shadow/stdlib_comptime_neighbor_ok.tl|42|-
+macro_comptime_syntax_shadow_cross_module_stdlib_ok|run-exit|tests/safety/macro_comptime_syntax_shadow/cross_module_stdlib_from_user_shadow_ok.tl|42|-
+macro_comptime_syntax_shadow_cross_module_shadow_reject|check-fail|tests/safety/macro_comptime_syntax_shadow/cross_module_shadowed_from_stdlib_reject.tl|-|error[E0206]: typecheck: macro operand type mismatch: expected comptime/Expr

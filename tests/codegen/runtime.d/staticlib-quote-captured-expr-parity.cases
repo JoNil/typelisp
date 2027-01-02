@@ -1,0 +1,136 @@
+# Staticlib vs source parity for let-bound expr-clause-list-fold-if and sibling
+# syntax constructors operating on CapturedExpr values (#12984).
+do none
+target -
+opt 0
+
+case staticlib-quote-captured-expr-parity
+file pkg/lib/typelisp.pkg
+(package
+  (name "plib")
+  (version "0.1.0")
+  (kind "staticlib")
+  (entry "src/lib.tl"))
+end-file
+file pkg/lib/src/lib.tl
+(module plib)
+(import stdlib.comptime)
+
+(defstruct Pair
+  (a i64)
+  (b i64))
+
+(defmacro (pick-val [x : Expr] [clauses : ExprClause ...]) : i64
+  (let
+    [chain : Expr
+      (comptime.expr-clause-list-fold-if
+        clauses
+        `(comptime (comptime.comptime-error "missing else"))
+        `(comptime (comptime.comptime-error "else not final")))]
+    `(+ ,x ,chain)))
+
+(defmacro (all-nonempty [x : Expr]) : bool
+  (let
+    [items : comptime.ExprList
+      (comptime.expr-list-cons x (comptime.expr-list-empty))]
+    (comptime.expr-list-fold-if items `true `false true)))
+
+(defmacro (pair-field-and-tuple [p : Expr] [t : Expr] [s : Expr]) : i64
+  (let
+    [fa : Expr (comptime.expr-struct-get p "a")]
+    [t1 : Expr (comptime.expr-tuple-ref t 1)]
+    [bonus : Expr
+      (if (comptime.expr-string? s)
+        (comptime.expr-int 1)
+        (comptime.expr-int 0))]
+    `(+ ,fa (+ ,t1 ,bonus))))
+end-file
+file pkg/app/typelisp.pkg
+(package
+  (name "papp")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (plib "../lib")))
+end-file
+file pkg/app/src/main.tl
+(import plib.src.lib as plib)
+
+(define (main) : i64
+  (let
+    [picked : i64
+      (plib.pick-val (ann 2 : i64) [false (ann 10 : i64)] [else (ann 30 : i64)])]
+    [p : plib.Pair (plib.Pair 4 0)]
+    [t : (Tuple i64 i64) (tuple 0 5)]
+    [extra : i64 (plib.pair-field-and-tuple p t "ok")]
+    (if (plib.all-nonempty true)
+      (+ picked extra)
+      0)))
+end-file
+file src_only/plib.tl
+(module plib)
+(import stdlib.comptime)
+
+(defstruct Pair
+  (a i64)
+  (b i64))
+
+(defmacro (pick-val [x : Expr] [clauses : ExprClause ...]) : i64
+  (let
+    [chain : Expr
+      (comptime.expr-clause-list-fold-if
+        clauses
+        `(comptime (comptime.comptime-error "missing else"))
+        `(comptime (comptime.comptime-error "else not final")))]
+    `(+ ,x ,chain)))
+
+(defmacro (all-nonempty [x : Expr]) : bool
+  (let
+    [items : comptime.ExprList
+      (comptime.expr-list-cons x (comptime.expr-list-empty))]
+    (comptime.expr-list-fold-if items `true `false true)))
+
+(defmacro (pair-field-and-tuple [p : Expr] [t : Expr] [s : Expr]) : i64
+  (let
+    [fa : Expr (comptime.expr-struct-get p "a")]
+    [t1 : Expr (comptime.expr-tuple-ref t 1)]
+    [bonus : Expr
+      (if (comptime.expr-string? s)
+        (comptime.expr-int 1)
+        (comptime.expr-int 0))]
+    `(+ ,fa (+ ,t1 ,bonus))))
+end-file
+file src_only/main.tl
+(import plib)
+
+(define (main) : i64
+  (let
+    [picked : i64
+      (plib.pick-val (ann 2 : i64) [false (ann 10 : i64)] [else (ann 30 : i64)])]
+    [p : plib.Pair (plib.Pair 4 0)]
+    [t : (Tuple i64 i64) (tuple 0 5)]
+    [extra : i64 (plib.pair-field-and-tuple p t "ok")]
+    (if (plib.all-nonempty true)
+      (+ picked extra)
+      0)))
+end-file
+step staticlib-prebuilt
+run build --manifest-path "{{dir}}/pkg/lib/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 0
+step staticlib-app-prebuilt
+run build --manifest-path "{{dir}}/pkg/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/pkg/app/target/dev/papp{{exe}}"
+exit 42
+step staticlib-source
+run build --manifest-path "{{dir}}/pkg/lib/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 0
+step staticlib-app-source
+run build --manifest-path "{{dir}}/pkg/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exec "{{dir}}/pkg/app/target/dev/papp{{exe}}"
+exit 42
+step src-only-prebuilt
+run run "{{dir}}/src_only/main.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+step src-only-source
+run run "{{dir}}/src_only/main.tl" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 42
