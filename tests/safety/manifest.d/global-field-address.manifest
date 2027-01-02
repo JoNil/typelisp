@@ -1,0 +1,21 @@
+# Safety corpus cases: the address of a global's field is no read of the global, unlike the array a field's reference leads to, in either order of caller and callee.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+global_field_address_field_caller_first_ok|run-exit|tests/safety/global_field_address/field_caller_first_ok.tl|3|-
+global_field_address_field_callee_first_ok|run-exit|tests/safety/global_field_address/field_callee_first_ok.tl|3|-
+global_field_address_nested_field_caller_first_ok|run-exit|tests/safety/global_field_address/nested_field_caller_first_ok.tl|7|-
+global_field_address_nested_field_callee_first_ok|run-exit|tests/safety/global_field_address/nested_field_callee_first_ok.tl|7|-
+global_field_address_plain_read_caller_first_reject|check-fail|tests/safety/global_field_address/plain_read_caller_first_reject.tl|-|error[E0222]: typecheck: cannot call `use` while global `g` is borrowed: it may read `g`
+global_field_address_plain_read_callee_first_reject|check-fail|tests/safety/global_field_address/plain_read_callee_first_reject.tl|-|error[E0222]: typecheck: cannot call `use` while global `g` is borrowed: it may read `g`
+global_field_address_index_read_caller_first_reject|check-fail|tests/safety/global_field_address/index_read_caller_first_reject.tl|-|error[E0222]: typecheck: cannot call `use` while global `g` is borrowed: it may read `g`
+global_field_address_index_read_callee_first_reject|check-fail|tests/safety/global_field_address/index_read_callee_first_reject.tl|-|error[E0222]: typecheck: cannot call `use` while global `g` is borrowed: it may read `g`
+global_field_address_value_read_caller_first_reject|check-fail|tests/safety/global_field_address/value_read_caller_first_reject.tl|-|error[E0222]: typecheck: cannot call `use` while global `g` is borrowed: it may read `g`
+global_field_address_value_read_callee_first_reject|check-fail|tests/safety/global_field_address/value_read_callee_first_reject.tl|-|error[E0222]: typecheck: cannot call `use` while global `g` is borrowed: it may read `g`
+global_field_address_write_caller_first_reject|check-fail|tests/safety/global_field_address/write_caller_first_reject.tl|-|error[E0222]: typecheck: cannot call `use` while global `g` is borrowed: it may assign `g`
+global_field_address_write_callee_first_reject|check-fail|tests/safety/global_field_address/write_callee_first_reject.tl|-|error[E0222]: typecheck: cannot call `use` while global `g` is borrowed: it may assign `g`
+global_field_address_kept_address_caller_first_reject|check-fail|tests/safety/global_field_address/kept_address_caller_first_reject.tl|-|error[E0222]: typecheck: cannot call `use` while global `g` is borrowed: it may assign `g`
+global_field_address_kept_address_callee_first_reject|check-fail|tests/safety/global_field_address/kept_address_callee_first_reject.tl|-|error[E0222]: typecheck: cannot call `use` while global `g` is borrowed: it may assign `g`
+global_field_address_array_caller_first_ok|run-exit|tests/safety/global_field_address/array_caller_first_ok.tl|3|-
+global_field_address_array_callee_first_ok|run-exit|tests/safety/global_field_address/array_callee_first_ok.tl|3|-
+global_field_address_array_through_reference_caller_first_reject|check-fail|tests/safety/global_field_address/array_through_reference_caller_first_reject.tl|-|error[E0222]: typecheck: cannot call `use` while global `g` is borrowed: it may read `g`
+global_field_address_array_through_reference_callee_first_reject|check-fail|tests/safety/global_field_address/array_through_reference_callee_first_reject.tl|-|error[E0222]: typecheck: cannot call `use` while global `g` is borrowed: it may read `g`

@@ -116534,14 +116534,41 @@
 (define (tc-global-effect-unwrapped-id [expr-bases : i64] [id : i64]) : i64
   (ast.ast-expr-segment-bases-peel-id expr-bases id true))
 
-;; `id` is the operand of a raw-pointer derivation (`ptr-addr-of`,
-;; `__tl_array-data`): see `raw-operand`.
+;; The address of the place `id` (`ptr-addr-of`) is taken: see `raw-operand`.
+;; Such a place reaches no field through a reference, so no base is read.
 (define (tc-global-effect-raw-operand!
   [collector : (&mut collector TcGlobalEffectCollector)]
   [id : i64]) : unit
-  (set!
-    collector.raw-operand
-    (tc-global-effect-unwrapped-id collector.expr-bases id)))
+  (let
+    [root : i64 (tc-global-effect-unwrapped-id collector.expr-bases id)]
+    ;; Typing turns the name `g.x` into the field `x` of `g`.
+    (while true
+      (match (ast.ast-expr-segment-bases-get collector.expr-bases root)
+        [(StructGet base _)
+          (set! root (tc-global-effect-unwrapped-id collector.expr-bases base))]
+        [_ (break)]))
+    (set! collector.raw-operand root)))
+
+;; The data pointer of the array `id` (`__tl_array-data`) is taken: see
+;; `raw-operand`. An array in a field is read: the field may be one of a
+;; reference that the global holds.
+(define (tc-global-effect-raw-array!
+  [ctx : (& ctx TcContext)]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [id : i64]) : unit
+  (let
+    [root : i64 (tc-global-effect-unwrapped-id collector.expr-bases id)]
+    (set!
+      collector.raw-operand
+      (match (ast.ast-expr-segment-bases-get collector.expr-bases root)
+        [(Var name)
+          (if (or
+            (not (tc-source-dotted-name? (deref ctx) name))
+            (csym.compiler-symbols-handle-found?
+              (tc-selected-value-symbol-handle (deref ctx) name)))
+            root
+            -1)]
+        [_ -1]))))
 
 (define (tc-global-effect-scan!
   [ctx : (& ctx TcContext)]
@@ -116725,7 +116752,7 @@
            (MakeArrayUninit _ a) (FixedMakeArray _ a))
         (set! next-id a)]
       [(ArrayData a)
-        (tc-global-effect-raw-operand! collector a)
+        (tc-global-effect-raw-array! ctx collector a)
         (set! next-id a)]
       [(or (Binary _ a b) (ArrayRef a b) (StringRef a b) (PtrOffset a b))
         (effect_words.push-ref! (&mut collector.scan-stack) b)
