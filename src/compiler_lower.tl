@@ -51280,7 +51280,9 @@
 
 ;; Per-iteration fold step for reduce (`assign-acc? = true`) and scan (`false`).
 ;; Associative binop folds (`sum`/`all`/`any`) evaluate `value` once directly;
-;; select folds (`min`/`max`) bind `value` into a temp so it evaluates once.
+;; select folds (`min`/`max`) bind `value` into a temp so it evaluates once. So do
+;; `all` and `any` of a scan, which evaluates `value` in every iteration, where `and`
+;; and `or` would skip it once the prefix is decided.
 (define (spmd-fold-step-expr
   [pools : ast.AstNodePoolContext]
   [acc-id : i64]
@@ -51298,11 +51300,28 @@
               [(Sum) (Add)]
               [(All) (And)]
               [_ (Or)])]
+          [held? : bool
+            (match op
+              [(Sum) false]
+              [_ (not assign-acc?)])]
           [next : i64
-            (ast.ast-expr-binary-with-pools pools binop acc-var value)]
-          (if assign-acc?
-            (ast.ast-expr-set-id-with-pools pools acc-id next)
-            next))]
+            (ast.ast-expr-binary-with-pools
+              pools
+              binop
+              acc-var
+              (if held?
+                (ast.ast-node-pool-context-expr-push pools (Var val-id))
+                value))]
+          (cond
+            [assign-acc? (ast.ast-expr-set-id-with-pools pools acc-id next)]
+            [held?
+              (ast.ast-expr-let-with-pools
+                pools
+                (ast.ast-let-binding-cons
+                  (& (ast.ast-let-binding-id val-id (No) value))
+                  (& (ast.ast-let-binding-list-new)))
+                next)]
+            [else next]))]
       [(or (Min) (Max))
         (let
           [cmp : ast.AstBinOp
