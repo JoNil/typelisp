@@ -1,0 +1,266 @@
+# Regression tests for:
+# - #13243: `[comptime <name> : <ty>]` param hygiene in `: Decls` and `: Module`
+#   outputs (both `[comptime T : type]` and `[comptime N : i64]`, paired
+#   templates, shadowing, and lifetime scanning).
+# - #13348: generated `defenum` and `defstruct` cleanup hook hygiene and
+#   settlement (qualified, aliased, defining-module local, output-local, and
+#   nested-macro hooks, plus unimported negative check) at -O0 and -O2 on both
+#   stdlib routes.
+# - #12980: nested macro declaring a struct under a name its module also has
+#   never aborts in `gen-decl-visible-name`.
+do none
+target -
+opt -
+
+case comptime-param-hygiene-decls-and-module
+file inner.tl
+(defmacro (paired-n [p : Expr]) : Decls
+  `(define (f-paired-n [comptime N : i64] [comptime ,p : i64]) : i64
+    (+ (* N 10) ,p)))
+(defmacro (paired-t [n : Expr]) : Decls
+  `(define (f-paired-t [comptime T : type] [comptime ,n : type] [x : T] [y : ,n]) : ,n
+    y))
+end-file
+file g.tl
+(import stdlib.comptime)
+(import inner)
+(define N : i64 1)
+(defstruct T (a i64) (b i64))
+(defmacro (use-n) : Expr `N)
+(defmacro (use-t) : Expr `(cast (comptime (size-of (type T))) : i64))
+(defmacro (emit-all) : Decls
+  `(begin
+     (inner.paired-n N)
+     (inner.paired-t T)
+     (define (f-val [comptime N : i64]) : i64 (+ N (use-n)))
+     (define (f-ref [comptime N : i64] [p : (& a i64)]) : (& a i64) p)
+     (define (f-shadow [comptime N : i64]) : i64
+       (let [N : i64 2] (+ N (use-n))))
+     (define (f-shadow-init [comptime N : i64]) : i64
+       (let [N : i64 N] (+ N (use-n))))
+     (define (f-both [comptime N : i64] [comptime T : type] [x : T]) : i64
+       (+ N (+ (cast (comptime (size-of (type T))) : i64) (+ (use-n) (use-t)))))))
+(defmacro (emit-mod) : Module
+  `(begin
+     (module m_comptime_hyg)
+     (import stdlib.comptime)
+     (define (f-mod [comptime N : i64] [comptime T : type] [x : T]) : i64
+       (+ N (+ (cast (comptime (size-of (type T))) : i64) (+ (use-n) (use-t)))))))
+end-file
+file main.tl
+(import g)
+(import inner)
+(define N : i64 50)
+(defstruct T (a i64) (b i64) (c i64))
+(g.emit-all)
+(import (g.emit-mod) as mc)
+(define (main) : i64
+  (let
+    [r1 (f-val 10)]
+    [r2 (f-paired-n 2 3)]
+    [r3 (f-paired-t (type bool) (type i64) true 5)]
+    [r4 (f-shadow 10)]
+    [r5 (f-shadow-init 10)]
+    [r6 (f-both 10 (type i32) (cast 0 : i32))]
+    [r7 (mc.f-mod 10 (type i32) (cast 0 : i32))]
+    [v : i64 4]
+    [r8 (deref (f-ref 3 (& v)))]
+    (+ r1 (+ r2 (+ r3 (+ r4 (+ r5 (+ r6 (+ r7 r8)))))))))
+end-file
+file caller_paired.tl
+(import inner)
+(inner.paired-n N)
+(define (main) : i64 (f-paired-n 3 7))
+end-file
+file run_case.sh
+failed=0
+for opt in 0 2; do
+  "$TYPELISP_UNDER_TEST" run main.tl --opt-level "$opt" $1 < /dev/null > out.txt 2>&1
+  got=$?
+  [ "$got" = 119 ] || { echo "comptime-param-hygiene O$opt ($1): exit $got, want 119" >&2; cat out.txt >&2; failed=1; }
+  "$TYPELISP_UNDER_TEST" run caller_paired.tl --opt-level "$opt" $1 < /dev/null > out.txt 2>&1
+  got=$?
+  [ "$got" = 37 ] || { echo "caller-paired-n O$opt ($1): exit $got, want 37" >&2; cat out.txt >&2; failed=1; }
+done
+exit $failed
+end-file
+step prebuilt
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh run_case.sh
+step source-stdlib
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh run_case.sh --no-prebuilt-stdlib
+
+case generated-cleanup-hooks-enum-and-struct
+file same_mod_enum.tl
+(import stdlib.runtime as rt)
+(defmacro (emit) : Decls
+  `(defenum Slot (:cleanup close-slot)
+     (Empty)
+     (Full i64 (:cleanup stdlib.runtime/abort-write-signed-decimal))))
+(emit)
+(define (main) : i64
+  (let [s (Full 3)]
+    (close-slot s)
+    42))
+end-file
+file g_enum.tl
+(import stdlib.runtime as rt)
+(define (def-drop [x : i64]) : unit unit)
+(defmacro (mk-drop) : Decls
+  `(define (nested-drop [x : i64]) : unit unit))
+(defstruct Wrap (v i64))
+(define (wrap-drop [w : Wrap]) : unit unit)
+(defmacro (emit-all) : Decls
+  `(begin
+     (mk-drop)
+     (define (out-drop [x : i64]) : unit unit)
+     (defenum E1 (:cleanup close-e1)
+       (Empty)
+       (Qual i64 (:cleanup stdlib.runtime/abort-write-signed-decimal))
+       (Alias i64 (:cleanup rt.abort-write-signed-decimal))
+       (DefMod i64 (:cleanup def-drop))
+       (OutLoc i64 (:cleanup out-drop))
+       (Nested i64 (:cleanup nested-drop))
+       (Pair i64 (:cleanup def-drop) Wrap (:cleanup wrap-drop)))
+     (defstruct S1 (:cleanup close-s1)
+       (a i64 (:cleanup stdlib.runtime/abort-write-signed-decimal))
+       (b i64 (:cleanup nested-drop))
+       (c Wrap (:cleanup wrap-drop)))))
+end-file
+file g_imp.tl
+(defmacro (emit-inside) : Decls
+  `(begin
+     (import stdlib.runtime)
+     (defenum E2 (:cleanup close-e2)
+       (Empty)
+       (Full i64 (:cleanup stdlib.runtime/abort-write-signed-decimal)))
+     (defstruct S2 (:cleanup close-s2)
+       (x i64 (:cleanup stdlib.runtime/abort-write-signed-decimal)))))
+(defmacro (emit-mod) : Module
+  `(begin
+     (module m_cleanup_hooks)
+     (import stdlib.runtime)
+     (define (mod-drop [x : i64]) : unit unit)
+     (defenum EM (:cleanup close-em)
+       (Empty)
+       (Full i64 (:cleanup stdlib.runtime/abort-write-signed-decimal))
+       (Loc i64 (:cleanup mod-drop)))
+     (defstruct SM (:cleanup close-sm)
+       (x i64 (:cleanup stdlib.runtime/abort-write-signed-decimal))
+       (y i64 (:cleanup mod-drop)))))
+(defmacro (emit-unimported) : Decls
+  `(defenum EBad (:cleanup close-ebad)
+     (Empty)
+     (Full i64 (:cleanup stdlib.runtime/abort-write-signed-decimal))))
+end-file
+file cross_ok.tl
+(import g_enum)
+(import g_imp)
+(g_enum.emit-all)
+(g_imp.emit-inside)
+(import (g_imp.emit-mod) as mc)
+(define (main) : i64
+  (let
+    [e1 (Qual 1)]
+    [e2 (Alias 2)]
+    [e3 (DefMod 3)]
+    [e4 (OutLoc 4)]
+    [e5 (Nested 5)]
+    [e6 (Pair 6 (g_enum.Wrap 7))]
+    [s1 (S1 8 9 (g_enum.Wrap 10))]
+    [ei (Full 11)]
+    [si (S2 12)]
+    [em (mc.Full 13)]
+    [sm (mc.SM 14 15)]
+    (close-e1 e1)
+    (close-e1 e2)
+    (close-e1 e3)
+    (close-e1 e4)
+    (close-e1 e5)
+    (close-e1 e6)
+    (close-s1 s1)
+    (close-e2 ei)
+    (close-s2 si)
+    (mc.close-em em)
+    (mc.close-sm sm)
+    42))
+end-file
+file cross_bad.tl
+(import stdlib.runtime)
+(import g_imp)
+(g_imp.emit-unimported)
+(define (main) : i64
+  (let [e (Full 1)]
+    (close-ebad e)
+    42))
+end-file
+file run_case.sh
+failed=0
+for opt in 0 2; do
+  "$TYPELISP_UNDER_TEST" run same_mod_enum.tl --opt-level "$opt" $1 < /dev/null > stdout.txt 2> stderr.txt
+  got=$?
+  err=$(tr -d '\r\n' < stderr.txt)
+  if [ "$got" != 42 ] || [ "$err" != 3 ]; then
+    echo "same_mod_enum O$opt ($1): exit=$got stderr=$err (want 42 and 3)" >&2
+    cat stdout.txt stderr.txt >&2
+    failed=1
+  fi
+  "$TYPELISP_UNDER_TEST" run cross_ok.tl --opt-level "$opt" $1 < /dev/null > stdout.txt 2> stderr.txt
+  got=$?
+  err=$(tr -d '\r\n' < stderr.txt)
+  if [ "$got" != 42 ] || [ "$err" != 12811121314 ]; then
+    echo "cross_ok O$opt ($1): exit=$got stderr=$err (want 42 and 12811121314)" >&2
+    cat stdout.txt stderr.txt >&2
+    failed=1
+  fi
+done
+"$TYPELISP_UNDER_TEST" check cross_bad.tl $1 < /dev/null > out.txt 2>&1
+got=$?
+if [ "$got" = 0 ] || ! grep -q 'error\[E0201\]:.*stdlib\.runtime/abort-write-signed-decimal' out.txt; then
+  echo "cross_bad ($1): exit=$got, expected E0201" >&2
+  cat out.txt >&2
+  failed=1
+fi
+exit $failed
+end-file
+step prebuilt
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh run_case.sh
+step source-stdlib
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh run_case.sh --no-prebuilt-stdlib
+
+case nested-macro-struct-visible-name
+file n.tl
+(defmacro (mk [n : Expr]) : Decls `(defstruct ,n (x i64)))
+(defmacro (mk-enum [n : Expr]) : Decls `(defenum ,n (A)))
+end-file
+file g.tl
+(import n)
+(defstruct T (a i64) (b i64))
+(defmacro (d) : Decls `(begin (n.mk T) (define (k) : i64 7)))
+(defmacro (d-mod) : Module `(begin (module m_nested_vis) (n.mk T) (define (k) : i64 7)))
+(defmacro (d-enum) : Decls `(begin (n.mk-enum T) (define (k2) : i64 9)))
+end-file
+file main.tl
+(import g)
+(g.d)
+(import (g.d-mod) as gm)
+(define (main) : i64 (+ (k) (gm.k)))
+end-file
+file main_enum.tl
+(import g)
+(g.d-enum)
+(define (main) : i64 (k2))
+end-file
+file run_case.sh
+failed=0
+"$TYPELISP_UNDER_TEST" run main.tl --opt-level 0 $1 < /dev/null > out.txt 2>&1
+got=$?
+[ "$got" = 14 ] || { echo "nested-macro-struct ($1): exit $got, want 14" >&2; cat out.txt >&2; failed=1; }
+"$TYPELISP_UNDER_TEST" run main_enum.tl --opt-level 0 $1 < /dev/null > out.txt 2>&1
+got=$?
+[ "$got" = 9 ] || { echo "nested-macro-enum ($1): exit $got, want 9" >&2; cat out.txt >&2; failed=1; }
+exit $failed
+end-file
+step prebuilt
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh run_case.sh
+step source-stdlib
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh run_case.sh --no-prebuilt-stdlib
