@@ -352,3 +352,152 @@
       (> (words.len (& (witness! graph (+ start-base i) marker-key))) 0)
       (return true)))
   false)
+
+(define (node-count [graph : (& graph Graph)]) : i64
+  (array-length graph.callers))
+
+;; Mark every node in `graph` that can reach a direct writer of `key` with
+;; `epoch`, reusing `reached` and `queue` across calls. Nodes already stamped
+;; with `epoch` are skipped so sweeping a sequence of keys visits each node and
+;; reverse edge at most once per epoch.
+(define (mark-reaching!
+  [graph : (& graph Graph)]
+  [key : i64]
+  [epoch : i64]
+  [reached : (&mut reached (__tl_dyn-array i64))]
+  [queue : (&mut queue words.Vec)]) : unit
+  (let
+    [cursor : i64 (ids.get-value-or (& graph.writers) key 0)]
+    (when (= cursor 0) (return unit))
+    (set! queue.len 0)
+    (while (!= cursor 0)
+      (let
+        [edge : Edge (link-at (& graph.links) (- cursor 1))]
+        [node : i64 edge.node]
+        (when
+          (!= (array-ref (deref reached) node) epoch)
+          (set! (array-ref (deref reached) node) epoch)
+          (words.push-ref! queue node))
+        (set! cursor edge.next)))
+    (let
+      [index : i64 0]
+      (while (< index (words.len (& (deref queue))))
+        (let
+          [callee : i64 (words.get (& (deref queue)) index 0)]
+          [head : i64 (array-ref graph.callers callee)]
+          (while (!= head 0)
+            (let
+              [edge : Edge (link-at (& graph.links) (- head 1))]
+              [caller : i64 edge.node]
+              (when
+                (!= (array-ref (deref reached) caller) epoch)
+                (set! (array-ref (deref reached) caller) epoch)
+                (words.push-ref! queue caller))
+              (set! head edge.next)))
+          (+= index 1))))))
+
+;; Forward adjacency view of `Graph`, built lazily only when a sweep detects a
+;; reachable violation and needs the earliest target per root.
+(defstruct ForwardGraph
+  (callees (__tl_dyn-array i64))
+  (links words.Vec))
+
+(define (forward-empty) : ForwardGraph
+  (ForwardGraph (__tl_make-array i64 0) (words.new)))
+
+(define (forward-build [graph : (& graph Graph)]) : ForwardGraph
+  (let
+    [n : i64 (array-length graph.callers)]
+    [callees : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [links : words.Vec (words.with-capacity (words.len (& graph.links)))]
+    (for [index (iterator.range 0 (words.len (& graph.callee-nodes)))]
+      (let
+        [callee : i64 (words.get (& graph.callee-nodes) index 0)]
+        [head : i64 (array-ref graph.callers callee)]
+        (while (!= head 0)
+          (let
+            [edge : Edge (link-at (& graph.links) (- head 1))]
+            [caller : i64 edge.node]
+            [prev : i64 (array-ref callees caller)]
+            (words.push-ref! (&mut links) callee)
+            (words.push-ref! (&mut links) prev)
+            (set! (array-ref callees caller) (/ (words.len (& links)) 2))
+            (set! head edge.next)))))
+    (ForwardGraph callees links)))
+
+;; Attach `tag` to every direct writer of `key` in a caller-owned adjacency list.
+(define (push-writers-tag!
+  [graph : (& graph Graph)]
+  [key : i64]
+  [tag : i64]
+  [heads : (&mut heads (__tl_dyn-array i64))]
+  [links : (&mut links words.Vec)]) : unit
+  (let
+    [cursor : i64 (ids.get-value-or (& graph.writers) key 0)]
+    (while (!= cursor 0)
+      (let
+        [edge : Edge (link-at (& graph.links) (- cursor 1))]
+        [node : i64 edge.node]
+        [prev : i64 (array-ref (deref heads) node)]
+        (words.push-ref! links tag)
+        (words.push-ref! links prev)
+        (set!
+          (array-ref (deref heads) node)
+          (/ (words.len (& (deref links))) 2))
+        (set! cursor edge.next)))))
+
+;; Smallest target index `t >= min-index` with `roots[t] >= min-root` reachable
+;; from `start` through `fwd`, restricted to nodes stamped `reach-epoch` in
+;; `reached`, or -1 if none exists.
+(define (first-reachable-tagged!
+  [fwd : (& fwd ForwardGraph)]
+  [reached : (& reached (__tl_dyn-array i64))]
+  [reach-epoch : i64]
+  [target-heads : (& target-heads (__tl_dyn-array i64))]
+  [target-links : (& target-links words.Vec)]
+  [roots : (& roots (__tl_dyn-array i64))]
+  [start : i64]
+  [min-index : i64]
+  [min-root : i64]
+  [visited : (&mut visited (__tl_dyn-array i64))]
+  [visit-epoch : i64]
+  [queue : (&mut queue words.Vec)]) : i64
+  (set! queue.len 0)
+  (let
+    [best : i64 -1]
+    (when
+      (= (array-ref reached start) reach-epoch)
+      (set! (array-ref (deref visited) start) visit-epoch)
+      (words.push-ref! queue start))
+    (let
+      [index : i64 0]
+      (while (< index (words.len (& (deref queue))))
+        (let
+          [node : i64 (words.get (& (deref queue)) index 0)]
+          [t-head : i64 (array-ref target-heads node)]
+          (while (!= t-head 0)
+            (let
+              [entry : Edge (link-at target-links (- t-head 1))]
+              [t : i64 entry.node]
+              (when
+                (and
+                  (>= t min-index)
+                  (>= (array-ref roots t) min-root)
+                  (or (< best 0) (< t best)))
+                (set! best t))
+              (set! t-head entry.next)))
+          (let
+            [c-head : i64 (array-ref fwd.callees node)]
+            (while (!= c-head 0)
+              (let
+                [edge : Edge (link-at (& fwd.links) (- c-head 1))]
+                [callee : i64 edge.node]
+                (when
+                  (and
+                    (= (array-ref reached callee) reach-epoch)
+                    (!= (array-ref (deref visited) callee) visit-epoch))
+                  (set! (array-ref (deref visited) callee) visit-epoch)
+                  (words.push-ref! queue callee))
+                (set! c-head edge.next))))
+          (+= index 1))))
+    best))

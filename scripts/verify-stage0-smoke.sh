@@ -43,6 +43,9 @@ if [ ! -x "$TL" ]; then
     exit 1
 fi
 
+TL_ABS=$(CDPATH= cd -- "$(dirname -- "$TL")" && pwd)/$(basename -- "$TL")
+export TYPELISP_BIN="$TL_ABS"
+
 mkdir -p "$ROOT/target"
 VERSION_OUT="$ROOT/target/stage0-smoke-version.out"
 VERSION_ERR="$ROOT/target/stage0-smoke-version.err"
@@ -86,7 +89,6 @@ echo "[stage0-smoke] check examples/hello.tl with embedded stdlib"
 "$TL" check examples/hello.tl
 
 echo "[stage0-smoke] run exact include-str/include-bin with embedded stdlib"
-TL_ABS=$(CDPATH= cd -- "$(dirname -- "$TL")" && pwd)/$(basename -- "$TL")
 NO_ROOT_DIR="$ROOT/target/stage0-smoke-no-root"
 rm -rf "$NO_ROOT_DIR"
 mkdir -p "$NO_ROOT_DIR"
@@ -167,6 +169,6 @@ echo "[stage0-smoke] check src/main.tl with compiler roots"
 "$TL" check src/main.tl --stdlib-root stdlib --stdlib-root src
 
 echo "[stage0-smoke] verify owned package archive publication"
-TYPELISP_BIN="$TL_ABS" scripts/verify-owned-archives.sh --package-only
+scripts/verify-owned-archives.sh --package-only
 
 echo "[stage0-smoke] passed"

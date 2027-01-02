@@ -12,6 +12,7 @@
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as spec_id_i64_map)
 (import compiler_intern as spec_ci)
+(import compiler_intern_state as cis)
 (import compiler_builtin_ids as cbi)
 (cfg test (import compiler_profile_state as profile_state))
 (cfg test (import stdlib.test))
@@ -2042,8 +2043,68 @@
           [_ false])]
       [_ false])))
 
+(define (compiler-specialize-visible-name-matches?
+  [name-id : i64]
+  [want : (& str)]) : bool
+  (let
+    [decl : ast.AstDecl
+      (ast.AstDecl.DefStruct
+        (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
+        name-id
+        (ast.ast-struct-repr-default)
+        (ast.AstStructCleanup.No)
+        (ast.ast-field-def-list-new))]
+    (match (spec.gen-decl-visible-name (& decl))
+      [(Some got) (string.eq (& got) want)]
+      [(None) false])))
+
+(define (compiler-specialize-gen-decl-visible-name-structural-ok?) : bool
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (cis.intern-structural-session-handle-from-source-names
+        (spec_ci.intern-source-name-session-capture-active-handle))]
+    [mod-id : i64 (spec_ci.intern "mod_vis")]
+    [mac-id : i64 (spec_ci.intern "mk")]
+    [t-id : i64 (spec_ci.intern "T")]
+    [v-id : i64 (spec_ci.intern "V")]
+    [def-id : cis.InternMacroDefinitionIdentity
+      (cis.intern-structural-session-macro-definition-identity
+        session
+        mod-id
+        mac-id)]
+    [tpl-id : i64
+      (cis.intern-template-source-identity-raw
+        (cis.intern-structural-session-template-source-identity session t-id))]
+    [local-id : i64
+      (cis.intern-macro-local-identity-raw
+        (cis.intern-structural-session-macro-local-identity
+          session
+          def-id
+          3072
+          t-id))]
+    [global-id : i64
+      (cis.intern-macro-global-identity-raw
+        (cis.intern-structural-session-macro-global-identity
+          session
+          (cis.InternMacroGlobalRole.Context)
+          mod-id
+          t-id))]
+    [expr-id : i64
+      (cis.intern-expression-name-id session local-id global-id t-id)]
+    [pair-id : i64 (spec_ci.intern-module-qualified-pair-id mod-id t-id)]
+    [triple-id : i64 (spec_ci.intern-composite-triple-id mod-id t-id v-id)]
+    (and
+      (compiler-specialize-visible-name-matches? t-id "T")
+      (compiler-specialize-visible-name-matches? tpl-id "T")
+      (compiler-specialize-visible-name-matches? local-id "T")
+      (compiler-specialize-visible-name-matches? global-id "T")
+      (compiler-specialize-visible-name-matches? expr-id "T")
+      (compiler-specialize-visible-name-matches? pair-id "mod_vis/T")
+      (compiler-specialize-visible-name-matches? triple-id "mod_vis/T.V"))))
+
 (define (compiler-specialize-self-test) : i64
   (cbi.compiler-builtin-initialize-for-parse!)
+  (unless (compiler-specialize-gen-decl-visible-name-structural-ok?) (return 0))
   (unless (compiler-specialize-type-param-ok?) (return 0))
   (unless (compiler-specialize-runtime-type-use-rejected?) (return 0))
   (unless (compiler-specialize-template-shadow-ok?) (return 0))

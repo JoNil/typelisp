@@ -2495,9 +2495,19 @@
     [(Unsafe inner-box) (gen-decl-visible-name-id (& (deref inner-box)))]
     [_ (None)]))
 
+(define (gen-decl-visible-name-text [name-id : i64]) : String
+  (if (spec_ci.intern-renderable-id? name-id)
+    (spec_ci.intern-str name-id)
+    (let
+      [source-id : i64
+        (spec_ci.intern-active-syntax-source-name-id-or name-id true -1)]
+      (if (>= source-id 0)
+        (spec_ci.intern-str source-id)
+        (ast.ast-nominal-name-id-display name-id)))))
+
 (define (gen-decl-visible-name [decl : (& ast.AstDecl)]) : SpecMaybeString
   (match (gen-decl-visible-name-id decl)
-    [(Some name-id) (Some (spec_ci.intern-str name-id))]
+    [(Some name-id) (Some (gen-decl-visible-name-text name-id))]
     [(None) (None)]))
 
 ;; The one comparison of generated declarations: also a `.tli`'s, by its digests.
@@ -2762,9 +2772,11 @@
     [(Some actual-id)
       (let
         [actual-name : String
-          (spec_ci.intern-compat-state-str
-            (spec-owner-intern-state owner)
-            actual-id)]
+          (if (spec_ci.intern-renderable-id? actual-id)
+            (spec_ci.intern-compat-state-str
+              (spec-owner-intern-state owner)
+              actual-id)
+            (gen-decl-visible-name-text actual-id))]
         (if (not (string.eq item actual-name))
           (Err
             (box
