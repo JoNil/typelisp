@@ -2365,6 +2365,8 @@
 
 ;; The gang of a loop that runs one lane at a time: its index NAME, the variable of the
 ;; running lane's index, and the range's END. A cross-lane form finds another lane by it.
+;; INDEX is -1 without a gang, and -2 in a loop that is known not to observe its gang: a
+;; cross-lane form there has the same value in every lane.
 (defstruct LowerSpmdLaneGang
   (name i64)
   (index i64)
@@ -51284,7 +51286,12 @@
         (when
           (and (> log.lanes 1) (>= log.one-gang 0))
           (return (Err (box (lower-spmd-one-gang-diagnostic ctx log.one-gang)))))
-        (set! lanes log.lanes)
+        ;; Gangs of one lane stand for a value that doesn't observe its gang.
+        (set!
+          lanes
+          (if (= log.lanes 1)
+            0
+            log.lanes))
         (when
           (> lanes 1)
           (let
@@ -52713,7 +52720,7 @@
   (let
     [mode : CompilerLowerMode (lower-state-mode state)]
     [sse2? : bool (lower-mode-sse2? mode)]
-    [gang? : bool (>= (deref (lower-state-box state)).serialized-gang.index 0)]
+    [gang? : bool (!= (deref (lower-state-box state)).serialized-gang.index -1)]
     [own? : bool
       (lower-expr-is-program-index? ctx (lower-context-expr-get ctx lane-id))]
     [reject? : bool (and (lower-mode-simd? mode) (not (or sse2? gang? own?)))]
@@ -66168,15 +66175,18 @@
           (lower-spmd-hold-value state end-value (& (I64)))
           -1)]
       [lane (replace! (deref data).serialized-lane slot)]
-      [width (replace! (deref data).serialized-width lanes)]
+      [width
+        (replace!
+          (deref data).serialized-width
+          (if gang?
+            lanes
+            1))]
       [gang
         (replace!
           (deref data).serialized-gang
           (LowerSpmdLaneGang
             index-id
-            (if gang?
-              index-var
-              -1)
+            (cond [gang? index-var] [(= lanes 0) -2] [else -1])
             end))]
       [scope (LowerExprScope ctx env type-env)]
       [result
@@ -66401,7 +66411,8 @@
     (lower-state-emit s (Mov fold.acc (Var next) (deref (& fold.ty))))))
 
 ;; The loop alone. TAIL? names it as what a gang loop leaves over. FOLD is what becomes
-;; of the value of the body, if it has one.
+;; of the value of the body, if it has one. LANES is the width of the gangs, 1 if the loop
+;; has none, or 0 if the body is known not to observe them.
 (define (lower-scalar-foreach-loop
   [binding : LowerSpmdForeachBinding]
   [state : LowerState]
@@ -67803,9 +67814,7 @@
         index-ty
         (lower-ir-copy-value (& start-value))
         (lower-ir-copy-value (& end-value))
-        (if (= gang 0)
-          1
-          gang)
+        gang
         body-id
         true
         (& fold))

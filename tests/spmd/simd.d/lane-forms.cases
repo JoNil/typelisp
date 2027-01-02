@@ -103,6 +103,36 @@ file ways.tl
     42))
 end-file
 
+# A value that is the same in every lane, from a lane of it. Only a lane that there is not
+# tells such a loop that it has gangs.
+file uniform.tl
+(define (sums [a : (& (Slice i64))] [n : i64] [w : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (+ (spmd-shuffle w 0) (array-ref a i))))
+(define (sums-at [a : (& (Slice i64))] [n : i64] [w : i64] [k : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (+ (spmd-shuffle (+ w 1) k) (array-ref a i))))
+(define (most [a : (& (Slice i64))] [n : i64] [w : i64]) (:cold) : i64
+  (spmd-reduce max ([i : i64 0 n]) 0 (- (spmd-shuffle w 0) (array-ref a i))))
+(define (some [a : (& (Slice i64))] [n : i64] [w : i64]) (:cold) : bool
+  (spmd-reduce any ([i : i64 0 n]) false (> (array-ref a i) (spmd-shuffle w 0))))
+(define (floats [a : (& (Slice f64))] [n : i64] [w : f64]) (:cold) : f64
+  (spmd-reduce sum ([i : i64 0 n]) 0.0 (+ (spmd-shuffle w 0) (array-ref a i))))
+(define (map [a : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64] [w : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref o i) (+ (spmd-shuffle w 0) (array-ref a i)))))
+(define (main) : i64
+  (let [a (make-array i64 19)] [f (make-array f64 19)] [o (make-array i64 19)] [k : i64 0]
+    (while (< k 19) (set! (array-ref a k) k) (set! (array-ref f k) (cast k : f64)) (+= k 1))
+    (map (& a) (&mut o) 19 5)
+    (cond
+      [(!= (sums (& a) 19 5) 266) 1]
+      [(!= (sums-at (& a) 19 5 0) 285) 2]
+      [(!= (most (& a) 19 5) 5) 3]
+      [(not (some (& a) 19 17)) 4]
+      [(some (& a) 19 18) 5]
+      [(!= (floats (& f) 19 5.0) 266.0) 6]
+      [(!= (+ (array-ref o 0) (array-ref o 18)) 28) 7]
+      [else 42])))
+end-file
+
 case lane-forms
 source tests/spmd/lane_forms_gangs.tl
 do link-run
@@ -199,6 +229,13 @@ case lane-forms-local-chain
 source {{work}}/chain.tl
 do link-run
 exit scalar=26 sse2=25 avx2=23 avx512=23
+
+case lane-forms-uniform
+source {{work}}/uniform.tl
+do link-run
+exit 42
+in stderr
+empty
 
 case lane-forms-ways-{{each}}
 source {{work}}/ways.tl
