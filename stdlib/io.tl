@@ -1120,14 +1120,14 @@
 ;: ends with the call, so a loop that prints does not grow the caller's arena.
 (define (write-print-parts [fd : i64] [parts : (& parts (Slice String))]) : unit
   (let
-    [inline : (Array u8 192) (make-array u8 192)]
+    [inline : (Array u8 128) (make-array u8 128)]
     [total : i64 (parts-length parts)]
     (unsafe
       (let
         [buffer : (MutPtr u8) (ptr-cast (ptr-addr-of inline) : (MutPtr u8))]
         [private : i64 0]
         (when
-          (> total 192)
+          (> total 128)
           (let
             [caller : i64 (format.format-arena-current)]
             (set! private (format.format-arena-make))
