@@ -1,0 +1,14 @@
+# Direct field reads on reference-holding struct temporaries must compile and
+# run identically at every optimization level (-O0, -O1, -O2, -Os).
+target -
+opt 0 1 2 s
+args --stdlib-root {{root}}/stdlib
+do build-run
+
+case direct-field-holding-struct-ok
+source {{root}}/tests/safety/direct_field_holding_struct_ok.tl
+exit 65
+
+case direct-field-holding-owned-ok
+source {{root}}/tests/safety/direct_field_holding_owned_ok.tl
+exit 36

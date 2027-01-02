@@ -7593,6 +7593,7 @@
                         [(ast.AstType.Region _ _) true]
                         [_ false])
                       (> (tc-selected-reference-kind ctx (& resolved)) 0)
+                      (tc-selected-holding-type? ctx (& resolved))
                       (tc-type-reaches-cleanup? ctx resolved))
                       (tc-selected-place-acquire
                         ctx
@@ -20184,7 +20185,8 @@
 
 ;; A field of an evaluated owned value (a call result, a raw read, an unsafe
 ;; block): the value is consumed and the field is the result. Values holding
-;; references, regions, cleanup owners or arena handles keep the legacy route.
+;; references, regions, cleanup owners or arena handles go through a temporary
+;; place (`tc-selected-place-temporary-from-inferred`).
 (define (tc-infer-selected-value-field-from-inferred
   [ctx : TcContext]
   [env : TcTypeEnv]
