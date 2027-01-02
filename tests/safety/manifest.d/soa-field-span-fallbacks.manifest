@@ -1,0 +1,5 @@
+# Safety corpus cases for SoA field-span anchoring and fallback rules (#10628).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+soa_root_cleanup_field_reject|check-fail|tests/safety/soa_root_cleanup_field_reject.tl|tests/safety/soa_root_cleanup_field_reject.tl:7:3|soa: record `Holder` is not a Copy record: it declares cleanup
+soa_tli_fallback_reject|check-fail|tests/safety/soa_tli_fallback_reject.tl|tests/safety/soa_tli_fallback_reject.tl:3:9|soa: field `FileRead.bytes.slots` has unsupported type kind `dyn-array`

@@ -280,6 +280,16 @@
 (define (error [message : String]) : never
   (comptime-error message))
 
+;: Abort macro CTFE with a diagnostic anchored at `anchor`'s source span
+;: when `anchor` carries a valid span, otherwise at the macro call site.
+;; lint-allow: redundant-function-name
+(define (comptime-error-at [_anchor : Expr] [message : String]) : never
+  (comptime-error message))
+
+;: Abort macro CTFE with a diagnostic anchored at `anchor`'s source span.
+(define (error-at [anchor : Expr] [message : String]) : never
+  (comptime-error-at anchor message))
+
 ;: Mark an expression for unquote-splicing during macro CTFE.
 (define (expr-splice [value : Expr]) : Expr
   (expr-splice value))

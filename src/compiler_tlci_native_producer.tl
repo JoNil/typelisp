@@ -2966,6 +2966,7 @@
               [struct-field-name (indexed)]
               [enum-variant-name (indexed)]
               [struct-field-type (indexed)]
+              [struct-field-span (indexed)]
               [enum-variant-payload-type (double-indexed)]
               [function-param-type (indexed)]
               [tuple-element-type (indexed)]
@@ -5032,6 +5033,38 @@
                       (array-ref ops-count 0)
                       opened
                       "  (unsafe (comptime-host-diagnostic-from-value host session 0 0 0))\n")))]
+              ;; `(comptime.comptime-error-at anchor msg)` / `(comptime.error-at anchor msg)`:
+              ;; push anchor then message and invoke the anchored diagnostic callback.
+              [(and (string.eq head "comptime-error-at") (= argc 2))
+                (let
+                  [ops : (__tl_dyn-array String)
+                    (__tl_make-array String native-ops-cap)]
+                  [ops-count : (__tl_dyn-array i64) (__tl_make-array 0)]
+                  [anchor-opened : i64
+                    (native-computed-expr-ops
+                      context
+                      params
+                      (ast.ast-expr-list-get (& args) 0 0)
+                      (&mut ops)
+                      (&mut ops-count))]
+                  [msg-opened : i64
+                    (if (< anchor-opened 0)
+                      -1
+                      (native-computed-expr-ops
+                        context
+                        params
+                        (ast.ast-expr-list-get (& args) 1 0)
+                        (&mut ops)
+                        (&mut ops-count)))]
+                  (if (or
+                    (< msg-opened 0)
+                    (>= (array-ref ops-count 0) native-ops-cap))
+                    ""
+                    (native-arm-block-with-final
+                      ops
+                      (array-ref ops-count 0)
+                      (+ anchor-opened msg-opened)
+                      "  (unsafe (comptime-host-diagnostic-at-from-value host session 0 0 0))\n")))]
               [else
                 (native-computed-expr-code-linear context params node final)]))]
         [_ (native-computed-expr-code-linear context params node final)])]

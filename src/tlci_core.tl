@@ -641,6 +641,7 @@
   compiler-comptime-host-callback-struct-field-count
   compiler-comptime-host-callback-struct-field-name
   compiler-comptime-host-callback-struct-field-type
+  compiler-comptime-host-callback-struct-field-span
   compiler-comptime-host-callback-enum-variant-count
   compiler-comptime-host-callback-enum-variant-name
   compiler-comptime-host-callback-enum-variant-payload-count
@@ -774,6 +775,7 @@
   ;; unit/variable pattern for caller bytes with the template-source mark.
   compiler-comptime-host-callback-string-value
   compiler-comptime-host-callback-diagnostic-from-value
+  compiler-comptime-host-callback-diagnostic-at-from-value
   compiler-comptime-host-callback-pattern-var
   ;; More template construction (refs #5603): expr-array-set pops the value,
   ;; index, and target expressions and pushes the array-set! node; let-binding

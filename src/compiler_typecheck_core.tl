@@ -212,6 +212,8 @@
   (active-key-id i64)
   ;; Stable source-facing macro display-name id -> defining source path.
   (definition-paths tc_i64_i64_map.Map)
+  ;; Qualified struct key id -> defining source path id for `struct-field-span`.
+  (type-definition-paths tc_i64_i64_map.Map)
   ;; Generated macro `(owner-module, name)` pair -> scope-id in `scope-nodes`.
   (macro-scopes tc_i64_i64_map.Map)
   ;; Generated `: Decls` `(module, gen-key)` pair -> scope-id in `scope-nodes`.
@@ -1005,6 +1007,7 @@
         -1
         -1
         -1
+        (tc_i64_i64_map.with-capacity 64)
         (tc_i64_i64_map.with-capacity 64)
         (tc_i64_i64_map.with-capacity 16)
         (tc_i64_i64_map.with-capacity 16)
@@ -3695,6 +3698,7 @@
     (set! data.expansion-path-id -1)
     (tc-cache-map-clear! (&mut data.seen-sites))
     (tc-cache-map-clear! (&mut data.definition-paths))
+    (tc-cache-map-clear! (&mut data.type-definition-paths))
     (tc-cache-map-clear! (&mut data.macro-scopes))
     (tc-cache-map-clear! (&mut data.scope-keys))
     (set! data.scope-nodes.len 0)
@@ -46701,7 +46705,7 @@
 ;; id, `a` also its comptime helper aliases), then one type per parameter and
 ;; the result type, each one character of `tc-macro-helper-type-codes`. A table
 ;; instead of one binding call per row keeps this cold, cached setup small.
-(define tc-macro-helper-slots : (Array i64 137)
+(define tc-macro-helper-slots : (Array i64 140)
   (array
     (cbi.compiler-builtin-ctfe-slot "expr-string?")
     (cbi.compiler-builtin-ctfe-slot "expr-string-value")
@@ -46775,6 +46779,8 @@
     (cbi.compiler-builtin-ctfe-slot "reference-element-type")
     (cbi.compiler-builtin-ctfe-slot "comptime-error")
     (cbi.compiler-builtin-ctfe-slot "comptime-error")
+    (cbi.compiler-builtin-ctfe-slot "comptime-error-at")
+    (cbi.compiler-builtin-ctfe-slot "comptime-error-at")
     (cbi.compiler-builtin-ctfe-slot "type-kind")
     (cbi.compiler-builtin-ctfe-slot "type-key")
     (cbi.compiler-builtin-ctfe-slot "type-cleanup-owning?")
@@ -46786,6 +46792,7 @@
     (cbi.compiler-builtin-ctfe-slot "struct-field-type")
     (cbi.compiler-builtin-ctfe-slot "type-declared-align")
     (cbi.compiler-builtin-ctfe-slot "struct-field-declared-align")
+    (cbi.compiler-builtin-ctfe-slot "struct-field-span")
     (cbi.compiler-builtin-ctfe-slot "enum-variant-count")
     (cbi.compiler-builtin-ctfe-slot "enum-variant-name")
     (cbi.compiler-builtin-ctfe-slot "enum-variant-payload-count")
@@ -46841,7 +46848,7 @@
     (cbi.compiler-builtin-ctfe-slot "expr-binding-clause-list->expr-list")
     (cbi.compiler-builtin-ctfe-slot "expr-binding-clause-list->expr-list")))
 (define tc-macro-helper-signatures : String
-  "aeb|aes|isss|asss|isss|asss|isi|isi|isic|isic|issb|issb|isi|asi|iis|ais|ibe|abe|iie|aie|ase|ise|ase|iese|aese|ieie|aeie|iesee|aesee|iee|aee|iexe|aexe|ieee|ieeee|ieeeee|ix|ax|iexx|aexx|ieeee|aeeee|ip|isp|isPp|iP|ipPP|isiP|ipem|iM|imMM|ieMe|iee|aee|iee|aee|aee|aet|ass|assb|isse|asse|assb|aesex|asse|asse|aeeb|aeee|iee|aee|asn|isn|ies|ies|ieb|ies|ies|ies|iei|ieis|ieie|iei|ieii|iei|ieis|ieii|ieiie|iee|iee|aee|iei|ieb|iei|ieie|iei|ieie|iee|ieb|aeb|ieb|aeb|ieb|aeb|iee|aee|iee|aee|iee|aee|ixi|axi|ixie|axie|iCe|aCe|iCe|aCe|iDi|aDi|iDiC|aDiC|iDx|aDx|iBs|aBs|iBb|aBb|iBe|aBe|iBe|aBe|iFi|aFi|iFiB|aFiB|iFx|aFx|")
+  "aeb|aes|isss|asss|isss|asss|isi|isi|isic|isic|issb|issb|isi|asi|iis|ais|ibe|abe|iie|aie|ase|ise|ase|iese|aese|ieie|aeie|iesee|aesee|iee|aee|iexe|aexe|ieee|ieeee|ieeeee|ix|ax|iexx|aexx|ieeee|aeeee|ip|isp|isPp|iP|ipPP|isiP|ipem|iM|imMM|ieMe|iee|aee|iee|aee|aee|aet|ass|assb|isse|asse|assb|aesex|asse|asse|aeeb|aeee|iee|aee|asn|isn|aesn|iesn|ies|ies|ieb|ies|ies|ies|iei|ieis|ieie|iei|ieii|ieie|iei|ieis|ieii|ieiie|iee|iee|aee|iei|ieb|iei|ieie|iei|ieie|iee|ieb|aeb|ieb|aeb|ieb|aeb|iee|aee|iee|aee|iee|aee|ixi|axi|ixie|axie|iCe|aCe|iCe|aCe|iDi|aDi|iDiC|aDiC|iDx|aDx|iBs|aBs|iBb|aBb|iBe|aBe|iBe|aBe|iFi|aFi|iFiB|aFiB|iFx|aFx|")
 
 ;; e Expr, x ExprList, s String, i i64, b bool, c char, n Never, C clause,
 ;; D clause list, B binding clause, F binding clause list, p pattern,
@@ -46877,7 +46884,7 @@
   [found : (&mut ast.AstMaybeType)]) : TcTypeEnv
   (let
     [pos : i64 0]
-    (for [row (iterator.range 0 136)]
+    (for [row (iterator.range 0 139)]
       (let
         [end (+ pos 1)]
         [id
@@ -81124,7 +81131,7 @@
   (cbi.compiler-builtin-refresh!)
   (let
     [rows
-      "size-of|align-of|offset-of|__tl_string_length|string-length|array-length|length|__tl_array-length|slice-view|slice-mut-view|slice-split-at|slice-split-at-mut|__tl_bytes-view|__tl_bytes-mut-view|__tl_string_ref|string-ref|char-at|atomic-load|atomic-store!|atomic-add!|atomic-fetch-add!|atomic-cas!|volatile-load|volatile-store!|arena-make-atomic|arena-make|make-atomic|make|tls-current-arena|tls-current-arena-set!|__tl_string_eq|__tl_string_to_int|eq|string-eq|string=?|string-append|string-concat|__tl_float_sqrt|__tl_float_to_bits|__tl_float_from_bits|__tl_float_mul_add|c-fn-check|cpuid-eax|cpuid-ebx|cpuid-ecx|cpuid-edx|xgetbv|program-argc|program-argv|program-envp|syscall|append|concat|>int|error|comptime-error|borrowed-owner-hook|module-value?|module-value-type|type-info|type-kind|type-key|type-nominal-module|type-nominal-name|struct-field-count|enum-variant-count|array-element-type|array-dynamic?|tuple-element-count|function-param-count|function-return-type|box-element-type|reference-element-type|type-expr|type-cleanup-owning?|type-cleanup-function|type-declared-align|struct-field-name|struct-field-type|enum-variant-name|enum-variant-payload-count|enum-variant-payload-type|tuple-element-type|function-param-type|struct-field-declared-align"]
+      "size-of|align-of|offset-of|__tl_string_length|string-length|array-length|length|__tl_array-length|slice-view|slice-mut-view|slice-split-at|slice-split-at-mut|__tl_bytes-view|__tl_bytes-mut-view|__tl_string_ref|string-ref|char-at|atomic-load|atomic-store!|atomic-add!|atomic-fetch-add!|atomic-cas!|volatile-load|volatile-store!|arena-make-atomic|arena-make|make-atomic|make|tls-current-arena|tls-current-arena-set!|__tl_string_eq|__tl_string_to_int|eq|string-eq|string=?|string-append|string-concat|__tl_float_sqrt|__tl_float_to_bits|__tl_float_from_bits|__tl_float_mul_add|c-fn-check|cpuid-eax|cpuid-ebx|cpuid-ecx|cpuid-edx|xgetbv|program-argc|program-argv|program-envp|syscall|append|concat|>int|error|comptime-error|error-at|comptime-error-at|borrowed-owner-hook|module-value?|module-value-type|type-info|type-kind|type-key|type-nominal-module|type-nominal-name|struct-field-count|enum-variant-count|array-element-type|array-dynamic?|tuple-element-count|function-param-count|function-return-type|box-element-type|reference-element-type|type-expr|type-cleanup-owning?|type-cleanup-function|type-declared-align|struct-field-name|struct-field-type|enum-variant-name|enum-variant-payload-count|enum-variant-payload-type|tuple-element-type|function-param-type|struct-field-declared-align|struct-field-span"]
     (unsafe
       (when
         (= addr 0)
@@ -94713,27 +94720,38 @@
             (in-arena
               (unsafe
                 (arena.from-raw-handle owner))
-              (ctfe_support.ctfe-env-with-metadata-and-pools-and-source-names-and-macro-state
-                (let
-                  [program : ast.AstProgram (tc-context-program ctx)]
-                  (match program
+              (let
+                [program : ast.AstProgram (tc-context-program ctx)]
+                [layouts : ctfe_support.CtfeLayoutInfoList
+                  (match (& program)
                     [(Program decls-box)
                       (let
-                        [decls : ast.AstDeclList (deref decls-box)]
+                        [decls (& (deref decls-box))]
                         (ctfe_support.ctfe-build-seen-reset!)
                         (tc-ctfe-layouts-from-decls
                           ctx
-                          (& decls)
+                          decls
                           cbi.compiler-builtin-id-fix-empty
                           (ctfe_support.ctfe-layout-info-list-with-capacity
                             ;; Splice extension grows this owner-arena vector
                             ;; geometrically; reserve only the known program surface.
-                            (ctfe_support.ctfe-metadata-decl-capacity (& decls)))))]))
-                (ctfe_support.ctfe-reflections-from-program
-                  (& (tc-context-program ctx)))
-                (tc-context-pools ctx)
-                (tc-context-source-names ctx)
-                (tc-macro-ctfe-state state)))]
+                            (ctfe_support.ctfe-metadata-decl-capacity decls))))])]
+                [raw-reflections : ctfe_support.CtfeReflectInfoList
+                  (ctfe_support.ctfe-reflections-from-program (& program))]
+                [reflections : ctfe_support.CtfeReflectInfoList
+                  (match (& program)
+                    [(Program decls-box)
+                      (macro-apply-type-definition-paths-to-reflections!
+                        ctx
+                        (& (deref decls-box))
+                        cbi.compiler-builtin-id-fix-empty
+                        raw-reflections)])]
+                (ctfe_support.ctfe-env-with-metadata-and-pools-and-source-names-and-macro-state
+                  layouts
+                  reflections
+                  (tc-context-pools ctx)
+                  (tc-context-source-names ctx)
+                  (tc-macro-ctfe-state state))))]
           (tc-macro-walk-set! state macro-expand-ctfe-env-value built)
           (tc-macro-walk-set! state macro-expand-ctfe-env-owner-arena owner)
           (tc-macro-walk-set! state macro-expand-ctfe-env-has-metadata true)
@@ -108940,7 +108958,8 @@
     (ctfe_support.ctfe-builtin-inspector-id? id)
     (ctfe_support.ctfe-builtin-expr-clause-list-inspector-id? id)
     (ctfe_support.ctfe-builtin-expr-binding-clause-list-inspector-id? id)
-    (ctfe_support.ctfe-builtin-comptime-error-id? id)))
+    (ctfe_support.ctfe-builtin-comptime-error-id? id)
+    (ctfe_support.ctfe-builtin-comptime-error-at-id? id)))
 
 (define (tc-comptime-purity-var
   [ctx : TcContext]
@@ -109593,7 +109612,8 @@
                   (= call-id (cbi.compiler-builtin-ctfe "struct-field-type"))
                   (=
                     call-id
-                    (cbi.compiler-builtin-ctfe "struct-field-declared-align")))
+                    (cbi.compiler-builtin-ctfe "struct-field-declared-align"))
+                  (= call-id (cbi.compiler-builtin-ctfe "struct-field-span")))
                 (tc-macro-abstract-mask-allows? state (shl 1 19))]
               [(or
                   (= call-id (cbi.compiler-builtin-ctfe "enum-variant-count"))
@@ -109685,7 +109705,10 @@
                       (=
                         call-id
                         (cbi.compiler-builtin-ctfe
-                          "struct-field-declared-align")))
+                          "struct-field-declared-align"))
+                      (=
+                        call-id
+                        (cbi.compiler-builtin-ctfe "struct-field-span")))
                     "struct"]
                   [(or
                       (=
@@ -128675,12 +128698,20 @@
                       decls
                       module-id
                       grown-layouts)]
-                  [next-reflections : ctfe_support.CtfeReflectInfoList
+                  [raw-reflections : ctfe_support.CtfeReflectInfoList
                     (ctfe_support.ctfe-reflections-from-decls
                       decls
                       (tc-env-key-name-text module-id)
                       module-id
                       grown-reflections)]
+                  [_indexed-paths : unit
+                    (macro-definition-paths-index! ctx decls paths module-id)]
+                  [next-reflections : ctfe_support.CtfeReflectInfoList
+                    (macro-apply-type-definition-paths-to-reflections!
+                      ctx
+                      decls
+                      module-id
+                      raw-reflections)]
                   (begin
                     (tc-macro-walk-set!
                       state
@@ -130619,6 +130650,66 @@
     [p (tc-context-pools-ref (& ctx))]
     (or (macro-expr-fetched? p call false) (macro-expr-list-fetched? p args))))
 
+(define (macro-type-definition-key [mod : i64] [name : i64]) : i64
+  (if (= mod cbi.compiler-builtin-id-fix-empty)
+    name
+    (ctfe_support.ctfe-qualified-name-key-id mod name)))
+
+(define (macro-type-definition-path-id [ctx : TcContext] [key-id : i64]) : i64
+  (let
+    [state (tc-job-state-macro-call-sites (tc-context-job-state ctx))]
+    [data (tc-macro-call-site-state-data state)]
+    (match (tc_i64_i64_map.get (& data.type-definition-paths) key-id)
+      [(LookupFound path-id) path-id]
+      [(LookupMissing) -1])))
+
+(define (macro-type-definition-path-note-id!
+  [ctx : TcContext]
+  [mod : i64]
+  [name : i64]
+  [path : i64]) : unit
+  (when
+    (>= name 0)
+    (let
+      [s (tc-job-state-macro-call-sites (tc-context-job-state ctx))]
+      [d (tc-macro-call-site-state-data s)]
+      [k (macro-type-definition-key mod name)]
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle d.fixed-storage-arena))
+        (tc_i64_i64_map.insert-ref! (&mut d.type-definition-paths) k path)
+        (tc-macro-call-site-state-data-set! s d)))))
+
+(define (macro-apply-type-definition-paths-to-reflections!
+  [ctx : TcContext]
+  [decls : (& ast.AstDeclList)]
+  [start-mod : i64]
+  [reflections : ctfe_support.CtfeReflectInfoList]) : ctfe_support.CtfeReflectInfoList
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [mod-id : i64
+      (if (< start-mod 0)
+        cbi.compiler-builtin-id-fix-empty
+        start-mod)]
+    [cur : ctfe_support.CtfeReflectInfoList reflections]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-list-unwrapped-ref-at decls index)
+        [(Module next-mod) (set! mod-id next-mod)]
+        [(or (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _))
+          (let
+            [key-id : i64 (macro-type-definition-key mod-id name)]
+            [path-id : i64 (macro-type-definition-path-id ctx key-id)]
+            (when
+              (>= path-id 0)
+              (set!
+                cur
+                (ctfe_support.ctfe-reflect-info-list-set-struct-path-id!
+                  cur
+                  key-id
+                  path-id))))]
+        [_ unit]))
+    cur))
+
 (define (macro-definition-path-note-id!
   [ctx : TcContext]
   [mod : i64]
@@ -130676,6 +130767,12 @@
                     o
                     (ci.intern-borrowed path)))]
               [_ (ci.intern-borrowed path)]))))]
+    [(or (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _))
+      (macro-type-definition-path-note-id!
+        ctx
+        module-id
+        name
+        (ci.intern-borrowed path))]
     [(Unsafe inner) (macro-definition-path-note-decl! ctx module-id inner path)]
     [(ModuleBody nested body)
       (for [i (iterator.range 0 (ast.ast-decl-list-len body))]
@@ -148932,6 +149029,20 @@
                           (let
                             [recorded : String
                               (embedded_tlci.compiler-comptime-host-diagnostic-text)]
+                            [anchored? : bool
+                              (and
+                                (=
+                                  status
+                                  tlci.tlci-host-callback-status-diagnostic)
+                                (embedded_tlci.compiler-comptime-host-diagnostic-anchored?))]
+                            [anchored-path : String
+                              (if anchored?
+                                (embedded_tlci.compiler-comptime-host-diagnostic-path)
+                                "")]
+                            [anchored-span : ast.AstSourceSpan
+                              (if anchored?
+                                (embedded_tlci.compiler-comptime-host-diagnostic-span)
+                                (ast.ast-source-span 0 0 0 0))]
                             [message : String
                               (macro-tlci-resolved-catalog-status-diagnostic
                                 catalog
@@ -148965,15 +149076,28 @@
                                   5
                                   status))
                               (embedded_tlci.compiler-comptime-host-session-close!)
-                              (Err
-                                (ctfe_support.ctfe-diagnostic-at-expr
-                                  (if (=
-                                    status
-                                    tlci.tlci-host-callback-status-fuel-exhausted)
-                                    (ComptimeFuel)
-                                    (ComptimeEvaluation))
-                                  call-expr
-                                  message))))]))])))))))))
+                              (if anchored?
+                                (begin
+                                  (ctfe_support.ctfe-author-error-anchored-set!
+                                    (tc-context-ctfe-macro-state ctx)
+                                    true)
+                                  (Err
+                                    (ctfe_support.ctfe-diagnostic-at-path-and-span
+                                      (ComptimeEvaluation)
+                                      (& anchored-path)
+                                      (&
+                                        (ast.AstMaybeSourceSpan.Some
+                                          anchored-span))
+                                      message)))
+                                (Err
+                                  (ctfe_support.ctfe-diagnostic-at-expr
+                                    (if (=
+                                      status
+                                      tlci.tlci-host-callback-status-fuel-exhausted)
+                                      (ComptimeFuel)
+                                      (ComptimeEvaluation))
+                                    call-expr
+                                    message)))))]))])))))))))
 
 ;; The provenance gate comes before identity construction and catalog access,
 ;; so source stdlib macros and unrelated packages pay neither cost.
@@ -151097,37 +151221,40 @@
                     (= (cdiag.compiler-diagnostic-col diagnostic) 1)
                     (= (cdiag.compiler-diagnostic-end-line diagnostic) 1)
                     (= (cdiag.compiler-diagnostic-end-col diagnostic) 1))]
-                (if (or span-less? (macro-stdlib-body? fallback-module-id))
-                  (Err (macro-error-at-invocation ctx diag invocation-span))
-                  ;; A spanned evaluation, fuel or `comptime-error` failure is
-                  ;; in the macro's body.
-                  ;; Without an invocation path the call-site frame is pathless
-                  ;; and would take the filled path, so leave both pathless then.
-                  (let
-                    [path-id : i64
-                      (if (and
-                        (string.eq
-                          (cdiag.compiler-diagnostic-path diagnostic)
-                          "")
-                        (not (string.eq (macro-invocation-path ctx) ""))
-                        (or
-                          (string.eq (& code) "E0505")
-                          (string.eq (& code) "E0506")
-                          (string.eq (& code) "E0507")))
-                        (macro-definition-path-id
-                          ctx
-                          (ci.intern
-                            (macro-decl-name-display
-                              macro-name-id
-                              fallback-module-id)))
-                        -1)]
-                    (if (< path-id 0)
-                      (Err diag)
-                      (Err
-                        (box
-                          (cdiag.compiler-diagnostic-with-path
-                            diagnostic
-                            (& (ci.intern-str path-id))))))))))])))))
+                (if (ctfe_support.ctfe-author-error-anchored?
+                  (tc-context-ctfe-macro-state ctx))
+                  (Err diag)
+                  (if (or span-less? (macro-stdlib-body? fallback-module-id))
+                    (Err (macro-error-at-invocation ctx diag invocation-span))
+                    ;; A spanned evaluation, fuel or `comptime-error` failure is
+                    ;; in the macro's body.
+                    ;; Without an invocation path the call-site frame is pathless
+                    ;; and would take the filled path, so leave both pathless then.
+                    (let
+                      [path-id : i64
+                        (if (and
+                          (string.eq
+                            (cdiag.compiler-diagnostic-path diagnostic)
+                            "")
+                          (not (string.eq (macro-invocation-path ctx) ""))
+                          (or
+                            (string.eq (& code) "E0505")
+                            (string.eq (& code) "E0506")
+                            (string.eq (& code) "E0507")))
+                          (macro-definition-path-id
+                            ctx
+                            (ci.intern
+                              (macro-decl-name-display
+                                macro-name-id
+                                fallback-module-id)))
+                          -1)]
+                      (if (< path-id 0)
+                        (Err diag)
+                        (Err
+                          (box
+                            (cdiag.compiler-diagnostic-with-path
+                              diagnostic
+                              (& (ci.intern-str path-id)))))))))))])))))
 
 (define (macro-bind-transformer-expanded-profiled
   [ctx : TcContext]
@@ -151375,22 +151502,25 @@
                 macro-name
                 expanded-args))
             (Err
-              (if (macro-stdlib-body? fallback-module-id)
-                (macro-error-at-invocation ctx (box diag) invocation-span)
-                (macro-native-error-located
-                  ctx
-                  fallback-module
-                  fallback-module-id
-                  declaration-id
-                  macro-name-id
-                  macro-name
-                  params
-                  body
-                  depth
-                  expanded-args
-                  env
-                  invocation-span
-                  (box diag)))))]
+              (if (ctfe_support.ctfe-author-error-anchored?
+                (tc-context-ctfe-macro-state ctx))
+                (box diag)
+                (if (macro-stdlib-body? fallback-module-id)
+                  (macro-error-at-invocation ctx (box diag) invocation-span)
+                  (macro-native-error-located
+                    ctx
+                    fallback-module
+                    fallback-module-id
+                    declaration-id
+                    macro-name-id
+                    macro-name
+                    params
+                    body
+                    depth
+                    expanded-args
+                    env
+                    invocation-span
+                    (box diag))))))]
         [(or (No) (Shell))
           (macro-note-stdlib-tlci-route
             (tc-context-macro-state ctx)
@@ -151565,22 +151695,25 @@
           ;; Operands that bind put the failure in the transformer's body.
           [(Ok env)
             (Err
-              (if (macro-stdlib-body? fallback-module-id)
-                (macro-error-at-invocation ctx diag invocation-span)
-                (macro-native-error-located
-                  ctx
-                  fallback-module
-                  fallback-module-id
-                  declaration-id
-                  macro-name-id
-                  macro-name
-                  params
-                  body
-                  depth
-                  expanded-args
-                  env
-                  invocation-span
-                  diag)))]
+              (if (ctfe_support.ctfe-author-error-anchored?
+                (tc-context-ctfe-macro-state ctx))
+                diag
+                (if (macro-stdlib-body? fallback-module-id)
+                  (macro-error-at-invocation ctx diag invocation-span)
+                  (macro-native-error-located
+                    ctx
+                    fallback-module
+                    fallback-module-id
+                    declaration-id
+                    macro-name-id
+                    macro-name
+                    params
+                    body
+                    depth
+                    expanded-args
+                    env
+                    invocation-span
+                    diag))))]
           [(Err _) (Err diag)]))]
     [(PreparedEnv env)
       (macro-eval-transformer-interpreted-value
@@ -158558,6 +158691,19 @@
           [diag (& (deref boxed))]
           [origin-id : i64 (tuple-ref site 1)]
           (cond
+            [(and
+                (macro-diagnostic-author-error? diag)
+                (ctfe_support.ctfe-author-error-anchored?
+                  (tc-context-ctfe-macro-state ctx)))
+              (if (string.eq (cdiag.compiler-diagnostic-path diag) "")
+                (Err
+                  (box
+                    (if (>= origin-id 0)
+                      (cdiag.compiler-diagnostic-with-path
+                        diag
+                        (& (ci.intern-str origin-id)))
+                      (cdiag.compiler-diagnostic-with-path diag decl-path))))
+                (Err boxed))]
             [(macro-diagnostic-author-error? diag)
               (Err
                 (box
@@ -161688,7 +161834,23 @@
                 reflections
                 (& mod-text)
                 module-id
-                decl))))))
+                decl)
+              (match (ast.ast-decl-unwrapped-ref decl)
+                [(or (DefStruct _ name _ _ _)
+                     (DefStructLifetimes _ name _ _ _ _))
+                  (let
+                    [key-id : i64 (macro-type-definition-key module-id name)]
+                    [path-id : i64 (macro-type-definition-path-id ctx key-id)]
+                    (when
+                      (>= path-id 0)
+                      (let
+                        [_updated : ctfe_support.CtfeReflectInfoList
+                          (ctfe_support.ctfe-reflect-info-list-set-struct-path-id!
+                            (ctfe_support.ctfe-env-reflections (& ctfe-env))
+                            key-id
+                            path-id)]
+                        unit)))]
+                [_ unit]))))))
     (if macro?
       (Ok env)
       (macro-decl-output-bind-settled-decl! ctx env open? decl module-id))))

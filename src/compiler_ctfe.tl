@@ -15,6 +15,7 @@
 (import stdlib.arena)
 (import stdlib.byte_buf)
 (import compiler_ast_types as ast)
+(import compiler_parse_core as parser)
 (import compiler_comptime_diagnostics_core as comptime_diagnostics)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
@@ -42,6 +43,9 @@
   (failed-operand-pools ast.AstNodePoolContext)
   ;; The unreadable name the running transformer made last, or -1 (#12591).
   (unreadable-name i64)
+  ;; True when the running transformer raised `comptime-error-at` with a valid
+  ;; anchor span; prevents caller-site fallbacks from overwriting that anchor.
+  (author-error-anchored? bool)
   (result-may-contain-macro bool)
   (visible-macro-name-set ctfe_key_map.Map)
   (visible-macro-name-bits (__tl_dyn-array u64))
@@ -75,6 +79,7 @@
           -1
           (ast.AstNodePoolContext 0 0 0)
           -1
+          false
           false
           (ctfe_key_map.with-capacity 1)
           (__tl_make-array u64 0)
@@ -193,7 +198,20 @@
     (unsafe
       (set! (deref data).result-hygiene-free-node -1)
       (set! (deref data).unreadable-name -1)
+      (set! (deref data).author-error-anchored? false)
       (set! (deref data).expansion-module-id module-id))))
+
+(define (ctfe-author-error-anchored? [state : CompilerCtfeMacroState]) : bool
+  (unsafe
+    (deref (compiler-ctfe-macro-state-view state)).author-error-anchored?))
+
+(define (ctfe-author-error-anchored-set!
+  [state : CompilerCtfeMacroState]
+  [anchored? : bool]) : unit
+  (unsafe
+    (set!
+      (deref (compiler-ctfe-macro-state-ptr state)).author-error-anchored?
+      anchored?)))
 
 (define (ctfe-result-hygiene-free-note-for-state!
   [state : CompilerCtfeMacroState]
@@ -582,6 +600,9 @@
 (define (ctfe-builtin-comptime-error-id? [name-id : i64]) : bool
   (= name-id (ctfe-builtin "comptime-error")))
 
+(define (ctfe-builtin-comptime-error-at-id? [name-id : i64]) : bool
+  (= name-id (ctfe-builtin "comptime-error-at")))
+
 (define (ctfe-builtin-reflection-primary-id? [name-id : i64]) : bool
   (or
     (ctfe-builtin-id-any4?
@@ -625,7 +646,8 @@
       (ctfe-builtin "enum-variant-payload-type")
       (ctfe-builtin "tuple-element-type")
       (ctfe-builtin "function-param-type")
-      (ctfe-builtin "struct-field-declared-align"))))
+      (ctfe-builtin "struct-field-declared-align"))
+    (= name-id (ctfe-builtin "struct-field-span"))))
 
 (define (ctfe-builtin-reflection-id? [name-id : i64]) : bool
   (or
@@ -1439,12 +1461,13 @@
 ;; CTFE-owned type reflection metadata. Typecheck and specialization build this
 ;; from `AstProgram` and pass it into CTFE without making CTFE import either pass.
 (defenum CtfeReflectField
-  (Field i64 ast.AstType bool))
+  (Field i64 ast.AstType bool ast.AstSourceSpan i64))
 
 (defstruct CtfeReflectFieldList
   (slots (__tl_dyn-array CtfeReflectField))
   (len i64)
-  (foreign? bool))
+  (foreign? bool)
+  (origin-key i64))
 
 (defenum CtfeReflectVariant
   (Variant i64 ast.AstTypeList))
@@ -1492,10 +1515,10 @@
       (__tl_make-array CtfeReflectField (array-length items.slots))]
     (for [index (iterator.range 0 items.len)]
       (match (& (array-ref items.slots index))
-        [(Field name ty opaque?)
-          (set! (array-ref slots index) (Field name ty opaque?))
+        [(Field name ty opaque? span path-id)
+          (set! (array-ref slots index) (Field name ty opaque? span path-id))
           unit]))
-    (CtfeReflectFieldList slots items.len items.foreign?)))
+    (CtfeReflectFieldList slots items.len items.foreign? items.origin-key)))
 
 (define (clone-ctfe-reflect-variant-list [items : (& CtfeReflectVariantList)]) : CtfeReflectVariantList
   (let
@@ -1997,7 +2020,7 @@
     items))
 
 (define (ctfe-reflect-field-list-with-capacity [capacity : i64]) : CtfeReflectFieldList
-  (CtfeReflectFieldList (__tl_make-array CtfeReflectField capacity) 0 false))
+  (CtfeReflectFieldList (__tl_make-array CtfeReflectField capacity) 0 false 0))
 
 (define (ctfe-reflect-field-list-ref
   [items : (& CtfeReflectFieldList)]
@@ -2011,7 +2034,7 @@
     [n : i64 items.len]
     [slots : (__tl_dyn-array CtfeReflectField) items.slots]
     (set! (array-ref slots n) value)
-    (CtfeReflectFieldList slots (+ n 1) items.foreign?)))
+    (CtfeReflectFieldList slots (+ n 1) items.foreign? items.origin-key)))
 
 (define (ctfe-reflect-variant-list-with-capacity [capacity : i64]) : CtfeReflectVariantList
   (CtfeReflectVariantList (__tl_make-array CtfeReflectVariant capacity) 0))
@@ -2927,13 +2950,23 @@
           (+ index 1)
           (ctfe-reflect-field-list-push
             out
-            (Field (ci.intern-syntax-id-value name) ty opaque?)))])))
+            (Field
+              (ci.intern-syntax-id-value name)
+              ty
+              opaque?
+              (ast.ast-source-span 0 0 0 0)
+              -1)))])))
 
 (define (ctfe-reflect-field-list-from-fields [fields : (& ast.AstFieldDefList)]) : CtfeReflectFieldList
-  (ctfe-reflect-field-list-from-fields-into
-    fields
-    0
-    (ctfe-reflect-field-list-with-capacity fields.len)))
+  (let
+    [out : CtfeReflectFieldList
+      (ctfe-reflect-field-list-with-capacity fields.len)]
+    (set!
+      out.origin-key
+      (if (> fields.len 0)
+        (parser.compiler-parse-field-def-list-origin-key fields)
+        0))
+    (ctfe-reflect-field-list-from-fields-into fields 0 out)))
 
 (define (ctfe-reflect-variant-list-from-variants-into
   [variants : (& variants ast.AstVariantDefList)]
@@ -3303,9 +3336,58 @@
 (define (ctfe-fuel-limit) : i64
   cdiag.compiler-comptime-fuel-default)
 
-;; Build a diagnostic anchored at the (possibly spanned) expression.
-(define (ctfe-diagnostic-at-span
+(define (ctfe-span-valid? [span : ast.AstSourceSpan]) : bool
+  (and
+    (> (ast.ast-source-span-start-line span) 0)
+    (> (ast.ast-source-span-start-col span) 0)))
+
+;; Record the defining file path id on every source-spanned field of struct
+;; `key-id`. Fields without a valid source span (e.g. `.tli`-hydrated types)
+;; keep path id `-1`.
+(define (ctfe-reflect-info-list-set-struct-path-id!
+  [infos : CtfeReflectInfoList]
+  [key-id : i64]
+  [path-id : i64]) : CtfeReflectInfoList
+  (when
+    (>= path-id 0)
+    (match (ctfe_key_map.get (& infos.index) key-id)
+      [(LookupFound slot)
+        (let
+          [needs-update? : bool
+            (match (& (array-ref infos.slots slot))
+              [(Struct _ _ _ _ _ fields _)
+                (or
+                  (and (> fields.len 0) (!= fields.origin-key 0))
+                  (any? [index (iterator.range 0 fields.len)]
+                    (match (ctfe-reflect-field-list-ref (& fields) index)
+                      [(Field _ _ _ span _) (ctfe-span-valid? span)])))]
+              [_ false])]
+          (when
+            needs-update?
+            (match (clone-ctfe-reflect-info (& (array-ref infos.slots slot)))
+              [(Struct key module name canonical-id cleanup fields markers)
+                (for [index (iterator.range 0 fields.len)]
+                  (let
+                    [field : CtfeReflectField
+                      (ctfe-reflect-field-list-ref (& fields) index)]
+                    (match field
+                      [(Field field-name ty opaque? span _)
+                        (when
+                          (or (!= fields.origin-key 0) (ctfe-span-valid? span))
+                          (set!
+                            (array-ref fields.slots index)
+                            (Field field-name ty opaque? span path-id)))])))
+                (set!
+                  (array-ref infos.slots slot)
+                  (Struct key module name canonical-id cleanup fields markers))]
+              [_ unit])))]
+      [(LookupMissing) unit]))
+  infos)
+
+;; Build a diagnostic anchored at the (possibly spanned) expression and path.
+(define (ctfe-diagnostic-at-path-and-span
   [kind : cdiag.CompilerMacroKind]
+  [path : (& str)]
   [span : (& ast.AstMaybeSourceSpan)]
   [message : String])
   (:cold) : cdiag.CompilerDiagnostic
@@ -3320,12 +3402,21 @@
         message)]
     [diag : cdiag.CompilerDiagnostic
       (match span
-        [(Some at) (cdiag.compiler-diagnostic-from-ast-span "" at text)]
-        [(No) (cdiag.compiler-diagnostic-at-start "" text)])]
+        [(Some at)
+          (cdiag.compiler-diagnostic-from-ast-span (string.copy path) at text)]
+        [(No) (cdiag.compiler-diagnostic-at-start (string.copy path) text)])]
     (cdiag.compiler-diagnostic-with-category
       (& diag)
       (cdiag.compiler-diagnostic-code-category
         (& (cdiag.compiler-diagnostic-code-or-empty (& diag)))))))
+
+;; Build a diagnostic anchored at the (possibly spanned) expression.
+(define (ctfe-diagnostic-at-span
+  [kind : cdiag.CompilerMacroKind]
+  [span : (& ast.AstMaybeSourceSpan)]
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
+  (ctfe-diagnostic-at-path-and-span kind "" span message))
 
 (define (ctfe-diagnostic-at-expr-id
   [kind : cdiag.CompilerMacroKind]
@@ -5936,7 +6027,7 @@
     (>= index fields.len))
     (Err "index out of range")
     (match (ctfe-reflect-field-list-ref fields index)
-      [(Field name _ _) (Ok name)])))
+      [(Field name _ _ _ _) (Ok name)])))
 
 (define (ctfe-reflect-field-type-at
   [fields : (& CtfeReflectFieldList)]
@@ -5949,8 +6040,95 @@
     (>= index fields.len))
     (Err "index out of range")
     (match (ctfe-reflect-field-list-ref fields index)
-      [(Field _ ty _)
+      [(Field _ ty _ _ _)
         (Ok (ctfe-reflect-resolve-type-in-scope pools infos alias-scope (& ty)))])))
+
+(defenum ResultCtfeFieldSpanLookup
+  (Ok ast.AstSourceSpan i64)
+  (Err String))
+
+;; Resolve a field's declaration span lazily so ordinary compiles never scan
+;; the reader's member-origin pool unless `struct-field-span` is called.
+(define (ctfe-reflect-field-span-at
+  [fields : (& CtfeReflectFieldList)]
+  [index : i64]) : ResultCtfeFieldSpanLookup
+  (if (or (< index 0) (>= index fields.len))
+    (Err "index out of range")
+    (match (ctfe-reflect-field-list-ref fields index)
+      [(Field _ _ _ span path-id)
+        (if (ctfe-span-valid? span)
+          (Ok span path-id)
+          (if (!= fields.origin-key 0)
+            (let
+              [resolved : ast.AstSourceSpan
+                (parser.compiler-parse-member-origin-span
+                  fields.origin-key
+                  index
+                  (ast.ast-source-span 0 0 0 0))]
+              (Ok
+                resolved
+                (if (ctfe-span-valid? resolved)
+                  path-id
+                  -1)))
+            (Ok span -1)))])))
+
+;; Build a lightweight `Expr` carrying a field's source span and optional file
+;; path id (via a caller-origin `MacroExpansion` marker with macro name `-1`).
+(define (ctfe-span-anchor-expr-with-pools
+  [pools : ast.AstNodePoolContext]
+  [span : ast.AstSourceSpan]
+  [path-id : i64]) : CompilerCtfeValue
+  (let
+    [inner : i64 (ast.ast-node-pool-context-expr-push pools (Literal (Unit)))]
+    [node : i64
+      (if (ctfe-span-valid? span)
+        (let
+          [marked : i64
+            (if (>= path-id 0)
+              (ast.ast-node-pool-context-expr-push
+                pools
+                (MacroExpansion
+                  inner
+                  (ast.ast-checked-syntax-origin -1 path-id false)
+                  -1))
+              inner)]
+          (ast.ast-expr-source-view-with-pools pools marked span))
+        inner)]
+    (CapturedExpr node (Unit) pools)))
+
+(defstruct CtfeAnchorLocation
+  (has-span? bool)
+  (span ast.AstSourceSpan)
+  (path-id i64))
+
+;; Extract the first valid source span and caller-origin file path id from an
+;; anchor `Expr` node, looking through `Spanned` and `MacroExpansion` wrappers.
+(define (ctfe-expr-anchor-location
+  [pools : (& pools ast.AstNodePoolContext)]
+  [node : i64]) : CtfeAnchorLocation
+  (let
+    [cur : i64 node]
+    [has-span? : bool false]
+    [span : ast.AstSourceSpan (ast.ast-source-span 0 0 0 0)]
+    [path-id : i64 -1]
+    [done : bool false]
+    (while (and (not done) (>= cur 0))
+      (match (ast.ast-node-pool-context-expr-get (deref pools) cur)
+        [(Spanned inner s)
+          (when
+            (and (not has-span?) (ctfe-span-valid? s))
+            (set! has-span? true)
+            (set! span s))
+          (set! cur inner)]
+        [(MacroExpansion inner prov macro-name-id)
+          (when
+            (and (< path-id 0) (< macro-name-id 0))
+            (let
+              [origin-id : i64 (ci.intern-composite-right-id-unchecked prov)]
+              (when (>= origin-id 0) (set! path-id origin-id))))
+          (set! cur inner)]
+        [_ (set! done true)]))
+    (CtfeAnchorLocation has-span? span path-id)))
 
 (define (ctfe-reflect-variant-name-at
   [variants : (& CtfeReflectVariantList)]
@@ -6049,7 +6227,7 @@
       (ctfe-reflect-field-list-with-capacity fields.len)]
     (for [index (iterator.range 0 fields.len)]
       (match (ctfe-reflect-field-list-ref fields index)
-        [(Field name ty opaque?)
+        [(Field name ty opaque? span path-id)
           (set!
             out
             (ctfe-reflect-field-list-push
@@ -6061,8 +6239,11 @@
                   infos
                   module-id
                   (& ty))
-                opaque?)))]))
+                opaque?
+                span
+                path-id)))]))
     (set! out.foreign? foreign?)
+    (set! out.origin-key fields.origin-key)
     out))
 
 (define (ctfe-reflect-variant-list-resolved
@@ -6937,12 +7118,12 @@
               (if (>= name-id 0)
                 (any? [i (iterator.range 0 fields.len)]
                   (match (& (array-ref fields.slots i))
-                    [(Field name _ opaque?) (and opaque? (= name name-id))]))
+                    [(Field name _ opaque? _ _) (and opaque? (= name name-id))]))
                 (and
                   (>= index 0)
                   (< index fields.len)
                   (match (& (array-ref fields.slots index))
-                    [(Field _ _ opaque?) opaque?])))]
+                    [(Field _ _ opaque? _ _) opaque?])))]
             (if (and hidden? (ctfe-foreign-info? env (& info)))
               (Err (box (ctfe-opaque-field-diagnostic expr)))
               Ok))]
@@ -7047,7 +7228,8 @@
     (string.eq name "struct-field-count")
     (string.eq name "struct-field-name")
     (string.eq name "struct-field-type")
-    (string.eq name "struct-field-declared-align")))
+    (string.eq name "struct-field-declared-align")
+    (string.eq name "struct-field-span")))
 
 ;; The reflection queries answered from a nominal type's declaration metadata.
 (define (ctfe-nominal-reflection
@@ -7134,6 +7316,11 @@
                   (match (ctfe-reflect-field-name-at fields index)
                     [(Ok field-name)
                       (Ok (ctfe-name-value-for-session session field-name))]
+                    [(Err message) (Err (str_cat.str-cat name " " message))])]
+                [(string.eq name "struct-field-span")
+                  (match (ctfe-reflect-field-span-at fields index)
+                    [(Ok span path-id)
+                      (Ok (ctfe-span-anchor-expr-with-pools pools span path-id))]
                     [(Err message) (Err (str_cat.str-cat name " " message))])]
                 [else
                   (ctfe-reflection-type-result
@@ -7727,6 +7914,10 @@
         (= module-id cbi.compiler-builtin-id-fix-stdlib_dot_comptime)
         (= name-id (ctfe-builtin "error")))
       (ctfe-builtin "comptime-error")]
+    [(and
+        (= module-id cbi.compiler-builtin-id-fix-stdlib_dot_comptime)
+        (= name-id (ctfe-builtin "error-at")))
+      (ctfe-builtin "comptime-error-at")]
     [else name-id]))
 
 ;; Helper id for NAME-ID when unshadowed (`string.`/`comptime.` or bare).
@@ -7759,6 +7950,72 @@
         (if (< m 0)
           name-id
           (ctfe-helper-id m f)))]))
+
+(define (ctfe-eval-comptime-error-at-call
+  [args : (& ast.AstExprList)]
+  [expr : (& ast.AstExpr)]
+  [env : CtfeEnv]
+  [fuel : i64])
+  (:cold) : ResultCtfe
+  (if (= args.len 2)
+    (let
+      [anchor-arg : i64 (ctfe-expr-arg args 0)]
+      [message-arg : i64 (ctfe-expr-arg args 1)]
+      (match (compiler-ctfe-eval-id anchor-arg env fuel)
+        [(Err d) (Err d)]
+        [(Ok anchor-value anchor-fuel)
+          (let
+            [anchor-node : i64
+              (match (& anchor-value)
+                [(Expr node _) node]
+                [(CapturedExpr node _ _) node]
+                [_ -1])]
+            (if (< anchor-node 0)
+              (ctfe-eval-error
+                expr
+                "comptime-error-at expects an Expr anchor argument")
+              (match (ctfe-eval-string-arg
+                message-arg
+                expr
+                env
+                anchor-fuel
+                "comptime-error-at")
+                [(Err d) (Err d)]
+                [(Ok message _ _next-fuel)
+                  (let
+                    [anchor-pools : ast.AstNodePoolContext
+                      (match (& anchor-value)
+                        [(CapturedExpr _ _ pools) pools]
+                        [_ (ctfe-env-pools env)])]
+                    [loc : CtfeAnchorLocation
+                      (ctfe-expr-anchor-location (& anchor-pools) anchor-node)]
+                    (if loc.has-span?
+                      (let
+                        [path : String
+                          (if (>= loc.path-id 0)
+                            (ci.intern-str loc.path-id)
+                            "")]
+                        (ctfe-author-error-anchored-set!
+                          (ctfe-env-macro-state env)
+                          true)
+                        (Err
+                          (box
+                            (ctfe-diagnostic-at-path-and-span
+                              (ComptimeAuthorError)
+                              (& path)
+                              (& (ast.AstMaybeSourceSpan.Some loc.span))
+                              message))))
+                      (Err
+                        (box
+                          (ctfe-diagnostic-at-expr
+                            (ComptimeAuthorError)
+                            expr
+                            message)))))])))]))
+    (ctfe-eval-error
+      expr
+      (cdiag.compiler-diagnostic-typecheck-tagged
+        (ArityMismatch)
+        "comptime-error-at expects exactly two args"))))
 
 (define (ctfe-eval-comptime-error-call
   [args : (& ast.AstExprList)]
@@ -11584,6 +11841,8 @@
                       fuel)]
                   [(ctfe-builtin-comptime-error-id? call-id)
                     (ctfe-eval-comptime-error-call args expr env fuel)]
+                  [(ctfe-builtin-comptime-error-at-id? call-id)
+                    (ctfe-eval-comptime-error-at-call args expr env fuel)]
                   [(and
                       private-admitted?
                       (cbi.compiler-builtin-typecheck-float-sqrt-id? call-id))
@@ -12031,7 +12290,7 @@
         (let
           [foreign? : bool fields.foreign?]
           (match (ctfe-reflect-field-list-ref fields index)
-            [(Field name ty opaque?)
+            [(Field name ty opaque? _ _)
               (when
                 (and foreign? opaque?)
                 (return (Err (box (ctfe-opaque-field-diagnostic expr)))))

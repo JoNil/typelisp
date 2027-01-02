@@ -1749,8 +1749,18 @@
       (ctfe.ctfe-reflect-field-list-push
         (ctfe.ctfe-reflect-field-list-push
           (ctfe.ctfe-reflect-field-list-with-capacity 2)
-          (Field cbi.compiler-builtin-id-fix-x (I64) false))
-        (Field cbi.compiler-builtin-id-fix-flag (Bool) false))]
+          (Field
+            cbi.compiler-builtin-id-fix-x
+            (I64)
+            false
+            (ast.ast-source-span 0 0 0 0)
+            -1))
+        (Field
+          cbi.compiler-builtin-id-fix-flag
+          (Bool)
+          false
+          (ast.ast-source-span 0 0 0 0)
+          -1))]
     [maybe-variants : ctfe.CtfeReflectVariantList
       (ctfe.ctfe-reflect-variant-list-push
         (ctfe.ctfe-reflect-variant-list-push
@@ -2593,6 +2603,107 @@
               cbi.compiler-builtin-id-fix-Status
               (No)
               variants)))))))
+
+(define (compiler-ctfe-field-span-and-error-at-ok?) : bool
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [path-id : i64 (ci.intern "sample_defs.tl")]
+    [field-span : ast.AstSourceSpan (ast.ast-source-span 12 3 12 14)]
+    [fields : ctfe.CtfeReflectFieldList
+      (ctfe.ctfe-reflect-field-list-push
+        (ctfe.ctfe-reflect-field-list-push
+          (ctfe.ctfe-reflect-field-list-with-capacity 2)
+          (Field cbi.compiler-builtin-id-fix-x (I64) false field-span path-id))
+        (Field
+          cbi.compiler-builtin-id-fix-flag
+          (Bool)
+          false
+          (ast.ast-source-span 0 0 0 0)
+          -1))]
+    [infos : ctfe.CtfeReflectInfoList
+      (ctfe.ctfe-reflect-info-list-push-id
+        (ctfe.ctfe-reflect-info-list-with-capacity 1)
+        (Struct
+          "Point"
+          ""
+          "Point"
+          cbi.compiler-builtin-id-fix-Point
+          (No)
+          fields
+          0)
+        cbi.compiler-builtin-id-fix-Point)]
+    [state : ctfe.CompilerCtfeMacroState (ctfe.compiler-ctfe-macro-state-new)]
+    [env : ctfe.CtfeEnv
+      (ctfe.ctfe-env-with-metadata-and-pools-and-source-names-and-macro-state
+        (ctfe.ctfe-layout-info-list-empty)
+        infos
+        pools
+        (ci.intern-source-name-session-capture-active-handle)
+        state)]
+    [point-ty : i64
+      (ast.ast-node-push
+        (TypeLiteral
+          (ast.ty-node-push (& (Var cbi.compiler-builtin-id-fix-Point)))))]
+    [anchor0 : i64
+      (compiler-ctfe-call2
+        (ctfe.ctfe-builtin "struct-field-span")
+        point-ty
+        (ast.ast-node-push (Literal (ast.ast-lit-int 0))))]
+    [anchor1 : i64
+      (compiler-ctfe-call2
+        (ctfe.ctfe-builtin "struct-field-span")
+        point-ty
+        (ast.ast-node-push (Literal (ast.ast-lit-int 1))))]
+    [err0 : i64
+      (compiler-ctfe-call2
+        (ctfe.ctfe-builtin "comptime-error-at")
+        anchor0
+        (ast.ast-node-push (Literal (ast.ast-lit-generated-string "bad field"))))]
+    [err1 : i64
+      (compiler-ctfe-call2
+        (ctfe.ctfe-builtin "comptime-error-at")
+        anchor1
+        (ast.ast-node-push (Literal (ast.ast-lit-generated-string "no span"))))]
+    (ctfe.ctfe-begin-macro-expansion! state cbi.compiler-builtin-id-fix-empty)
+    (let
+      [ok0 : bool
+        (match (ctfe.compiler-ctfe-eval-id err0 (& env) 64)
+          [(Err diag-box)
+            (let
+              [diag (& (deref diag-box))]
+              (and
+                (ctfe.ctfe-author-error-anchored? state)
+                (string.eq
+                  (cdiag.compiler-diagnostic-path diag)
+                  "sample_defs.tl")
+                (= (cdiag.compiler-diagnostic-line diag) 12)
+                (= (cdiag.compiler-diagnostic-col diag) 3)
+                (= (cdiag.compiler-diagnostic-end-line diag) 12)
+                (= (cdiag.compiler-diagnostic-end-col diag) 14)
+                (string.eq
+                  (cdiag.compiler-diagnostic-code-or-empty diag)
+                  "E0505")
+                (string.contains
+                  (cdiag.compiler-diagnostic-message-ref diag)
+                  "bad field")))]
+          [(Ok _ _) false])]
+      (ctfe.ctfe-begin-macro-expansion! state cbi.compiler-builtin-id-fix-empty)
+      (let
+        [ok1 : bool
+          (match (ctfe.compiler-ctfe-eval-id err1 (& env) 64)
+            [(Err diag-box)
+              (let
+                [diag (& (deref diag-box))]
+                (and
+                  (not (ctfe.ctfe-author-error-anchored? state))
+                  (string.eq
+                    (cdiag.compiler-diagnostic-code-or-empty diag)
+                    "E0505")
+                  (string.contains
+                    (cdiag.compiler-diagnostic-message-ref diag)
+                    "no span")))]
+            [(Ok _ _) false])]
+        (and ok0 ok1)))))
 
 (define (compiler-ctfe-reflection-from-program-ok?) : bool
   (let
@@ -5675,6 +5786,7 @@
   (observe)
   (let [_eval-result (eval)] unit))
 "]
+      (lint_roots.push-ref! (&mut roots) "stdlib")
       (lint_roots.push-ref! (&mut roots) "src")
       (let
         [findings
@@ -5853,6 +5965,7 @@
     (unless (compiler-ctfe-module-value-index-state-ok?) (return 1))
     (unless (compiler-ctfe-module-value-query-ok?) (return 1))
     (unless (compiler-ctfe-reflection-from-program-ok?) (return 1))
+    (unless (compiler-ctfe-field-span-and-error-at-ok?) (return 1))
     (unless (compiler-ctfe-type-info-box-pool-coherency-ok?) (return 1))
     (unless (compiler-ctfe-type-info-reflection-ok?) (return 1))
     (unless (compiler-ctfe-expr-eq-ok?) (return 1))
@@ -5910,6 +6023,8 @@
           (tuple "comptime.expr-int" "expr-int")
           (tuple "comptime.error" "comptime-error")
           (tuple "stdlib.comptime.error" "comptime-error")
+          (tuple "comptime.error-at" "comptime-error-at")
+          (tuple "stdlib.comptime.error-at" "comptime-error-at")
           (tuple "eq" "eq")
           (tuple "append" "append")
           (tuple "error" "error")

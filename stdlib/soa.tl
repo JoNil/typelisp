@@ -70,12 +70,28 @@
     [leaves : ExprList (expr-list-empty)]
     [leaf-count : i64 0]
     (if (type-cleanup-owning? T)
-      (comptime-error
-        (comptime.string-append
-          "soa: record `"
+      (let
+        [cleanup-anchor : Expr `unit]
+        [has-cleanup-anchor? : bool false]
+        [cleanup-i : i64 0]
+        [msg : String
           (comptime.string-append
-            type-name
-            "` is not a Copy record: it declares cleanup")))
+            "soa: record `"
+            (comptime.string-append
+              type-name
+              "` is not a Copy record: it declares cleanup"))]
+        (while (if has-cleanup-anchor?
+          false
+          (< cleanup-i count))
+          (if (type-cleanup-owning? (struct-field-type T cleanup-i))
+            (begin
+              (set! cleanup-anchor (struct-field-span T cleanup-i))
+              (set! has-cleanup-anchor? true))
+            unit)
+          (set! cleanup-i (+ cleanup-i 1)))
+        (if has-cleanup-anchor?
+          (comptime.error-at cleanup-anchor msg)
+          (comptime-error msg)))
       unit)
     (if (< count 1)
       (comptime-error
@@ -94,7 +110,10 @@
       [cur-len : i64 count]
       [cur-arr? : bool false]
       [cur-mult : i64 1]
+      [cur-span : Expr `unit]
       [total-cols : i64 0]
+      [overflow-span : Expr `unit]
+      [has-overflow-span? : bool false]
       (set! stack (expr-list-empty))
       (while (if (< cur-idx cur-len)
         true
@@ -113,13 +132,14 @@
             (match (expr-list-nth stack 5)
               [(comptime.Expr.Int v) (set! cur-mult v)]
               [_ (set! cur-mult 1)])
+            (set! cur-span (expr-list-nth stack 6))
             (set! cur-arr? (string-eq (type-kind cur-ty) "array"))
             (set!
               cur-len
               (if cur-arr?
                 (array-length cur-ty)
                 (struct-field-count cur-ty)))
-            (while (>= k 6)
+            (while (>= k 7)
               (set!
                 next-stack
                 (expr-list-cons (expr-list-nth stack k) next-stack))
@@ -130,6 +150,10 @@
               (if cur-arr?
                 (array-element-type cur-ty)
                 (struct-field-type cur-ty cur-idx))]
+            [child-span : Expr
+              (if cur-arr?
+                cur-span
+                (struct-field-span cur-ty cur-idx))]
             [seg : String
               (if cur-arr?
                 (int->string cur-idx)
@@ -167,14 +191,16 @@
             (if (string-eq child-kind "struct")
               (begin
                 (if (type-cleanup-owning? child-ty)
-                  (comptime-error
+                  (comptime.error-at
+                    child-span
                     (comptime.string-append
                       field-msg
                       "` is not a Copy record: it declares cleanup"))
                   unit)
                 (set! child-len (struct-field-count child-ty))
                 (if (< child-len 1)
-                  (comptime-error
+                  (comptime.error-at
+                    child-span
                     (comptime.string-append field-msg "` has no fields"))
                   unit))
               (if (string-eq child-kind "array")
@@ -183,7 +209,8 @@
                   (if (if (< child-len 1)
                     true
                     (> child-len 16))
-                    (comptime-error
+                    (comptime.error-at
+                      child-span
                       (comptime.string-append
                         field-msg
                         (comptime.string-append
@@ -212,7 +239,9 @@
                           cur-acc
                           (expr-list-cons
                             (expr-int cur-idx)
-                            (expr-list-cons (expr-int cur-mult) stack)))))))
+                            (expr-list-cons
+                              (expr-int cur-mult)
+                              (expr-list-cons cur-span stack))))))))
                 (set! cur-ty child-ty)
                 (set! cur-col child-col)
                 (set! cur-path child-path)
@@ -220,7 +249,8 @@
                 (set! cur-idx 0)
                 (set! cur-len child-len)
                 (set! cur-arr? (string-eq child-kind "array"))
-                (set! cur-mult child-mult))
+                (set! cur-mult child-mult)
+                (set! cur-span child-span))
               (let
                 [elem-bytes : Expr
                   (match child-kind
@@ -237,7 +267,8 @@
                     ["bool" `1]
                     ["char" `1]
                     [_
-                      (comptime-error
+                      (comptime.error-at
+                        child-span
                         (comptime.string-append
                           field-msg
                           (comptime.string-append
@@ -246,6 +277,13 @@
                               child-kind
                               "`; generated SoA fields must be Copy scalars"))))])]
                 (set! total-cols (+ total-cols child-mult))
+                (if (if has-overflow-span?
+                  false
+                  (> total-cols 64))
+                  (begin
+                    (set! overflow-span child-span)
+                    (set! has-overflow-span? true))
+                  unit)
                 (if (<= total-cols 64)
                   (let
                     [soa-col : Expr
@@ -270,7 +308,9 @@
                               child-acc
                               (expr-list-cons
                                 elem-bytes
-                                (expr-list-cons rec-write leaves)))))))
+                                (expr-list-cons
+                                  rec-write
+                                  (expr-list-cons child-span leaves))))))))
                     (set! leaf-count (+ leaf-count 1)))
                   unit)
                 (set!
@@ -279,16 +319,20 @@
                     cur-len
                     (+ cur-idx 1))))))))
       (if (> total-cols 64)
-        (comptime-error
-          (comptime.string-append
-            "soa: record `"
+        (let
+          [msg : String
             (comptime.string-append
-              type-name
+              "soa: record `"
               (comptime.string-append
-                "` flattens to "
+                type-name
                 (comptime.string-append
-                  (int->string total-cols)
-                  " columns, exceeding the limit of 64")))))
+                  "` flattens to "
+                  (comptime.string-append
+                    (int->string total-cols)
+                    " columns, exceeding the limit of 64"))))]
+          (if has-overflow-span?
+            (comptime.error-at overflow-span msg)
+            (comptime-error msg)))
         unit))
     (let
       [module-name-text : String
@@ -321,11 +365,11 @@
       ;; The loop ends on leaf 0, whose descriptor length is logical capacity.
       [first-col : Expr `unit]
       [leaf-i : i64 0]
-      ;; `leaves` is in reverse declaration order (stride 6), so consing keeps
+      ;; `leaves` is in reverse declaration order (stride 7), so consing keeps
       ;; declaration order while checking column-name collisions.
       (while (< leaf-i leaf-count)
         (let
-          [base : i64 (* leaf-i 6)]
+          [base : i64 (* leaf-i 7)]
           [index-text : String (int->string (- (- leaf-count 1) leaf-i))]
           [field-type : Expr (expr-list-type-nth leaves base)]
           [field-name : String
@@ -334,6 +378,7 @@
             (expr-string-value (expr-list-nth leaves (+ base 2)))]
           [record-field : Expr (expr-list-nth leaves (+ base 3))]
           [elem-bytes-expr : Expr (expr-list-nth leaves (+ base 4))]
+          [field-span : Expr (expr-list-nth leaves (+ base 6))]
           [col-name : String (comptime.string-append "col-" index-text)]
           [off-name : String (comptime.string-append "off-" index-text)]
           [soa-col : Expr (expr-struct-get `s col-name)]
@@ -360,7 +405,8 @@
             (if (string-eq
               field-name
               (expr-string-value (expr-list-nth bucket j)))
-              (comptime-error
+              (comptime.error-at
+                field-span
                 (comptime.string-append
                   "soa: flattened column name `"
                   (comptime.string-append

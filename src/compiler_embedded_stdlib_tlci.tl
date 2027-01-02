@@ -853,6 +853,12 @@
   false)
 (define host-diagnostic : (__tl_dyn-array String)
   (__tl_make-array ""))
+(define host-diagnostic-anchored : (__tl_dyn-array bool)
+  (__tl_make-array false))
+(define host-diagnostic-path : (__tl_dyn-array String)
+  (__tl_make-array ""))
+(define host-diagnostic-span : (__tl_dyn-array ast.AstSourceSpan)
+  (__tl_make-array (ast.ast-source-span 0 0 0 0)))
 
 ;; The host pool is a process-global owner cell. Pass its state-cell addresses
 ;; across constructor boundaries so by-value AstNodePoolContext parameters do
@@ -985,6 +991,9 @@
     (set! host-result-ready false)
     (host-locals-clear-from! 0)
     (set! (array-ref host-diagnostic 0) "")
+    (set! (array-ref host-diagnostic-anchored 0) false)
+    (set! (array-ref host-diagnostic-path 0) "")
+    (set! (array-ref host-diagnostic-span 0) (ast.ast-source-span 0 0 0 0))
     (set! compiler-comptime-host-session-cookie cookie)))
 
 ;; Standalone callback tests intentionally use the serial CTFE adapter. The
@@ -1078,6 +1087,15 @@
 (define (compiler-comptime-host-diagnostic-text) : String
   (string.copy (& (array-ref host-diagnostic 0))))
 
+(define (compiler-comptime-host-diagnostic-anchored?) : bool
+  (array-ref host-diagnostic-anchored 0))
+
+(define (compiler-comptime-host-diagnostic-path) : String
+  (string.copy (& (array-ref host-diagnostic-path 0))))
+
+(define (compiler-comptime-host-diagnostic-span) : ast.AstSourceSpan
+  (array-ref host-diagnostic-span 0))
+
 (define (host-stack-grow!) : unit
   (let
     [old-cap : i64 (array-length compiler-comptime-host-stack)]
@@ -1162,6 +1180,7 @@
 ;; Record an authored diagnostic for the dispatch and answer its status.
 (define (host-diagnostic! [message : String]) : i64
   (set! (array-ref host-diagnostic 0) message)
+  (set! (array-ref host-diagnostic-anchored 0) false)
   tlci.tlci-host-callback-status-diagnostic)
 
 ;; Commit a shared builder's result in place of `count` operands, or report its
@@ -2919,6 +2938,10 @@
   (host-type-query! "struct-field-type" (host-structural-session) arg-a 0))
 
 (define-host-callback
+  (compiler-comptime-host-callback-struct-field-span (status arg-a))
+  (host-type-query! "struct-field-span" (host-structural-session) arg-a 0))
+
+(define-host-callback
   (compiler-comptime-host-callback-enum-variant-payload-type
     (status arg-a arg-b))
   (host-type-query!
@@ -3252,8 +3275,55 @@
           (cdiag.compiler-diagnostic-macro-tagged
             (ComptimeAuthorError)
             (string.copy text)))
+        (set! (array-ref host-diagnostic-anchored 0) false)
         (host-drop! 1)
         tlci.tlci-host-callback-status-diagnostic]
+      [_ tlci.tlci-host-callback-status-bad-request])))
+
+;; diagnostic-at-from-value: pop a comptime String message and an Expr anchor
+;; into the session diagnostic, preserving the anchor's span and caller-origin
+;; path when valid.
+(define-host-callback
+  (compiler-comptime-host-callback-diagnostic-at-from-value (status))
+  (with-host-stack
+    2
+    (match (host-stack-ref 1)
+      [(String text _)
+        (let
+          [anchor (host-stack-ref 2)]
+          [anchor-node : i64
+            (match anchor
+              [(Expr node _) node]
+              [(CapturedExpr node _ _) node]
+              [_ -1])]
+          (if (< anchor-node 0)
+            tlci.tlci-host-callback-status-bad-request
+            (let
+              [anchor-pools : ast.AstNodePoolContext
+                (match anchor
+                  [(CapturedExpr _ _ pools) pools]
+                  [_ (host-session-pools)])]
+              [loc : ctfe_support.CtfeAnchorLocation
+                (ctfe_support.ctfe-expr-anchor-location
+                  (& anchor-pools)
+                  anchor-node)]
+              (set!
+                (array-ref host-diagnostic 0)
+                (cdiag.compiler-diagnostic-macro-tagged
+                  (ComptimeAuthorError)
+                  (string.copy text)))
+              (if loc.has-span?
+                (begin
+                  (set! (array-ref host-diagnostic-anchored 0) true)
+                  (set!
+                    (array-ref host-diagnostic-path 0)
+                    (if (>= loc.path-id 0)
+                      (ci.intern-str loc.path-id)
+                      ""))
+                  (set! (array-ref host-diagnostic-span 0) loc.span))
+                (set! (array-ref host-diagnostic-anchored 0) false))
+              (host-drop! 2)
+              tlci.tlci-host-callback-status-diagnostic)))]
       [_ tlci.tlci-host-callback-status-bad-request])))
 
 ;; pattern-var: a unit/variable pattern for caller bytes with the

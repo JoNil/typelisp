@@ -676,12 +676,12 @@
       fields
       (ctfe.ctfe-reflect-field-list-push
         fields
-        (Field (ci.intern "alpha") (I64) false)))
+        (Field (ci.intern "alpha") (I64) false (ast.ast-source-span 0 0 0 0) -1)))
     (set!
       fields
       (ctfe.ctfe-reflect-field-list-push
         fields
-        (Field (ci.intern "beta") (Bool) false)))
+        (Field (ci.intern "beta") (Bool) false (ast.ast-source-span 0 0 0 0) -1)))
     (ast.ast-type-list-push
       (&mut payloads)
       (ast.ast-node-pool-context-type-push pools (I64)))
@@ -1446,6 +1446,113 @@
 ;; immediates: counts answer as data and consume the type, names and types
 ;; replace it. Their results then feed the computed projection and variant
 ;; match builders.
+(define (host-smoke-span-reflections [struct-id : i64]) : ctfe.CtfeReflectInfoList
+  (let
+    [path-id : i64 (ci.intern "sample_defs.tl")]
+    [field-span : ast.AstSourceSpan (ast.ast-source-span 12 3 12 14)]
+    [fields : ctfe.CtfeReflectFieldList
+      (ctfe.ctfe-reflect-field-list-push
+        (ctfe.ctfe-reflect-field-list-push
+          (ctfe.ctfe-reflect-field-list-with-capacity 2)
+          (Field (ci.intern "alpha") (I64) false field-span path-id))
+        (Field (ci.intern "beta") (Bool) false (ast.ast-source-span 0 0 0 0) -1))]
+    (ctfe.ctfe-reflect-info-list-push-id
+      (ctfe.ctfe-reflect-info-list-with-capacity 1)
+      (Struct "HostSmokeSpanRec" "" "HostSmokeSpanRec" struct-id (No) fields 0)
+      struct-id)))
+
+;; Native TLCI host parity for `struct-field-span` and `comptime-error-at`:
+;; a spanned field preserves its written span and caller-origin path while an
+;; unspanned field leaves `anchored?` false so callers fall back to the site.
+(define (host-smoke-field-span-and-error-at-ok?) : bool
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [struct-id : i64 (ci.intern "HostSmokeSpanRec")]
+    [operands0 : (__tl_dyn-array ctfe.CompilerCtfeValue)
+      (__tl_make-array ctfe.CompilerCtfeValue 1)]
+    [operands1 : (__tl_dyn-array ctfe.CompilerCtfeValue)
+      (__tl_make-array ctfe.CompilerCtfeValue 1)]
+    [msg0 : String "bad field"]
+    [msg1 : String "no span"]
+    (set!
+      (array-ref operands0 0)
+      (ctfe.CompilerCtfeValue.Type (Struct struct-id)))
+    (set!
+      (array-ref operands1 0)
+      (ctfe.CompilerCtfeValue.Type (Struct struct-id)))
+    (host.compiler-comptime-host-session-open!
+      pools
+      operands0
+      1
+      64
+      host-smoke-cookie
+      (host-smoke-span-reflections struct-id))
+    (host-smoke-close
+      (and
+        (host-smoke-push? 0)
+        (host-smoke-ok?
+          host.compiler-comptime-host-callback-struct-field-span
+          0
+          0)
+        (host-smoke-ok?
+          host.compiler-comptime-host-callback-string-value
+          (host-smoke-name-ptr msg0)
+          (string.string-length msg0))
+        (=
+          (host-smoke-invoke
+            host.compiler-comptime-host-callback-diagnostic-at-from-value
+            0
+            0)
+          tlci.tlci-host-callback-status-diagnostic)
+        (host.compiler-comptime-host-diagnostic-anchored?)
+        (string.eq
+          (host.compiler-comptime-host-diagnostic-path)
+          "sample_defs.tl")
+        (let
+          [got : ast.AstSourceSpan
+            (host.compiler-comptime-host-diagnostic-span)]
+          (and
+            (= (ast.ast-source-span-start-line got) 12)
+            (= (ast.ast-source-span-start-col got) 3)
+            (= (ast.ast-source-span-end-line got) 12)
+            (= (ast.ast-source-span-end-col got) 14)))
+        (let
+          [diag-text : String (host.compiler-comptime-host-diagnostic-text)]
+          (and
+            (string.contains (& diag-text) "E0505")
+            (string.contains (& diag-text) "bad field")))
+        (begin
+          (host.compiler-comptime-host-session-close!)
+          (host.compiler-comptime-host-session-open!
+            pools
+            operands1
+            1
+            64
+            host-smoke-cookie
+            (host-smoke-span-reflections struct-id))
+          true)
+        (host-smoke-push? 0)
+        (host-smoke-ok?
+          host.compiler-comptime-host-callback-struct-field-span
+          1
+          0)
+        (host-smoke-ok?
+          host.compiler-comptime-host-callback-string-value
+          (host-smoke-name-ptr msg1)
+          (string.string-length msg1))
+        (=
+          (host-smoke-invoke
+            host.compiler-comptime-host-callback-diagnostic-at-from-value
+            0
+            0)
+          tlci.tlci-host-callback-status-diagnostic)
+        (not (host.compiler-comptime-host-diagnostic-anchored?))
+        (let
+          [diag-text : String (host.compiler-comptime-host-diagnostic-text)]
+          (and
+            (string.contains (& diag-text) "E0505")
+            (string.contains (& diag-text) "no span")))))))
+
 (define (host-smoke-reflection-builders-ok?) : bool
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
@@ -1920,6 +2027,8 @@
       (io.panic "comptime host smoke: shared let scope callback")]
     [(not (host-smoke-reflection-builders-ok?))
       (io.panic "comptime host smoke: reflection builders")]
+    [(not (host-smoke-field-span-and-error-at-ok?))
+      (io.panic "comptime host smoke: field-span and error-at parity")]
     [(not (host-smoke-struct-set-from-value-ok?))
       (io.panic "comptime host smoke: computed struct set")]
     [(not (host-smoke-pattern-binding-fuel-ok?))
