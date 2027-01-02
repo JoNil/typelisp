@@ -55629,13 +55629,17 @@
               -1)]))
         [(Ok lifetimes) (Ok lifetimes)]
         [(Err message)
-          (Err
-            (str_cat.str-cat
-              message
-              ": "
-              (tc-nominal-name-id-display name-id)
-              "#"
-              (string.int->string name-id)))]))))
+          (let
+            [display : String (tc-nominal-name-id-display name-id)]
+            (Err
+              (if (string.eq display "<structural-nominal>")
+                (str_cat.str-cat
+                  message
+                  ": "
+                  display
+                  "#"
+                  (string.int->string name-id))
+                (str_cat.str-cat message ": " display))))]))))
 
 ;; Whether `stdlib.arena` was loaded from the stdlib. A module that only has
 ;; its name gets no arena treatment (#12654).
@@ -140091,41 +140095,52 @@
   [head-id : i64]
   [types : i64]
   [decl-pos? : bool]) : i64
-  (let
-    [renderable? : bool (ci.intern-renderable-id? head-id)]
-    [tag : i64
-      (if renderable?
-        (parser.compiler-parse-default-dispatch-tag-id head-id)
-        (parser.compiler-parse-tag-unknown))]
-    (cond
-      [(and decl-pos? (= tag (parser.compiler-parse-tag-decl-defstruct))) 2]
-      [(and decl-pos? (= tag (parser.compiler-parse-tag-decl-defenum))) 3]
-      [(= types 2)
+  (cond
+    [(or
+        (=
+          head-id
+          (cbi.compiler-builtin-ctfe "__typelisp internal resolved struct type"))
+        (=
+          head-id
+          (cbi.compiler-builtin-ctfe "__typelisp internal resolved enum type")))
+      10]
+    [(and (= types 0) (not decl-pos?)) 0]
+    [else
+      (let
+        [renderable? : bool (ci.intern-renderable-id? head-id)]
+        [tag : i64
+          (if renderable?
+            (parser.compiler-parse-default-dispatch-tag-id head-id)
+            (parser.compiler-parse-tag-unknown))]
         (cond
-          [(= head-id (ci.intern ":lifetimes")) 5]
-          [(and renderable? (ci.intern-colon-keyword-id? head-id)) 0]
-          [else 6])]
-      [(= types 3)
-        (cond
-          [(= head-id (ci.intern ":lifetimes")) 5]
-          [(and renderable? (ci.intern-colon-keyword-id? head-id)) 0]
-          [else 7])]
-      [(= types 1)
-        (cond
-          [(= head-id (cbi.compiler-builtin-ctfe "Array")) 6]
-          [(= head-id (cbi.compiler-builtin-ctfe "CFunc")) 4]
-          [(or
-              (= head-id (cbi.compiler-builtin-ctfe "in"))
-              (= head-id (cbi.compiler-builtin-ctfe ":invalidate"))
-              (= head-id (cbi.compiler-builtin-ctfe "&"))
-              (= head-id (cbi.compiler-builtin-ctfe "&mut")))
-            8]
-          [(and
-              (>= tag (parser.compiler-parse-tag-ty-i64))
-              (<= tag (parser.compiler-parse-tag-ty-c-func)))
-            1]
-          [else 5])]
-      [else 0])))
+          [(and decl-pos? (= tag (parser.compiler-parse-tag-decl-defstruct))) 2]
+          [(and decl-pos? (= tag (parser.compiler-parse-tag-decl-defenum))) 3]
+          [(= types 2)
+            (cond
+              [(= head-id (ci.intern ":lifetimes")) 5]
+              [(and renderable? (ci.intern-colon-keyword-id? head-id)) 0]
+              [else 6])]
+          [(= types 3)
+            (cond
+              [(= head-id (ci.intern ":lifetimes")) 5]
+              [(and renderable? (ci.intern-colon-keyword-id? head-id)) 0]
+              [else 7])]
+          [(= types 1)
+            (cond
+              [(= head-id (cbi.compiler-builtin-ctfe "Array")) 6]
+              [(= head-id (cbi.compiler-builtin-ctfe "CFunc")) 4]
+              [(or
+                  (= head-id (cbi.compiler-builtin-ctfe "in"))
+                  (= head-id (cbi.compiler-builtin-ctfe ":invalidate"))
+                  (= head-id (cbi.compiler-builtin-ctfe "&"))
+                  (= head-id (cbi.compiler-builtin-ctfe "&mut")))
+                8]
+              [(and
+                  (>= tag (parser.compiler-parse-tag-ty-i64))
+                  (<= tag (parser.compiler-parse-tag-ty-c-func)))
+                1]
+              [else 5])]
+          [else 0]))]))
 
 (define (macro-hygiene-expr-list-into
   [expr-bases : i64]
@@ -140146,6 +140161,8 @@
         [(= env.types 4) (set! item-env.types 1)]
         [(and (= env.types 6) (= index 0)) (set! item-env.types 1)]
         [(= env.types 6) (set! item-env.types 0)]
+        [(and (= env.types 10) (= index 0)) (set! item-env.types 9)]
+        [(= env.types 10) (set! item-env.types 5)]
         [(= env.types 7)
           (let
             [src : i64 (macro-hygiene-var-source-id env item-id)]
@@ -140719,6 +140736,14 @@
                 macro-name.depth
                 source)))]))))
 
+(define (macro-hygiene-resolved-nominal-id [env : MacroHygieneEnv] [name : i64]) : i64
+  (let
+    [session (macro-hygiene-env-structural-session env)]
+    (tc-hygiene-template-source-id-or
+      session
+      name
+      (cis.intern-expression-name-fallback-id session name))))
+
 (define (macro-hygiene-type
   [ty : ast.AstType]
   [env : MacroHygieneEnv]
@@ -140754,14 +140779,14 @@
         (macro-hygiene-type (macro-hygiene-type-get env inner) env macro-name))]
     [(EnumArgs name lifetimes)
       (ast.ast-ty-enum-args
-        (macro-hygiene-rename-var-id env macro-name -2 name)
+        (macro-hygiene-resolved-nominal-id env name)
         (macro-hygiene-lifetime-list
           (& (ast.ty-node-lifetimes lifetimes))
           env
           macro-name))]
     [(StructArgs name lifetimes)
       (ast.ast-ty-struct-args
-        (macro-hygiene-rename-var-id env macro-name -2 name)
+        (macro-hygiene-resolved-nominal-id env name)
         (macro-hygiene-lifetime-list
           (& (ast.ty-node-lifetimes lifetimes))
           env
@@ -140777,11 +140802,10 @@
     ;; whatever the call site happens to call that. A name the env binds keeps
     ;; its binding: a macro parameter, a declaration's own generic parameter, or
     ;; a caller-spliced type, whose ids hygiene leaves as the caller spelled
-    ;; them.
+    ;; them. Already-resolved Struct/Enum nodes keep their nominal identity.
     [(Var name) (Var (macro-hygiene-type-name env macro-name name))]
-    [(Struct name)
-      (Struct (macro-hygiene-rename-var-id env macro-name -2 name))]
-    [(Enum name) (Enum (macro-hygiene-rename-var-id env macro-name -2 name))]
+    [(Struct name) (Struct (macro-hygiene-resolved-nominal-id env name))]
+    [(Enum name) (Enum (macro-hygiene-resolved-nominal-id env name))]
     [_ ty]))
 
 (define (macro-hygiene-maybe-type
@@ -141738,13 +141762,7 @@
                 [(= env.types 1) (macro-hygiene-type-name env macro-name name)]
                 [(= env.types 5)
                   (macro-hygiene-rename-lifetime-id env macro-name name)]
-                [(= env.types 9)
-                  (let
-                    [session (macro-hygiene-env-structural-session env)]
-                    (tc-hygiene-template-source-id-or
-                      session
-                      name
-                      (cis.intern-expression-name-fallback-id session name)))]
+                [(= env.types 9) (macro-hygiene-resolved-nominal-id env name)]
                 [else (macro-hygiene-rename-var-id env macro-name depth name)])))]
         [(BracketClause items)
           (ast.ast-expr-bracket-clause-with-pools
@@ -141781,13 +141799,15 @@
                   [(Var _) true]
                   [_ false]))]
             [renamed-head : i64
-              (if (and
-                (= env.types 2)
-                (>= head-src 0)
-                (not
-                  (and
-                    (ci.intern-renderable-id? head-src)
-                    (ci.intern-colon-keyword-id? head-src))))
+              (if (or
+                (= call-env.types 10)
+                (and
+                  (= env.types 2)
+                  (>= head-src 0)
+                  (not
+                    (and
+                      (ci.intern-renderable-id? head-src)
+                      (ci.intern-colon-keyword-id? head-src)))))
                 (macro-hygiene-commit env func-box (ast.AstExpr.Var head-src))
                 (macro-hygiene-expr
                   expr-bases
@@ -141885,7 +141905,10 @@
                                 macro-name
                                 depth)))
                           out)]
-                      [(or (= env.types 2) (= env.types 3))
+                      [(or
+                          (= env.types 2)
+                          (= env.types 3)
+                          (= call-env.types 10))
                         (let
                           [arg-env : MacroHygieneEnv call-env]
                           (set! arg-env.decl-position? false)

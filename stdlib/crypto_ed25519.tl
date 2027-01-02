@@ -1376,9 +1376,9 @@
   `(match ,signer
     [(Ed25519Signer expanded _)
       (match (& expanded.handle)
-        [(secret.SecretNominalHandle storage generation)
-          (secret.nominal-handle-close
-            (secret.SecretNominalHandle storage generation))])]))
+        [(stdlib.crypto_secret.SecretNominalHandle storage generation)
+          (stdlib.crypto_secret.nominal-handle-close
+            (stdlib.crypto_secret.SecretNominalHandle storage generation))])]))
 
 ;: Wipe the expanded key in place. Subsequent signing and cleanup are safe.
 (define (retire-signer! [signer : (&mut Ed25519Signer)]) : unit

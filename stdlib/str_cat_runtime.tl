@@ -37,7 +37,9 @@
                     (comptime.expr-list-cons
                       `(str-cat-part ,(comptime.expr-list-nth elems cursor))
                       parts)))
-                `(stdlib.string.concat-all (& (array ,@parts))))]
+                `(let
+                  [__tl_str_cat_parts (array ,@parts)]
+                  (stdlib.string.concat-all (& __tl_str_cat_parts))))]
             [_ carrier])]
         [_ carrier])]
     [_ carrier]))

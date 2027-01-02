@@ -199,7 +199,7 @@
 ;; the composite value.
 (define (ast-nominal-name-id-part-display [name-id : i64]) : String
   (ci.intern-syntax-name-text-or
-    (ci.intern-active-syntax-source-name-id-or name-id false name-id)
+    (ci.intern-active-syntax-source-name-id-or name-id true name-id)
     "<structural-nominal>"))
 
 (define (ast-nominal-name-id-display [name-id : i64]) : String
