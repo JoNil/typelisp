@@ -5504,11 +5504,17 @@
             (& decl)
             instance?))
         (ast.ast-decl-list-push (&mut out) decl)
-        (ast.ast-decl-path-list-push-row-as!
+        (ast.ast-decl-path-list-push-with-owner-and-provenance-id
           (&mut out-paths)
           (ast.ast-decl-path-list-get paths source (string.copy fallback-path))
-          paths
-          source)
+          (ast.ast-decl-path-list-owner-id
+            paths
+            source
+            cbi.compiler-builtin-id-fix-empty)
+          (ast.ast-decl-path-list-provenance-id
+            paths
+            source
+            cbi.compiler-builtin-id-fix-empty))
         (unless instance? (+= position 1))
         (set!
           instance

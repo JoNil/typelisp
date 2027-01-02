@@ -12,7 +12,6 @@
 (import compiler_typecheck_core as tc)
 (import compiler_symbols as csym)
 (import compiler_intern as ci)
-(import compiler_builtin_ids as cbi)
 (import compiler_load as load)
 (import compiler_parse_core as parser)
 (import stdlib.option)
@@ -259,9 +258,9 @@
   (root i64))
 
 ;; The declared variants of every enum the recorded scrutinees reach, once per
-;; enum. Payload types are followed only for enums declared in the checked
-;; module, so their names resolve in the scope that declared them. An enum
-;; whose declaration cannot be read has no variants.
+;; enum. Payload types are resolved in each enum's declaring module, skipping
+;; foreign `(:opaque)` enums. An enum whose declaration cannot be read has no
+;; variants.
 (defstruct CompilerSemanticCoverageTable
   (enums (__tl_dyn-array CompilerSemanticCoverageEnum)))
 
@@ -376,11 +375,6 @@
   (sources (__tl_dyn-array CompilerSemanticFactSource))
   ;; Each source index by its given and its normalized path.
   (by-path path_index.Map)
-  ;; See `cov-roots!`: (source index, name) -> enum handle, and the wildcard
-  ;; imports as (source index, module) pairs.
-  (roots binding_index.Map)
-  (root-wild handle_vec.Vec)
-  (roots-ready bool)
   (coverage (__tl_dyn-array CompilerSemanticSourceCoverage))
   (active i64)
   ;; Per requested source, the module its own declarations were checked in
@@ -509,9 +503,6 @@
           ""
           owned
           by-path
-          (binding_index.new)
-          (handle_vec.new)
-          false
           (__tl_make-array
             CompilerSemanticSourceCoverage
             (array-length sources))
@@ -2357,25 +2348,36 @@
       (< low (array-length positions))
       (= (array-ref positions low) position))))
 
-;; The handle of the defenum NAME names in module M (-1: the root module), or
-;; -1.
-(define (cov-defenum [ctx : tc.TcContext] [m : i64] [name : i64]) : i64
+;; The handle of the defenum `name` names (as a resolved nominal key), or -1
+;; when absent or opaque outside its module family.
+(define (cov-defenum [ctx : tc.TcContext] [name : i64]) : i64
   (when (< name 0) (return -1))
   (let
     [h
       (tc.tc-type-handle-cache-lookup-id
         (tc.tc-job-state-nominal-cache (tc.tc-context-job-state ctx))
         (tc.tc-context-symbols ctx)
-        (if (< m 0)
-          (ast.ast-nominal-name-id-key name)
-          (csym.compiler-symbol-module-key-id-by-id m name)))]
-    (if (and
-      (csym.compiler-symbols-handle-found? h)
-      (=
-        (csym.compiler-symbol-handle-kind h)
-        (csym.compiler-symbol-kind-defenum)))
-      h
-      -1)))
+        (ast.ast-nominal-name-id-key name))]
+    (when
+      (or
+        (not (csym.compiler-symbols-handle-found? h))
+        (!=
+          (csym.compiler-symbol-handle-kind h)
+          (csym.compiler-symbol-kind-defenum)))
+      (return -1))
+    (when
+      (tc.tc-job-state-opaque-program? (tc.tc-context-job-state ctx))
+      (let
+        [index (csym.compiler-symbol-handle-index h)]
+        (when
+          (and
+            (ast.ast-decl-opaque?
+              (csym.compiler-symbols-decl-unwrapped-ref-at-index
+                (tc.tc-context-symbols ctx)
+                index))
+            (tc.tc-opaque-foreign-index? ctx index))
+          (return -1))))
+    h))
 
 ;; The name of the nominal type behind references and regions of TY, or -1.
 (define (cov-type-name [ctx : tc.TcContext] [ty : (& ty ast.AstType)]) : i64
@@ -2388,110 +2390,23 @@
       name]
     [_ -1]))
 
-;; Collect once, per requested source, the enum behind each type name at the
-;; file's root: outside every explicit module, which the marker rows tell.
-;; -1 records a name that is no enum; wildcard imports wait for a lookup.
-(define (cov-roots!
-  [ctx : tc.TcContext]
-  [data : (&mut CompilerSemanticFactRecorderData)]) : unit
-  (when data.roots-ready (return unit))
-  (set! data.roots-ready true)
-  (match (tc.tc-context-program ctx)
-    [(Program b)
-      (let
-        [decls (& (deref b))]
-        [rows (tc.tc-obs-rows (tc.tc-context-semantic-observer ctx))]
-        [e cbi.compiler-builtin-id-fix-empty]
-        [cur : i64 e]
-        [root? true]
-        [prov : i64 -1]
-        [src : i64 -1]
-        (for [i (iterator.range 0 decls.len)]
-          (let
-            [p (ast.ast-decl-path-list-provenance-id (& rows) i -1)]
-            (when
-              (!= p prov)
-              (set! prov p)
-              (set!
-                src
-                (if (and (> p 1) (ci.intern-renderable-id? p))
-                  (compiler-semantic-path-slot
-                    (& data.by-path)
-                    (& (ci.intern-str p)))
-                  -1)))
-            (match (ast.ast-decl-list-unwrapped-ref-at decls i)
-              [(Module next)
-                (set! cur next)
-                (set!
-                  root?
-                  (or
-                    (csym.compiler-symbol-root-module-id? next)
-                    (=
-                      (ast.ast-decl-path-list-owner-id (& rows) i -1)
-                      ast.ast-decl-owner-nameless-root)))]
-              [(or (DefEnum _ dn _ _) (DefEnumLifetimes _ dn _ _ _)
-                   (DefStruct _ dn _ _ _) (DefStructLifetimes _ dn _ _ _ _))
-                (when
-                  (and root? (>= src 0))
-                  (binding_index.insert-ref!
-                    (&mut data.roots)
-                    (tuple src dn)
-                    (cov-defenum ctx cur dn)))]
-              [(Import _ (Spec (ModuleItem item) _ (Some t) (Some a) _))
-                (when
-                  (and root? (>= src 0))
-                  (binding_index.insert-ref!
-                    (&mut data.roots)
-                    (tuple src a)
-                    (cov-defenum ctx t item)))]
-              [(Import _ (Spec _ _ (Some t) (Some a) _))
-                (when
-                  (and root? (>= src 0) (= a e))
-                  (handle_vec.push-ref! (&mut data.root-wild) src)
-                  (handle_vec.push-ref! (&mut data.root-wild) t))]
-              [_ unit]))))]))
-
-;; The enum of a variant's payload type, or -1. A lone lint reads payload names
-;; at the file's root, so a name counts only when it means the same enum there
-;; as in the module being checked.
+;; The enum handle behind references and regions of `ty`, resolving nominal
+;; names in `decl-ctx` (the enclosing enum's declaring module), or -1.
 (define (cov-payload-enum
   [ctx : tc.TcContext]
-  [recorder : CompilerSemanticFactRecorder]
-  [type-id : i64]) : i64
-  (let
-    [slot (compiler-semantic-fact-recorder-slot recorder)]
-    [data (&mut (array-ref slot 0))]
-    [name (cov-type-name ctx (& (tc.tc-context-type-get ctx type-id)))]
-    [session (tc.tc-context-structural-session ctx)]
-    (unless
-      (and
-        (>= name 0)
-        (ci.intern-renderable-id? name)
-        (not (tc.tc-name-qualified-id? session name))
-        (< (tc.tc-name-first-dot-id session name) 0))
-      (return (cov-defenum ctx -1 name)))
-    (cov-roots! ctx data)
-    (let
-      [src data.active]
-      [h (cov-defenum ctx (tc.tc-context-module-id ctx) name)]
-      [r (binding_index.get-value-or (& data.roots) (tuple src name) -2)]
-      (when (< h 0) (return -1))
-      (when
-        (= r -2)
-        (for [i (iterator.range 0 (/ data.root-wild.len 2))]
-          (when
-            (and
-              (= (array-ref data.root-wild.slots (* i 2)) src)
-              (=
-                h
-                (cov-defenum
-                  ctx
-                  (array-ref data.root-wild.slots (+ (* i 2) 1))
-                  name)))
-            (return h))))
-      (if (= h r)
-        h
-        -1))))
+  [decl-ctx : tc.TcContext]
+  [ty : (& ty ast.AstType)]) : i64
+  (match ty
+    [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner)
+         (ast.AstType.Region _ inner))
+      (cov-payload-enum ctx decl-ctx (& (tc.tc-context-type-get ctx inner)))]
+    [(or (ast.AstType.Enum name) (ast.AstType.EnumArgs name _))
+      (cov-defenum ctx name)]
+    [(or (ast.AstType.Var name) (ast.AstType.VarArgs name _))
+      (let
+        [resolved (tc.tc-resolve-nominal-name decl-ctx name)]
+        (cov-defenum ctx (cov-type-name ctx (& resolved))))]
+    [_ -1]))
 
 ;; Enums one file's coverage table may describe.
 (define compiler-semantic-coverage-enum-limit : i64
@@ -2515,10 +2430,9 @@
 (define (compiler-semantic-fact-coverage-enum
   [ctx : tc.TcContext]
   [cov : (&mut cov CompilerSemanticSourceCoverage)]
-  [recorder : CompilerSemanticFactRecorder]
   [handle : i64]) : CompilerSemanticCoverageEnum
   (let
-    [local? (tc.tc-current-module-handle? ctx handle)]
+    [decl-ctx (tc.tc-context-with-nominal-owner-handle-module ctx handle)]
     [name
       (string.copy
         (ci.intern-str
@@ -2538,14 +2452,15 @@
                     (for [slot (iterator.range 0 types.len)]
                       (set!
                         (array-ref payload slot)
-                        (if local?
-                          (compiler-semantic-fact-coverage-slot
-                            cov
-                            (cov-payload-enum
-                              ctx
-                              recorder
-                              (array-ref types.slots slot)))
-                          -1)))
+                        (compiler-semantic-fact-coverage-slot
+                          cov
+                          (cov-payload-enum
+                            ctx
+                            decl-ctx
+                            (&
+                              (tc.tc-context-type-get
+                                ctx
+                                (array-ref types.slots slot)))))))
                     (set!
                       (array-ref out i)
                       (CompilerSemanticCoverageVariant
@@ -2578,7 +2493,7 @@
         (match result
           [(tc.ResultTcType.Ok resolved)
             (let
-              [handle (cov-defenum ctx -1 (cov-type-name ctx resolved))]
+              [handle (cov-defenum ctx (cov-type-name ctx resolved))]
               (when
                 (>= handle 0)
                 (in-arena
@@ -2592,7 +2507,6 @@
                           (compiler-semantic-fact-coverage-enum
                             ctx
                             cov
-                            recorder
                             (array-ref cov.handles.slots cov.enums.len))]
                         (enum_vec.push-ref! (&mut cov.enums) entry)))
                     (when
