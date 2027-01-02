@@ -1,0 +1,13 @@
+# Safety corpus cases: #13448 (elided signature lifetimes during macro expansion).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_elided_let_basic_ok|run-exit|tests/safety/macro_elided_let_basic_ok.tl|41|-
+macro_elided_let_ref_struct_ok|run-exit|tests/safety/macro_elided_let_ref_struct_ok.tl|42|-
+macro_elided_let_multi_params_ok|run-exit|tests/safety/macro_elided_let_multi_params_ok.tl|42|-
+macro_elided_let_nested_lambda_ok|run-exit|tests/safety/macro_elided_let_nested_lambda_ok.tl|44|-
+macro_elided_let_comptime_type_param_ok|run-exit|tests/safety/macro_elided_let_comptime_type_param_ok.tl|42|-
+macro_elided_let_escape_local_reject|check-fail|tests/safety/macro_elided_let_escape_local_reject.tl|-|error[E0205]: typecheck: reference value would escape lexical scope
+macro_elided_let_swapped_params_reject|check-fail|tests/safety/macro_elided_let_swapped_params_reject.tl|-|an elided lifetime does not outlive an elided lifetime
+macro_elided_let_nested_lambda_swap_reject|check-fail|tests/safety/macro_elided_let_nested_lambda_swap_reject.tl|-|lambda return type mismatch
+macro_elided_let_ambiguous_return_reject|check-fail|tests/safety/macro_elided_let_ambiguous_return_reject.tl|-|error[E0210]: typecheck: elided reference return is ambiguous; write an explicit lifetime
+macro_elided_let_ambiguous_lambda_return_reject|check-fail|tests/safety/macro_elided_let_ambiguous_lambda_return_reject.tl|-|error[E0210]: typecheck: elided reference return is ambiguous; write an explicit lifetime
