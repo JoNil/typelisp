@@ -2974,7 +2974,6 @@
     (if (and allow-prebuilt (not (tltest-stdlib-source-path? entry-path)))
       (match (driver.compiler-driver-open-tli-catalog-for-session!
         (& load-state)
-        false
         target
         stdlib-roots
         (tltest-stdlib-tli-cfgs cfgs)
