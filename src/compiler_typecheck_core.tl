@@ -50289,6 +50289,56 @@
     [output : TcElidedType (try (tc-elide-output-type type-bases ret lifetime))]
     (Ok (TcElidedSignature input-params output.ty))))
 
+(define (tc-type-list-has-elided-lifetime? [type-bases : i64] [types : i64]) : bool
+  (let
+    [len : i64 (ast.ty-node-list-len types)]
+    (for [offset (iterator.range 0 len)]
+      (let
+        [elem : ast.AstType
+          (ast.ast-type-segment-bases-get
+            type-bases
+            (ast.ty-node-list-get types offset))]
+        (when (tc-type-has-elided-lifetime? type-bases (& elem)) (return true))))
+    false))
+
+(define (tc-type-has-elided-lifetime? [type-bases : i64] [ty : (& ast.AstType)]) : bool
+  (when
+    (=
+      (bit-and
+        (ast.ast-type-ref-flags type-bases ty)
+        ast.ast-type-flag-has-ref-or-lifetime)
+      0)
+    (return false))
+  (match ty
+    [(Func args ret)
+      (or
+        (tc-type-list-has-elided-lifetime? type-bases args)
+        (let
+          [ret-ty : ast.AstType (ast.ast-type-segment-bases-get type-bases ret)]
+          (tc-type-has-elided-lifetime? type-bases (& ret-ty))))]
+    [(Tuple elems) (tc-type-list-has-elided-lifetime? type-bases elems)]
+    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
+         (MutPtr elem) (Region _ elem) (Invalidate _ elem))
+      (let
+        [inner : ast.AstType (ast.ast-type-segment-bases-get type-bases elem)]
+        (tc-type-has-elided-lifetime? type-bases (& inner)))]
+    [(or (Ref lifetime elem) (MutRef lifetime elem))
+      (or
+        (tc-elided-lifetime? lifetime)
+        (let
+          [inner : ast.AstType (ast.ast-type-segment-bases-get type-bases elem)]
+          (tc-type-has-elided-lifetime? type-bases (& inner))))]
+    [_ false]))
+
+(define (tc-params-have-elided-lifetime?
+  [type-bases : i64]
+  [params : (& params ast.AstParamList)]) : bool
+  (for [offset (iterator.range 0 (ast.ast-param-list-len params))]
+    (match (ast.ast-param-list-get params offset (ast.ast-param-fallback))
+      [(Param _ ty _)
+        (when (tc-type-has-elided-lifetime? type-bases (& ty)) (return true))]))
+  false)
+
 (define (tc-type-collect-reference-lifetimes-into
   [ty : ast.AstType]
   [out : TcNameIdList]) : TcNameIdList
@@ -104658,6 +104708,71 @@
   (Ok ast.AstParamList ast.AstMaybeType)
   (Err String))
 
+;; Elide a lambda's parameter and declared return lifetimes in the scope ENV,
+;; assigning distinct lambda-own lifetimes at `(+ (tc-env-lambda-level env) 1)`
+;; and resolving shadowed outer lifetimes. Shared by `tc-lambda-signature` and
+;; macro-expansion lambda env binding.
+(define (tc-lambda-signature-elide
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [params : (& ast.AstParamList)]
+  [maybe-ret : ast.AstMaybeType]) : TcLambdaSignature
+  (let
+    [type-bases : i64 (tc-context-type-bases ctx)]
+    [level : i64 (+ (tc-env-lambda-level env) 1)]
+    (match maybe-ret
+      [(ast.AstMaybeType.Some ret)
+        (match (tc-elide-function-signature type-bases params ret)
+          [(Ok signature)
+            (let
+              [subst : TcLifetimeSubst
+                (tc-lambda-own-lifetime-subst (& signature.params) level false)]
+              (match (& subst)
+                [(Nil)
+                  (TcLambdaSignature.Ok
+                    (tc-resolve-shadowed-lifetimes-in-params
+                      env
+                      signature.params)
+                    (ast.AstMaybeType.Some
+                      (tc-resolve-shadowed-lifetimes-in-type
+                        env
+                        (tc-resolve-type ctx signature.ret))))]
+                [_
+                  (TcLambdaSignature.Ok
+                    (tc-resolve-shadowed-lifetimes-in-params
+                      env
+                      (tc-lifetime-subst-params subst (& signature.params)))
+                    (ast.AstMaybeType.Some
+                      (tc-resolve-shadowed-lifetimes-in-type
+                        env
+                        (tc-lifetime-subst-type
+                          subst
+                          (tc-resolve-type ctx signature.ret)))))]))]
+          [(Err message) (TcLambdaSignature.Err message)])]
+      [(ast.AstMaybeType.No)
+        (match (tc-elide-input-params-at
+          type-bases
+          params
+          0
+          0
+          (ast.ast-param-list-with-capacity (ast.ast-param-list-len params)))
+          [(Ok inputs)
+            (let
+              [subst : TcLifetimeSubst
+                (tc-lambda-own-lifetime-subst (& inputs.params) level false)]
+              (match (& subst)
+                [(Nil)
+                  (TcLambdaSignature.Ok
+                    (tc-resolve-shadowed-lifetimes-in-params env inputs.params)
+                    ast.AstMaybeType.No)]
+                [_
+                  (TcLambdaSignature.Ok
+                    (tc-resolve-shadowed-lifetimes-in-params
+                      env
+                      (tc-lifetime-subst-params subst (& inputs.params)))
+                    ast.AstMaybeType.No)]))]
+          [(Err message) (TcLambdaSignature.Err message)])])))
+
 ;; The signature of a lambda written in the scope ENV, as its body reads it:
 ;; its elided input lifetimes are its own (`tc-lambda-own-lifetime-name`).
 (define (tc-lambda-signature
@@ -104665,101 +104780,48 @@
   [env : TcTypeEnv]
   [params : (& ast.AstParamList)]
   [maybe-ret : ast.AstMaybeType]) : TcLambdaSignature
-  (let
-    [sig : TcLambdaSignature
-      (match maybe-ret
+  (match (tc-lambda-signature-elide ctx env params maybe-ret)
+    [(TcLambdaSignature.Ok out-params out-ret)
+      (for [i (iterator.range 0 (ast.ast-param-list-len (& out-params)))]
+        (match (ast.ast-param-list-get
+          (& out-params)
+          i
+          (ast.ast-param-fallback))
+          [(ast.AstParam.Param _ ty _)
+            (when
+              (and
+                (tc-type-needs-resolution-for-reader-context? ctx (& ty))
+                (=
+                  (array-length
+                    (tc-macro-walk-field
+                      (tc-context-macro-state ctx)
+                      macro-template-type-params))
+                  0))
+              (match (tc-source-param-type-policy-ok ctx (& ty) false)
+                [(ResultTcUnit.Err message)
+                  (return (TcLambdaSignature.Err message))]
+                [(ResultTcUnit.Ok) unit]))]))
+      (match out-ret
         [(ast.AstMaybeType.Some ret)
-          (match (tc-elide-function-signature
-            (tc-context-type-bases ctx)
-            params
-            ret)
-            [(Ok signature)
-              (let
-                [subst : TcLifetimeSubst
-                  (tc-lambda-own-lifetime-subst
-                    (& signature.params)
-                    (+ (tc-env-lambda-level env) 1)
-                    false)]
-                (match (& subst)
-                  [(Nil)
-                    (TcLambdaSignature.Ok
-                      (tc-resolve-shadowed-lifetimes-in-params
-                        env
-                        signature.params)
-                      (ast.AstMaybeType.Some
-                        (tc-resolve-shadowed-lifetimes-in-type
-                          env
-                          (tc-resolve-type ctx signature.ret))))]
-                  [_
-                    (TcLambdaSignature.Ok
-                      (tc-resolve-shadowed-lifetimes-in-params
-                        env
-                        (tc-lifetime-subst-params subst (& signature.params)))
-                      (ast.AstMaybeType.Some
-                        (tc-resolve-shadowed-lifetimes-in-type
-                          env
-                          (tc-lifetime-subst-type
-                            subst
-                            (tc-resolve-type ctx signature.ret)))))]))]
-            [(Err message) (TcLambdaSignature.Err message)])]
-        [(ast.AstMaybeType.No)
-          (match (tc-elide-input-params-at
-            (tc-context-type-bases ctx)
-            params
-            0
-            0
-            (ast.ast-param-list-new))
-            [(Ok inputs)
-              (let
-                [subst : TcLifetimeSubst
-                  (tc-lambda-own-lifetime-subst
-                    (& inputs.params)
-                    (+ (tc-env-lambda-level env) 1)
-                    false)]
-                (match (& subst)
-                  [(Nil)
-                    (TcLambdaSignature.Ok
-                      (tc-resolve-shadowed-lifetimes-in-params
-                        env
-                        inputs.params)
-                      ast.AstMaybeType.No)]
-                  [_
-                    (TcLambdaSignature.Ok
-                      (tc-resolve-shadowed-lifetimes-in-params
-                        env
-                        (tc-lifetime-subst-params subst (& inputs.params)))
-                      ast.AstMaybeType.No)]))]
-            [(Err message) (TcLambdaSignature.Err message)])])]
-    (match sig
-      [(TcLambdaSignature.Ok out-params out-ret)
-        (for [i (iterator.range 0 (ast.ast-param-list-len (& out-params)))]
-          (match (ast.ast-param-list-get
-            (& out-params)
-            i
-            (ast.ast-param-fallback))
-            [(ast.AstParam.Param _ ty _)
-              (when
-                (and
-                  (tc-type-needs-resolution-for-reader-context? ctx (& ty))
-                  (=
-                    (array-length
-                      (tc-macro-walk-field
-                        (tc-context-macro-state ctx)
-                        macro-template-type-params))
-                    0))
-                (match (tc-source-param-type-policy-ok ctx (& ty) false)
-                  [(ResultTcUnit.Err message)
-                    (return (TcLambdaSignature.Err message))]
-                  [(ResultTcUnit.Ok) unit]))]))
-        (match out-ret
-          [(ast.AstMaybeType.Some ret)
-            (match (tc-known-type ctx ret)
-              [(ResultTcType.Err message)
-                (return (TcLambdaSignature.Err message))]
-              [(ResultTcType.Ok _) unit])]
-          [(ast.AstMaybeType.No) unit])
-        (TcLambdaSignature.Ok out-params out-ret)]
-      [(TcLambdaSignature.Err message) (TcLambdaSignature.Err message)])))
+          (match (tc-known-type ctx ret)
+            [(ResultTcType.Err message)
+              (return (TcLambdaSignature.Err message))]
+            [(ResultTcType.Ok _) unit])]
+        [(ast.AstMaybeType.No) unit])
+      (TcLambdaSignature.Ok out-params out-ret)]
+    [(TcLambdaSignature.Err message) (TcLambdaSignature.Err message)]))
+
+;; Adjust an expected callable return type for a lambda body whose own elided
+;; parameters were renamed into lambda-own lifetimes.
+(define (tc-macro-lambda-expected-return
+  [elided-params : (& ast.AstParamList)]
+  [ret-ty : ast.AstType]) : ast.AstType
+  (let
+    [subst : TcLifetimeSubst
+      (tc-lambda-own-lifetime-subst elided-params 0 false)]
+    (match (& subst)
+      [(Nil) ret-ty]
+      [_ (tc-lifetime-subst-type subst ret-ty)])))
 
 ;; Whether any real value binder in ENV uses REGION with USE.
 (define (tc-env-has-lifetime-use?
@@ -153450,29 +153512,75 @@
                           (tc-resolve-type ctx expected-ty))
                           [(Func _ ret-id)
                             (let
-                              [ret-ty : ast.AstType
+                              [raw-ret-ty : ast.AstType
                                 (tc-context-type-get ctx ret-id)]
-                              [body-env : TcTypeEnv
-                                (tc-enter-lambda-body
-                                  (tc-bind-plain-params ctx env (& params))
-                                  (deref (& ret-ty)))]
-                              [unsafe-save : TcMacroUnsafeSave
-                                (tc-macro-unsafe-enter-lambda! ctx)]
-                              [nbody-result : ResultMacroExpr
-                                (macro-reapply-expected-node
+                              [type-bases : i64 (tc-context-type-bases ctx)]
+                              [elide? : bool
+                                (or
+                                  (tc-params-have-elided-lifetime?
+                                    type-bases
+                                    (& params))
+                                  (deref tc-worker).shadowed-binder-seen?)]
+                              (match (if elide?
+                                (tc-lambda-signature-elide
                                   ctx
-                                  body-env
-                                  decls
-                                  depth
-                                  body-box
-                                  (ast.AstMaybeType.Some ret-ty))]
-                              [_unsafe-restore : unit
-                                (tc-macro-unsafe-leave! ctx unsafe-save)]
-                              [nbody : i64 (try nbody-result)]
-                              (if (= nbody body-box)
-                                (Ok expr-id)
-                                (Ok
-                                  (ast.ast-expr-lambda params maybe-ret nbody))))]
+                                  env
+                                  (& params)
+                                  ast.AstMaybeType.No)
+                                (TcLambdaSignature.Ok
+                                  (ast.ast-param-list-new)
+                                  ast.AstMaybeType.No))
+                                [(TcLambdaSignature.Err message)
+                                  (Err
+                                    (box
+                                      (tc-expr-id-diag
+                                        (tc-context-pools-ref (& ctx))
+                                        expr-id
+                                        message)))]
+                                [(TcLambdaSignature.Ok sig-params _)
+                                  (let
+                                    [ret-ty : ast.AstType
+                                      (if elide?
+                                        (tc-macro-lambda-expected-return
+                                          (& sig-params)
+                                          raw-ret-ty)
+                                        raw-ret-ty)]
+                                    [params-env : TcTypeEnv
+                                      (if elide?
+                                        (tc-bind-plain-params
+                                          ctx
+                                          env
+                                          (& sig-params))
+                                        (tc-bind-plain-params
+                                          ctx
+                                          env
+                                          (& params)))]
+                                    [body-env : TcTypeEnv
+                                      (tc-bind-lambda-level
+                                        (tc-enter-lambda-body
+                                          params-env
+                                          (deref (& ret-ty)))
+                                        env)]
+                                    [unsafe-save : TcMacroUnsafeSave
+                                      (tc-macro-unsafe-enter-lambda! ctx)]
+                                    [nbody-result : ResultMacroExpr
+                                      (macro-reapply-expected-node
+                                        ctx
+                                        body-env
+                                        decls
+                                        depth
+                                        body-box
+                                        (ast.AstMaybeType.Some ret-ty))]
+                                    [_unsafe-restore : unit
+                                      (tc-macro-unsafe-leave! ctx unsafe-save)]
+                                    [nbody : i64 (try nbody-result)]
+                                    (if (= nbody body-box)
+                                      (Ok expr-id)
+                                      (Ok
+                                        (ast.ast-expr-lambda
+                                          params
+                                          maybe-ret
+                                          nbody))))]))]
                           [_ (Ok expr-id)])]
                       [(No) (Ok expr-id)]))])])]
         [(Call func-box args)
@@ -155327,45 +155435,84 @@
               [macro-state : TcMacroState (tc-context-macro-state ctx)]
               [scratch-mark : i64
                 (tc-macro-scratch-without-expected-count macro-state)]
-              [body-expected : ast.AstMaybeType
-                (match maybe-ret
-                  [(Some ret) (ast.AstMaybeType.Some (tc-resolve-type ctx ret))]
-                  [(No)
-                    (match expected
-                      [(Some expected-ty)
-                        (match (tc-type-strip-region
-                          (tc-resolve-type ctx expected-ty))
-                          [(Func _ ret-id)
-                            (ast.AstMaybeType.Some
-                              (tc-context-type-get ctx ret-id))]
-                          [_ (ast.AstMaybeType.No)])]
-                      [(No) (ast.AstMaybeType.No)])])]
-              [body-env : TcTypeEnv
-                (tc-enter-lambda-body
-                  (tc-bind-plain-params ctx env params)
-                  (match (deref (& body-expected))
-                    [(Some ret) ret]
-                    [(No) (Never)]))]
-              [unsafe-save : TcMacroUnsafeSave
-                (tc-macro-unsafe-enter-lambda! ctx)]
-              [nbody-result : ResultMacroExpr
-                (macro-expand-node-expected
-                  ctx
-                  body-env
-                  decls
-                  depth
-                  body-box
-                  body-expected)]
-              [_unsafe-restore : unit (tc-macro-unsafe-leave! ctx unsafe-save)]
-              [_restore : unit
-                (match (& maybe-ret)
-                  [(Some _)
-                    (tc-macro-scratch-without-expected-restore!
-                      macro-state
-                      scratch-mark)]
-                  [(No) unit])]
-              [nbody (try nbody-result)]
-              (Ok (ast.ast-expr-lambda params maybe-ret nbody)))])]
+              [type-bases : i64 (tc-context-type-bases ctx)]
+              [elide? : bool
+                (or
+                  (tc-params-have-elided-lifetime? type-bases (& params))
+                  (match (& maybe-ret)
+                    [(Some ret) (tc-type-has-elided-lifetime? type-bases ret)]
+                    [(No) false])
+                  (deref tc-worker).shadowed-binder-seen?)]
+              (match (if elide?
+                (tc-lambda-signature-elide ctx env (& params) maybe-ret)
+                (TcLambdaSignature.Ok
+                  (ast.ast-param-list-new)
+                  (match maybe-ret
+                    [(Some ret)
+                      (ast.AstMaybeType.Some (tc-resolve-type ctx ret))]
+                    [(No) ast.AstMaybeType.No])))
+                [(TcLambdaSignature.Err message)
+                  (Err
+                    (box
+                      (tc-expr-id-diag
+                        (tc-context-pools-ref (& ctx))
+                        expr-id
+                        message)))]
+                [(TcLambdaSignature.Ok sig-params sig-ret)
+                  (let
+                    [body-expected : ast.AstMaybeType
+                      (match sig-ret
+                        [(Some ret) (ast.AstMaybeType.Some ret)]
+                        [(No)
+                          (match expected
+                            [(Some expected-ty)
+                              (match (tc-type-strip-region
+                                (tc-resolve-type ctx expected-ty))
+                                [(Func _ ret-id)
+                                  (let
+                                    [raw-ret : ast.AstType
+                                      (tc-context-type-get ctx ret-id)]
+                                    (ast.AstMaybeType.Some
+                                      (if elide?
+                                        (tc-macro-lambda-expected-return
+                                          (& sig-params)
+                                          raw-ret)
+                                        raw-ret)))]
+                                [_ (ast.AstMaybeType.No)])]
+                            [(No) (ast.AstMaybeType.No)])])]
+                    [params-env : TcTypeEnv
+                      (if elide?
+                        (tc-bind-plain-params ctx env (& sig-params))
+                        (tc-bind-plain-params ctx env (& params)))]
+                    [body-env : TcTypeEnv
+                      (tc-bind-lambda-level
+                        (tc-enter-lambda-body
+                          params-env
+                          (match (deref (& body-expected))
+                            [(Some ret) ret]
+                            [(No) (Never)]))
+                        env)]
+                    [unsafe-save : TcMacroUnsafeSave
+                      (tc-macro-unsafe-enter-lambda! ctx)]
+                    [nbody-result : ResultMacroExpr
+                      (macro-expand-node-expected
+                        ctx
+                        body-env
+                        decls
+                        depth
+                        body-box
+                        body-expected)]
+                    [_unsafe-restore : unit
+                      (tc-macro-unsafe-leave! ctx unsafe-save)]
+                    [_restore : unit
+                      (match (& maybe-ret)
+                        [(Some _)
+                          (tc-macro-scratch-without-expected-restore!
+                            macro-state
+                            scratch-mark)]
+                        [(No) unit])]
+                    [nbody (try nbody-result)]
+                    (Ok (ast.ast-expr-lambda params maybe-ret nbody)))]))])]
       [(Ann inner-box ty-id)
         (let
           [macro-state : TcMacroState (tc-context-macro-state ctx)]
@@ -155858,18 +156005,46 @@
                 macro-state
                 macro-template-type-params
                 (macro-type-param-names (& params))))]
-          [params-env : TcTypeEnv (tc-bind-plain-params ctx global-env params)]
-          [resolved-ret : ast.AstType (tc-resolve-type-ref ctx (& ret))]
-          [body-env : TcTypeEnv
-            (tc-bind-return-type params-env (deref (& resolved-ret)))]
           [nbody-result : ResultMacroExpr
-            (macro-expand-node-expected
-              ctx
-              body-env
-              decls
-              0
-              body-box
-              (ast.AstMaybeType.Some resolved-ret))]
+            (let
+              [type-bases : i64 (tc-context-type-bases ctx)]
+              [elide? : bool
+                (or
+                  (tc-params-have-elided-lifetime? type-bases (& params))
+                  (tc-type-has-elided-lifetime? type-bases (& ret)))]
+              (if elide?
+                (match (tc-elide-function-signature type-bases (& params) ret)
+                  [(Ok elided)
+                    (let
+                      [params-env : TcTypeEnv
+                        (tc-bind-plain-params ctx global-env (& elided.params))]
+                      [resolved-ret : ast.AstType
+                        (tc-resolve-type-ref ctx (& elided.ret))]
+                      [body-env : TcTypeEnv
+                        (tc-bind-return-type
+                          params-env
+                          (deref (& resolved-ret)))]
+                      (macro-expand-node-expected
+                        ctx
+                        body-env
+                        decls
+                        0
+                        body-box
+                        (ast.AstMaybeType.Some resolved-ret)))]
+                  [(Err message) (Err (box (tc-diag-at-start message)))])
+                (let
+                  [params-env : TcTypeEnv
+                    (tc-bind-plain-params ctx global-env (& params))]
+                  [resolved-ret : ast.AstType (tc-resolve-type-ref ctx (& ret))]
+                  [body-env : TcTypeEnv
+                    (tc-bind-return-type params-env (deref (& resolved-ret)))]
+                  (macro-expand-node-expected
+                    ctx
+                    body-env
+                    decls
+                    0
+                    body-box
+                    (ast.AstMaybeType.Some resolved-ret)))))]
           [_restore : unit
             (begin
               (set! (deref tc-worker).shadowed-binder-seen? saved-shadow)
