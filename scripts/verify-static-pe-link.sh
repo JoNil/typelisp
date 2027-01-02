@@ -127,6 +127,34 @@ check_stdin() {
     total))
 SRC
     build stdin "$RUN/stdin.tl" --no-prebuilt-stdlib -o "$RUN/stdin.exe"
+    llvm-readobj --coff-imports "$RUN/stdin.exe" > "$RUN/stdin.imports"
+    awk '
+        BEGIN {
+            n = split("AcquireSRWLockExclusive ReleaseSRWLockExclusive", names)
+            for (i = 1; i <= n; i++) required[names[i]] = 1
+        }
+        $1 == "Name:" { dll = tolower($2) }
+        $1 == "Symbol:" && $2 in required {
+            seen[$2]++
+            if (dll != "kernel32.dll") wrong = 1
+        }
+        $1 == "Symbol:" && ($2 == "CreateSemaphoreA" || $2 == "ReleaseSemaphore") {
+            forbidden = 1
+        }
+        END {
+            for (name in required) {
+                if (seen[name] != 1) {
+                    print "expected one import for " name
+                    wrong = 1
+                }
+            }
+            if (forbidden) {
+                print "unexpected semaphore import"
+                wrong = 1
+            }
+            exit wrong
+        }
+    ' "$RUN/stdin.imports"
     printf 'four\nto' > "$RUN/stdin.in"
     execute "$RUN/stdin.exe" < "$RUN/stdin.in"
 }
