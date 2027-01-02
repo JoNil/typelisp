@@ -4558,10 +4558,14 @@ Identity resolution maps a dotted identity to a source file:
   `core_macros.tl`, all its modules.
 - During a package build, an import whose leading segment is a dependency alias
   declared in the current `typelisp.pkg` resolves from that dependency's
-  package root, and the resolved module must stay below that root. The
-  dependency alias contributes to the loader identity, but an explicit
-  `(module ...)` declaration inside the file remains the public source-level
-  identity.
+  package root, and the resolved module must stay below that root. Inside a
+  library package (`kind lib` or `kind staticlib`), a file without an explicit
+  `(module ...)` declaration takes the inferred identity
+  `<package-name>.<dotted-path-below-manifest-dir>` (for example `pa.src.dep`),
+  so distinct libraries never collide on private module names; binary packages
+  and standalone files keep their path-relative identities. An explicit
+  `(module ...)` declaration inside the file remains the global public
+  source-level identity.
 - Other identities resolve from the importing module's source tree, with
   identity segments mapping to path components relative to the importing
   file's directory.

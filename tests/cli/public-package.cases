@@ -1311,8 +1311,8 @@ exec "{{dir}}/target/dev/edge_app{{exe}}"
 exit 42
 
 # A consumer module spelled like a dependency's internal helper must not capture
-# the helper's alias. Importing a moduleless non-entry file does not link yet,
-# so the build is rejected; it must never produce a program using the local name.
+# the helper's alias. Under #12419 the nameless library helper is isolated as
+# `libd.src.helper`, so the build succeeds and runs the dependency helper (41+1).
 case package-dependency-non-entry-alias-not-captured
 file typelisp.pkg
 (package (name "capture_app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
@@ -1336,7 +1336,8 @@ file src/main.tl
 (define (main) : i64 (+ (h.hv) 1))
 end-file
 run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
-exit nonzero
+exec "{{dir}}/target/dev/capture_app{{exe}}"
+exit 42
 
 # The source route cannot project macro-generated items, so a moduleless
 # dependency that has them stays on its artifact; `build` is the route under test.

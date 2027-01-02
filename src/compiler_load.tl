@@ -17590,6 +17590,35 @@
             [explicit-module : bool (tuple-ref source 2)]
             [source-module-id : i64 (tuple-ref source 1)]
             [source-module : String (tuple-ref source 0)]
+            [source-empty? : bool
+              (= source-module-id cbi.compiler-builtin-id-fix-empty)]
+            [lib-module : String
+              (if (and
+                (not explicit-module)
+                (not module-fallback.stdlib-source?)
+                (not (compiler-load-stdlib-module-id? source-module-id))
+                (not
+                  (compiler-load-stdlib-module-id? module-fallback.module-id)))
+                (compiler-load-lib-package-module-name
+                  load-state
+                  (& source-path))
+                "")]
+            [lib-module-id : i64
+              (if (> (string.string-length (& lib-module)) 0)
+                (compiler-load-parse-context-name-id (& lib-module))
+                -1)]
+            [source-module-id : i64
+              (if (and (>= lib-module-id 0) (not source-empty?))
+                lib-module-id
+                source-module-id)]
+            [source-module : String
+              (if (and (>= lib-module-id 0) (not source-empty?))
+                (string.copy (& lib-module))
+                source-module)]
+            [module-fallback : CompilerLoadModuleFallback
+              (if (>= lib-module-id 0)
+                (CompilerLoadModuleFallback lib-module lib-module-id false)
+                module-fallback)]
             [identity
               (compiler-load-decls-module-id-with-fallback
                 (string.copy source-path)
@@ -19127,16 +19156,50 @@
             (let
               [previous : ast.AstPoolSelection (ast.ast-pool-selection-save)]
               [loaded : ResultCompilerLoadWithPaths
-                (compiler-load-source-fallback-with-pools
-                  state
-                  (& resolved)
-                  out-seen
-                  (& roots)
-                  (Some (ci.intern (string.copy module-name)))
-                  (compiler-load-provider-cfgs (& resolved) cfgs)
-                  (string.copy module-name)
-                  module-name
-                  pools)]
+                (if (string.eq (& bundle.package-root) "")
+                  (compiler-load-source-fallback-with-pools
+                    state
+                    (& resolved)
+                    out-seen
+                    (& roots)
+                    (Some (ci.intern (string.copy module-name)))
+                    (compiler-load-provider-cfgs (& resolved) cfgs)
+                    (string.copy module-name)
+                    module-name
+                    pools)
+                  (let
+                    [pkg-deps : CompilerPkgDeps
+                      (match (compiler-load-discover-manifest-with-state
+                        (& (deref state))
+                        (& bundle.package-root))
+                        [(CompilerLoadSomePath manifest-path)
+                          (match (compiler-load-read-manifest-with-state
+                            (& (deref state))
+                            (& manifest-path))
+                            [(Ok manifest) manifest.deps]
+                            [(Err _) (compiler-pkg-deps-empty)])]
+                        [(CompilerLoadNoPath) (compiler-pkg-deps-empty)])]
+                    (unsafe
+                      (ast.ast-node-pool-context-install! pools))
+                    (let
+                      [pkg-loaded : ResultCompilerLoadWithPaths
+                        (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback
+                          (string.copy (& resolved))
+                          (compiler-load-source-path-id (& resolved))
+                          out-seen
+                          (& roots)
+                          (Some (ci.intern (string.copy module-name)))
+                          false
+                          (& bundle.package-root)
+                          (& bundle.package-root)
+                          (& pkg-deps)
+                          (compiler-load-provider-cfgs (& resolved) cfgs)
+                          true
+                          (string.copy module-name)
+                          (string.copy module-name)
+                          -1)]
+                      (ast.ast-node-pool-context-capture-writes! pools)
+                      pkg-loaded)))]
               (unsafe
                 (ast.ast-pool-selection-restore! previous))
               (match loaded
@@ -19689,11 +19752,58 @@
               (compiler-load-canonical-path (& pb)))
             (= (link.same-disk-file (& pa) (& pb)) 1)))))))
 
+;; Qualified `<pkg>.<relative-path>` identity for a nameless file inside a
+;; library package (`kind = lib` / `staticlib`), so distinct libraries never
+;; collide on private module names (#12419). Returns "" for bin packages,
+;; standalone files, stdlib files, synthetic paths, and unreadable manifests.
+(define (compiler-load-lib-package-module-name
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]) : String
+  (when
+    (or
+      (compiler-load-stdlib-provider-path? path)
+      (compiler-load-synthetic-provenance-path? path))
+    (return ""))
+  (let
+    [canonical : String (compiler-load-canonical-path path)]
+    (match (compiler-load-discover-manifest-with-state state (& canonical))
+      [(CompilerLoadSomePath manifest-path)
+        (if (fs.path-absolute? (& manifest-path))
+          (match (compiler-load-read-manifest-with-state
+            state
+            (& manifest-path))
+            [(Ok manifest)
+              (match manifest.kind
+                [(CompilerPkgKindLib)
+                  (let
+                    [pkg-dir : String
+                      (compiler-load-canonical-path
+                        (& (compiler-load-dirname (& manifest-path))))]
+                    [rel : String
+                      (compiler-load-canonical-module-id-from-path
+                        (compiler-load-root-relative-path
+                          (& pkg-dir)
+                          (& canonical)))]
+                    (if (and
+                      (> (string.string-length (& manifest.name)) 0)
+                      (> (string.string-length (& rel)) 0))
+                      (str_cat.str-cat manifest.name "." rel)
+                      ""))]
+                [(CompilerPkgKindBin) ""])]
+            [(Err _) ""])
+          "")]
+      [(CompilerLoadNoPath) ""])))
+
 ;; Identity of PATH below its package directory, or below ROOT (SPEC 4.4.1).
 (define (compiler-load-source-name-id
   [state : (& state CompilerLoadSessionState)]
   [path : (& str)]
   [root : (& str)]) : i64
+  (let
+    [lib-name : String (compiler-load-lib-package-module-name state path)]
+    (when
+      (> (string.string-length (& lib-name)) 0)
+      (return (compiler-load-parse-context-name-id (& lib-name)))))
   (let
     [top : String
       (match (compiler-load-source-package-dir state path)
@@ -21152,6 +21262,35 @@
             [explicit-module : bool (tuple-ref source 2)]
             [source-module-id : i64 (tuple-ref source 1)]
             [source-module : String (tuple-ref source 0)]
+            [source-empty? : bool
+              (= source-module-id cbi.compiler-builtin-id-fix-empty)]
+            [lib-module : String
+              (if (and
+                (not explicit-module)
+                (not module-fallback.stdlib-source?)
+                (not (compiler-load-stdlib-module-id? source-module-id))
+                (not
+                  (compiler-load-stdlib-module-id? module-fallback.module-id)))
+                (compiler-load-lib-package-module-name
+                  (& compiler-load-active-session-state)
+                  (& source-path))
+                "")]
+            [lib-module-id : i64
+              (if (> (string.string-length (& lib-module)) 0)
+                (compiler-load-parse-context-name-id (& lib-module))
+                -1)]
+            [source-module-id : i64
+              (if (and (>= lib-module-id 0) (not source-empty?))
+                lib-module-id
+                source-module-id)]
+            [source-module : String
+              (if (and (>= lib-module-id 0) (not source-empty?))
+                (string.copy (& lib-module))
+                source-module)]
+            [module-fallback : CompilerLoadModuleFallback
+              (if (>= lib-module-id 0)
+                (CompilerLoadModuleFallback lib-module lib-module-id false)
+                module-fallback)]
             [identity
               (compiler-load-decls-module-id-with-fallback
                 (string.copy source-path)
