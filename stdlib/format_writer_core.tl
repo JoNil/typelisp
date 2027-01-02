@@ -123,7 +123,9 @@
                     (string-data expected))]
                 [i : i64 0]
                 [same : bool true]
-                (while (and same (< i len))
+                (while (if same
+                  (< i len)
+                  false)
                   (if (!=
                     (unsafe
                       (ptr-read (ptr-offset reg-data i)))
