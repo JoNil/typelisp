@@ -84,7 +84,7 @@
 
 ;: Consume a live, exactly 32-byte fixed secret containing a big-endian scalar.
 (defmacro (private-scalar [owner : Expr]) : ScalarResult
-  `(construct (secret.SecretTransferInput ,owner)))
+  `(construct (stdlib.crypto_secret.SecretTransferInput ,owner)))
 
 ;; Twenty 32-byte slots in one SecretBytes allocation. 0..2 and 3..5 are
 ;; R0 and R1; 6..8 are the complete formula's output, 9..13 its temporaries.
