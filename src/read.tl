@@ -1092,6 +1092,10 @@
                 (unsafe
                   (ptr-read (ptr-addr-of base))))
               suffix-span)]
+          [line : i64 (token.span-start-line suffix-span)]
+          [start-col : i64 (token.span-start-col suffix-span)]
+          [field-span : token.SourceSpan
+            (token.SourceSpan line (+ start-col start) line (+ start-col end))]
           [field : ci.InternSyntaxId
             (ci.intern-syntax-id-from-renderable
               (ci.intern-source-slice-id text start (- end start)))]
@@ -1099,7 +1103,7 @@
             (spanned-sexpr-list3
               (Sym (stable-syntax-id "__tl_struct-get") suffix-span)
               base
-              (Sym field suffix-span)
+              (Sym field field-span)
               span)]
           (if (< end length)
             (spanned-projection-suffix-at projected text suffix-span (+ end 1))
