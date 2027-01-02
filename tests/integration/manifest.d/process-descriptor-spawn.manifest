@@ -1,0 +1,3 @@
+# Windows descriptor/handle-bound executable spawn (#11167): identity from pinned handle, FILE_SHARE_READ tamper checks, plain/contained/bounded start-image, ProcessImageChanged error mapping, and handle cleanup.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+process_descriptor_spawn|windows|-|tests/integration/process_descriptor_spawn.tl|42|-|-|stdlib/process.tl stdlib/process_runtime.tl stdlib/fs.tl stdlib/io.tl stdlib/byte_buf.tl stdlib/env.tl stdlib/string.tl stdlib/test.tl|stage-stdlib
