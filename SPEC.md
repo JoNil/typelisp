@@ -1703,7 +1703,10 @@ macro body:
   `message` is a compile-time `String`. It returns `never`, aborts the
   current CTFE expansion/evaluation, reports `message` at the call
   expression, is a pure deterministic CTFE helper, and is rejected if it
-  reaches runtime lowering.
+  reaches runtime lowering. `(comptime-error-at anchor message)` /
+  `(comptime.error-at anchor message)` anchors the same `E0505` diagnostic at
+  `anchor`'s source span (and caller-origin file path) when `anchor` carries
+  a valid span, falling back to the macro call site otherwise.
 
 Declaration-emitting macro output is different from the macro execution path:
 after a pure `: Module` or `: Decls` transformer returns syntax, the expanded
@@ -8999,6 +9002,7 @@ Primitive names and signatures are fixed as follows:
 | `(struct-field-name type-expr index-expr)` | `String` | Zero-based field name. |
 | `(struct-field-type type-expr index-expr)` | `type` | Zero-based field type. |
 | `(struct-field-declared-align type-expr index-expr)` | `i64` | Literal `(:align N)` of the zero-based field, or 0 when it declares none. Requires a struct type. Interpreter-answered; no host callback yet. |
+| `(struct-field-span type-expr index-expr)` | `Expr` | Lightweight `Expr` carrying the written declaration span and file path of the zero-based field when source-defined, or an unspanned `Expr` when no source span is available (for example `.tli`-imported types). Requires a struct type. |
 | `(type-declared-align type-expr)` | `i64` | Literal struct-level `(:align N)`, or 0 when absent. Every type other than a struct with that metadata answers 0. Interpreter-answered; no host callback yet. |
 | `(enum-variant-count type-expr)` | `i64` | Requires an enum type. |
 | `(enum-variant-name type-expr index-expr)` | `String` | Zero-based variant constructor name. |

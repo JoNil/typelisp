@@ -1002,7 +1002,10 @@
           (ctfe 331 ":should-fail")
           (ctfe 332 ":timeout-ms")
           (ctfe 333 ":c-export")
-          (ctfe 334 ":safe")))
+          (ctfe 334 ":safe")
+          (ctfe 335 "struct-field-span")
+          (ctfe 336 "comptime-error-at")
+          (ctfe 337 "error-at")))
         [(comptime.Expr.Call _ items) items]
         [_
           (comptime.comptime-error
