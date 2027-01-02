@@ -266,7 +266,8 @@ grep -Fx '_unused = 712345' "$WORK/guards.txt"
 grep -Fx 'delta = 10' "$WORK/guards.txt"
 grep -Fx '__tl_env = <optimized out>' "$WORK/guards.txt"
 grep -Fx '__tl_env = 44' "$WORK/guards.txt"
-grep -Fx 'data = <optimized out>' "$WORK/guards.txt"
+grep -Fx "data = {_0 = 17 '\\021'}" "$WORK/guards.txt"
+grep -Fx 'out = <optimized out>' "$WORK/guards.txt"
 grep -Fx 'mutable = <optimized out>' "$WORK/guards.txt"
 grep -Fx 'keep = 33' "$WORK/guards.txt"
 grep -E '^[0-9]+[[:space:]]+\(set! \(deref out\) copied\)' "$WORK/guards.txt"
@@ -479,8 +480,71 @@ awk '
 "$COMPILER" build "$FIXTURES/structs.tl" --debug --opt-level 0 -o "$WORK/structs"
 sh scripts/verify-dwarf-struct-values.sh "$WORK"
 
+# Full DWARF5 types (scalars, structs, tuples, enums via DW_TAG_variant_part,
+# fixed arrays, String/&str/Slice views, Box/Ref, generic nominal instantiations)
+# plus DW_TAG_variable and DW_TAG_lexical_block (nested let, shadowing, match
+# arm bindings, lambda locals, set! mutation, and move invalidation).
+"$COMPILER" build "$FIXTURES/locals.tl" --debug --opt-level 0 -o "$WORK/locals"
+"$WORK/locals"
+llvm-dwarfdump --verify "$WORK/locals" > "$WORK/locals.verify" 2>&1 ||
+    fail_with "$WORK/locals.verify" "locals fixture DWARF verification failed"
+readelf --debug-dump=info "$WORK/locals" > "$WORK/locals.info"
+grep -F 'DW_TAG_variant_part' "$WORK/locals.info" >/dev/null || fail "locals missing DW_TAG_variant_part"
+grep -F 'DW_TAG_array_type' "$WORK/locals.info" >/dev/null || fail "locals missing DW_TAG_array_type"
+grep -F 'DW_TAG_lexical_block' "$WORK/locals.info" >/dev/null || fail "locals missing DW_TAG_lexical_block"
+grep -F 'DW_TAG_variable' "$WORK/locals.info" >/dev/null || fail "locals missing DW_TAG_variable"
+gdb -nx -q -batch \
+    -ex 'break locals.tl:41' \
+    -ex 'break locals.tl:45' \
+    -ex 'break locals.tl:51' \
+    -ex 'break locals.tl:53' \
+    -ex 'break locals.tl:57' \
+    -ex run \
+    -ex 'printf "INNER_SHADOW=%lld\n", shadow' \
+    -ex 'printf "POINT=%lld,%lld\n", p.x, p.y' \
+    -ex 'printf "TUPLE=%u,%lld,%d\n", t._0, t._1, t._2' \
+    -ex 'printf "ARR=%lld,%lld,%lld\n", arr[0], arr[1], arr[2]' \
+    -ex 'printf "SLICE=%lld,%lld,%lld\n", sl.len, sl.data[0], sl.data[2]' \
+    -ex 'printf "STR=%lld,%lld,%c\n", s.len, sr->len, sr->data[0]' \
+    -ex 'printf "SHAPE=%lld,%lld,%lld\n", sh.tag, sh.Rect._0.x, sh.Rect._1.y' \
+    -ex 'printf "EMPTY_TAG=%lld\n", empty.tag' \
+    -ex "printf \"OPT_I=%lld,%lld\\n\", 'opt-i'.tag, 'opt-i'.Some._0" \
+    -ex "printf \"OPT_B=%lld\\n\", 'opt-b'.tag" \
+    -ex 'printf "TREE=%lld,%lld,%lld\n", tr.tag, tr.Branch._0->Leaf._0, tr.Branch._1->Leaf._0' \
+    -ex 'printf "BOX_LIVE=%lld\n", *bx' \
+    -ex continue \
+    -ex 'printf "MATCH_RECT=%lld,%lld\n", a.x, b.y' \
+    -ex continue \
+    -ex 'printf "LAMBDA_LOCAL=%lld\n", doubled' \
+    -ex continue \
+    -ex 'printf "OUTER_SHADOW=%lld,%lld\n", shadow, *bx' \
+    -ex continue \
+    -ex 'printf "REASSIGNED=%lld\n", reassigned' \
+    -ex 'info locals' \
+    -ex continue \
+    --args "$WORK/locals" > "$WORK/locals.gdb" 2>&1 ||
+    fail_with "$WORK/locals.gdb" "GDB could not inspect locals fixture"
+grep -Fx 'INNER_SHADOW=200' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong shadowed inner local"
+grep -Fx 'POINT=10,20' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong struct local"
+grep -Fx 'TUPLE=7,99,1' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong tuple local"
+grep -Fx 'ARR=11,22,33' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong array local"
+grep -Fx 'SLICE=3,11,33' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong slice view local"
+grep -Fx 'STR=5,5,h' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong String/&str local"
+grep -Fx 'SHAPE=1,1,4' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong enum variant_part local"
+grep -Fx 'EMPTY_TAG=2' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong unit enum variant local"
+grep -Fx 'OPT_I=1,42' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong generic Option<i64> local"
+grep -Fx 'OPT_B=0' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong generic Option<bool> local"
+grep -Fx 'TREE=1,5,6' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong recursive Tree local"
+grep -Fx 'BOX_LIVE=777' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong Box local before move"
+grep -Fx 'MATCH_RECT=1,4' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong match arm binding"
+grep -Fx 'LAMBDA_LOCAL=18' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong lambda local"
+grep -Fx 'OUTER_SHADOW=100,777' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong outer shadow or box before consume"
+grep -Fx 'REASSIGNED=45' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "wrong set!-mutated local"
+grep -Fx 'bx = <optimized out>' "$WORK/locals.gdb" || fail_with "$WORK/locals.gdb" "moved Box local must be unavailable"
+grep -F 'exited normally' "$WORK/locals.gdb" >/dev/null || fail_with "$WORK/locals.gdb" "locals fixture did not exit cleanly"
+
 "$COMPILER" build tools/dwarf-inventory/main.tl --stdlib-root src --stdlib-root stdlib -o "$WORK/dwarf-inventory"
-for fixture in debug structs; do
+for fixture in debug structs locals; do
     : > "$WORK/sections/sections.tsv"
     index=0
     for section in .debug_info .debug_abbrev .debug_line .debug_rnglists .debug_loclists; do

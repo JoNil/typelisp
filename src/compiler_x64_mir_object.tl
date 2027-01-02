@@ -1279,34 +1279,44 @@
   (mir_i64s.push-ref! (&mut b.block-starts) b.instrs.len))
 
 ;; --debug line rows: (instruction index, packed location) pairs, one per
-;; location change; a later location at the same index replaces it.
+;; location change; negative entries are home/scope/variable markers.
 (define (mir-fn-builder-note-loc! [b : (&mut MirFnBuilder)] [packed : i64]) : unit
+  (when (= packed 0) (return unit))
   (let
     [n : i64 b.locs.len]
+    [last-pos : i64 -1]
+    [k : i64 (- n 2)]
+    (while (and (>= k 0) (< last-pos 0))
+      (when (> (array-ref b.locs.slots (+ k 1)) 0) (set! last-pos k))
+      (-= k 2))
     (cond
-      ;; The line before the home row still holds after it.
-      [(and
-          (> n 2)
-          (= (array-ref b.locs.slots (- n 1)) mir_dbg.mir-debug-loc-home)
-          (= (array-ref b.locs.slots (- n 3)) packed))
+      [(and (>= last-pos 0) (= (array-ref b.locs.slots (+ last-pos 1)) packed))
         unit]
-      [(= packed 0) unit]
-      [(and (> n 0) (= (array-ref b.locs.slots (- n 1)) packed)) unit]
-      [(and (> n 0) (= b.instrs.len 0) (= (array-ref b.locs.slots (- n 2)) 0))
+      [(and
+          (> n 0)
+          (= b.instrs.len 0)
+          (= (array-ref b.locs.slots (- n 2)) 0)
+          (> (array-ref b.locs.slots (- n 1)) 0))
         (set! (array-ref b.locs.slots (- n 1)) packed)]
       [else
         (mir_i64s.push-ref! (&mut b.locs) b.instrs.len)
         (mir_i64s.push-ref! (&mut b.locs) packed)])))
 
-;; Whether the last row, noted since the row list had length `mark`, still
-;; waits for its first instruction.
+;; Record a negative PC-boundary marker (`mir-debug-loc-home` or scope/var
+;; marker) at the current instruction index.
+(define (mir-fn-builder-note-marker! [b : (&mut MirFnBuilder)] [marker : i64]) : unit
+  (mir_i64s.push-ref! (&mut b.locs) b.instrs.len)
+  (mir_i64s.push-ref! (&mut b.locs) marker))
+
+;; Whether any positive line row, noted since `mark`, still waits for its first
+;; instruction.
 (define (mir-fn-builder-loc-open? [b : (& MirFnBuilder)] [mark : i64]) : bool
   (let
-    [n : i64 b.locs.len]
-    (and
-      (> n mark)
-      (= (array-ref b.locs.slots (- n 2)) b.instrs.len)
-      (!= (array-ref b.locs.slots (- n 1)) mir_dbg.mir-debug-loc-home))))
+    [k : i64 (- b.locs.len 2)]
+    (while (and (>= k mark) (= (array-ref b.locs.slots k) b.instrs.len))
+      (when (> (array-ref b.locs.slots (+ k 1)) 0) (return true))
+      (-= k 2))
+    false))
 
 ;; Give the code from instruction `at` on, noted as `from` or not at all since
 ;; the last row, the location `packed`.
@@ -1317,22 +1327,23 @@
   [packed : i64]) : unit
   (let
     [n : i64 b.locs.len]
+    [last-pos : i64 -1]
+    [k : i64 (- n 2)]
+    (while (and (>= k 0) (>= (array-ref b.locs.slots k) at) (< last-pos 0))
+      (when (> (array-ref b.locs.slots (+ k 1)) 0) (set! last-pos k))
+      (-= k 2))
     (cond
       [(<= b.instrs.len at) unit]
-      [(or
-        (= n 0)
-        (< (array-ref b.locs.slots (- n 2)) at)
-        (= (array-ref b.locs.slots (- n 1)) mir_dbg.mir-debug-loc-home))
+      [(< last-pos 0)
         (mir_i64s.push-ref! (&mut b.locs) at)
         (mir_i64s.push-ref! (&mut b.locs) packed)]
-      [(= (array-ref b.locs.slots (- n 1)) from)
-        (set! (array-ref b.locs.slots (- n 1)) packed)]
+      [(= (array-ref b.locs.slots (+ last-pos 1)) from)
+        (set! (array-ref b.locs.slots (+ last-pos 1)) packed)]
       [else unit])))
 
 ;; The parameters are in their homes from the next instruction on.
 (define (mir-fn-builder-note-home! [b : (&mut MirFnBuilder)]) : unit
-  (mir_i64s.push-ref! (&mut b.locs) b.instrs.len)
-  (mir_i64s.push-ref! (&mut b.locs) mir_dbg.mir-debug-loc-home))
+  (mir-fn-builder-note-marker! b mir_dbg.mir-debug-loc-home))
 
 ;; The first line row at an instruction index >= `start`.
 (define (mir-fn-builder-loc-cursor [b : (& MirFnBuilder)] [start : i64]) : i64
@@ -1357,28 +1368,35 @@
     c))
 
 ;; Keep the last line row of each instruction index, from cursor `k` on: the
-;; others cover no code. The home row stays too.
+;; others cover no code. Negative markers (home/scope/var) always stay.
 (define (mir-fn-builder-unique-locs! [b : (&mut MirFnBuilder)] [k : i64]) : unit
   (let
     [w : i64 k]
     [c : i64 k]
     (while (< c b.locs.len)
-      (when
-        (or
-          (= (array-ref b.locs.slots (+ c 1)) mir_dbg.mir-debug-loc-home)
-          (let
-            [next : i64
-              (if (and
-                (< (+ c 2) b.locs.len)
-                (= (array-ref b.locs.slots (+ c 3)) mir_dbg.mir-debug-loc-home))
-                (+ c 4)
-                (+ c 2))]
-            (or
-              (= next b.locs.len)
-              (!= (array-ref b.locs.slots next) (array-ref b.locs.slots c)))))
-        (set! (array-ref b.locs.slots w) (array-ref b.locs.slots c))
-        (set! (array-ref b.locs.slots (+ w 1)) (array-ref b.locs.slots (+ c 1)))
-        (+= w 2))
+      (let
+        [at : i64 (array-ref b.locs.slots c)]
+        [val : i64 (array-ref b.locs.slots (+ c 1))]
+        [keep? : bool
+          (if (< val 0)
+            true
+            (let
+              [next : i64 (+ c 2)]
+              [superseded? : bool false]
+              (while (and
+                (< next b.locs.len)
+                (= (array-ref b.locs.slots next) at)
+                (not superseded?))
+                (when
+                  (> (array-ref b.locs.slots (+ next 1)) 0)
+                  (set! superseded? true))
+                (+= next 2))
+              (not superseded?)))]
+        (when
+          keep?
+          (set! (array-ref b.locs.slots w) at)
+          (set! (array-ref b.locs.slots (+ w 1)) val)
+          (+= w 2)))
       (+= c 2))
     (set! b.locs.len w)))
 
@@ -5207,7 +5225,7 @@
   (when
     (mir-function-line-0? object-unit fn-unit)
     (set! debug.lines true)
-    (dbg.record-action! debug image (dbg.Action.Line 1 0 0)))
+    (dbg.record-action! debug image (dbg.Action.Line 1 0 0 1)))
   (let
     [fn-id : i64
       (if (< fn-unit.helper 0)

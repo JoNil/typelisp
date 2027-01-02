@@ -26,17 +26,37 @@
   (indirect i64)
   (name String))
 
+;; One local scope of a DWARF5 subprogram: `parent` is -1 for the function
+;; itself or an earlier local scope index in the same function.
+(defstruct MirDebugScope
+  (parent i64))
+
+;; One local variable of a DWARF5 subprogram: `scope` (-1 function, >=0 local
+;; scope), debug type, declaration file/line, %rbp offsets of first/second
+;; home words (0 for none), `indirect` 1 for address-in-home, and source name.
+(defstruct MirDebugVar
+  (scope i64)
+  (type i64)
+  (decl-file i64)
+  (decl-line i64)
+  (first i64)
+  (second i64)
+  (indirect i64)
+  (name String))
+
 (import (vector.vector MirDebugParam core) as dbg_params)
+(import (vector.vector MirDebugScope core) as dbg_scopes)
+(import (vector.vector MirDebugVar core) as dbg_vars)
 
 ;; One committed MIR function's debug record (what the legacy optimized
 ;; emitter writes per function: `.loc`/`.cv_loc` rows, the `.cfi_*` frame and
 ;; the backtrace-map row). `function-id` (-1: none) names its CodeView function
 ;; and map row; `frame?` marks the Linux `push %rbp; mov %rsp, %rbp` prologue
 ;; whose call frame is described. Line rows are (instruction index, packed
-;; `file << 40 | line << 16 | column`) pairs in the unit's `locs`; the row
-;; `mir-debug-loc-home` marks where the parameters have reached their homes.
-;; `decl-file` (0: none) makes it a DWARF5 subprogram `decl-name` with the
-;; `params` rows from `param-start` on.
+;; `file << 40 | line << 16 | column`) pairs in the unit's `locs`; negative rows
+;; encode `mir-debug-loc-home` (-1) and scope/variable PC markers (<= -2).
+;; `decl-file` (0: none) makes it a DWARF5 subprogram `decl-name` with its
+;; `params`, `scopes`, and `vars` slices.
 (defstruct MirDebugFn
   (function-id i64)
   (bt-name String)
@@ -49,11 +69,42 @@
   (decl-file i64)
   (decl-name String)
   (param-start i64)
-  (param-count i64))
+  (param-count i64)
+  (scope-start i64)
+  (scope-count i64)
+  (var-start i64)
+  (var-count i64))
 
 ;; No packed location: they are positive.
 (define mir-debug-loc-home : i64
   -1)
+
+;; Bit 62 of a positive packed location marks a non-statement row (`is_stmt 0`,
+;; used for out-of-line cold abort stubs so breakpoints stay on the body line).
+(define mir-debug-loc-nostmt : i64
+  4611686018427387904)
+
+;; Negative PC-boundary markers stored in `locs` alongside line rows.
+(define mir-debug-marker-scope-begin : i64
+  0)
+(define mir-debug-marker-scope-end : i64
+  1)
+(define mir-debug-marker-var-live : i64
+  2)
+(define mir-debug-marker-var-dead : i64
+  3)
+
+(define (mir-debug-loc-marker? [packed : i64]) : bool
+  (< packed 0))
+
+(define (mir-debug-pack-marker [kind : i64] [id : i64]) : i64
+  (- -2 (+ (* id 4) kind)))
+
+(define (mir-debug-marker-kind [packed : i64]) : i64
+  (bit-and (- -2 packed) 3))
+
+(define (mir-debug-marker-id [packed : i64]) : i64
+  (shr (- -2 packed) 2))
 
 ;; The CFA offset of every home row: past the prologue the CFA is %rbp + 16.
 (define mir-debug-home-cfa : i64
@@ -62,7 +113,7 @@
 ;; GNU as can still consume compile output for its line tables. The
 ;; in-process assembler recognizes these directives before macros.
 (define (mir-debug-dwarf-macros) : String
-  "    .macro .tl_dwarf_unit file\n    .endm\n    .macro .tl_dwarf_function file, name\n    .endm\n    .macro .tl_dwarf_parameter type, offset, second, indirect, name\n    .endm\n    .macro .tl_dwarf_type tag, size, operand, name\n    .endm\n    .macro .tl_dwarf_member type, offset, name\n    .endm\n    .macro .tl_dwarf_home\n    .endm\n    .macro .tl_dwarf_home_end\n    .endm\n")
+  "    .macro .tl_dwarf_unit file\n    .endm\n    .macro .tl_dwarf_function file, name\n    .endm\n    .macro .tl_dwarf_parameter type, offset, second, indirect, name\n    .endm\n    .macro .tl_dwarf_scope parent\n    .endm\n    .macro .tl_dwarf_variable scope, type, file, line, offset, second, indirect, name\n    .endm\n    .macro .tl_dwarf_scope_begin id\n    .endm\n    .macro .tl_dwarf_scope_end id\n    .endm\n    .macro .tl_dwarf_var_live id\n    .endm\n    .macro .tl_dwarf_var_dead id\n    .endm\n    .macro .tl_dwarf_type tag, size, operand, name\n    .endm\n    .macro .tl_dwarf_member type, offset, name\n    .endm\n    .macro .tl_dwarf_home\n    .endm\n    .macro .tl_dwarf_home_end\n    .endm\n")
 
 (import (vector.vector MirDebugFn core) as dbg_fns)
 
@@ -77,7 +128,9 @@
   (cv-function-ids ids.Vec)
   (fns dbg_fns.Vec)
   (locs ids.Vec)
-  (params dbg_params.Vec))
+  (params dbg_params.Vec)
+  (scopes dbg_scopes.Vec)
+  (vars dbg_vars.Vec))
 
 (defstruct MirDebugSinkData
   (home-arena i64)
@@ -98,7 +151,9 @@
     (ids.new)
     (dbg_fns.new)
     (ids.new)
-    (dbg_params.new)))
+    (dbg_params.new)
+    (dbg_scopes.new)
+    (dbg_vars.new)))
 
 (define (mir-debug-sink-ptr [handle : MirDebugSinkHandle]) : (MutPtr
     MirDebugSinkData)
@@ -255,6 +310,10 @@
               record.decl-file
               (string.copy (& record.decl-name))
               (deref ptr).unit.params.len
+              0
+              (deref ptr).unit.scopes.len
+              0
+              (deref ptr).unit.vars.len
               0))
           (set! (deref ptr).unit.fns fns)
           index)))))
@@ -282,6 +341,59 @@
             (MirDebugParam type first second indirect (string.copy name)))
           (set! (deref ptr).unit.fns fns)
           (set! (deref ptr).unit.params params))))))
+
+;; Record the next local lexical scope of the last function pushed.
+(define (mir-debug-sink-push-scope!
+  [handle : MirDebugSinkHandle]
+  [parent : i64]) : unit
+  (let
+    [ptr : (MutPtr MirDebugSinkData) (mir-debug-sink-ptr handle)]
+    [home : arena.Arena (mir-debug-sink-home-arena ptr)]
+    (in-arena
+      home
+      (unsafe
+        (let
+          [fns : dbg_fns.Vec (deref ptr).unit.fns]
+          [scopes : dbg_scopes.Vec (deref ptr).unit.scopes]
+          (+= (array-ref fns.slots (- fns.len 1)).scope-count 1)
+          (dbg_scopes.push-ref! (&mut scopes) (MirDebugScope parent))
+          (set! (deref ptr).unit.fns fns)
+          (set! (deref ptr).unit.scopes scopes))))))
+
+;; Record the next local variable of the last function pushed.
+(define (mir-debug-sink-push-var!
+  [handle : MirDebugSinkHandle]
+  [scope : i64]
+  [type : i64]
+  [decl-file : i64]
+  [decl-line : i64]
+  [first : i64]
+  [second : i64]
+  [indirect : i64]
+  [name : (& str)]) : unit
+  (let
+    [ptr : (MutPtr MirDebugSinkData) (mir-debug-sink-ptr handle)]
+    [home : arena.Arena (mir-debug-sink-home-arena ptr)]
+    (in-arena
+      home
+      (unsafe
+        (let
+          [fns : dbg_fns.Vec (deref ptr).unit.fns]
+          [vars : dbg_vars.Vec (deref ptr).unit.vars]
+          (+= (array-ref fns.slots (- fns.len 1)).var-count 1)
+          (dbg_vars.push-ref!
+            (&mut vars)
+            (MirDebugVar
+              scope
+              type
+              decl-file
+              decl-line
+              first
+              second
+              indirect
+              (string.copy name)))
+          (set! (deref ptr).unit.fns fns)
+          (set! (deref ptr).unit.vars vars))))))
 
 ;; Attach the flat (instruction index, location) pairs of function `index`.
 (define (mir-debug-sink-set-fn-locs!
@@ -351,6 +463,8 @@
                 (<= ty.operand 255))]
             [(= ty.tag 0x0f)
               (and (> ty.size 0) (<= ty.size 255) (>= ty.operand 0))]
+            [(= ty.tag 0x01) (>= ty.operand 0)]
+            [(= ty.tag 0x33) (and (> ty.size 0) (>= ty.operand 0))]
             [else (or (= ty.tag 0x13) (= ty.tag 0x3b))]))
         (return (Err "invalid DWARF type directive")))
       (let
@@ -368,7 +482,7 @@
           (> ty.member-count 0)
           (unless
             (and
-              (= ty.tag 0x13)
+              (or (= ty.tag 0x13) (= ty.tag 0x01) (= ty.tag 0x33))
               (>= ty.first-member 0)
               (<= (+ ty.first-member ty.member-count) unit-in.dwarf-members.len))
             (return (Err "invalid DWARF member directive")))
@@ -381,7 +495,9 @@
                 (and
                   (>= mem.type 0)
                   (>= mem.offset 0)
-                  (<= mem.offset (array-ref debug.types.slots owner).size))
+                  (or
+                    (!= ty.tag 0x13)
+                    (<= mem.offset (array-ref debug.types.slots owner).size)))
                 (return (Err "invalid DWARF member directive")))
               (set!
                 (array-ref debug.types.slots owner).member-count
@@ -529,7 +645,26 @@
               p.first
               p.second
               p.indirect
-              (string.copy (& p.name)))))))
+              (string.copy (& p.name))))))
+      (for [i (iterator.range f.scope-start (+ f.scope-start f.scope-count))]
+        (let
+          [sc : (& u MirDebugScope) (& (array-ref unit-in.scopes.slots i))]
+          (dbg.record-action! debug image (dbg.Action.Scope sc.parent))))
+      (for [i (iterator.range f.var-start (+ f.var-start f.var-count))]
+        (let
+          [v : (& u MirDebugVar) (& (array-ref unit-in.vars.slots i))]
+          (dbg.record-action!
+            debug
+            image
+            (dbg.Action.Variable
+              v.scope
+              v.type
+              v.decl-file
+              v.decl-line
+              v.first
+              v.second
+              v.indirect
+              (string.copy (& v.name)))))))
     (mir-debug-emit-new index f frame?)))
 
 (define (location!
@@ -539,13 +674,17 @@
   [function-id : i64]
   [packed : i64]) : unit
   (let
-    [file : i64 (shr packed 40)]
+    [nostmt? : bool (!= (bit-and packed mir-debug-loc-nostmt) 0)]
+    [file : i64 (bit-and (shr packed 40) 0x3fffff)]
     [line : i64 (bit-and (shr packed 16) 0xffffff)]
     [col : i64 (bit-and packed 0xffff)]
     (cond
       [image.coff
         (when
-          (and (>= function-id 0) (< function-id codeview.functions.len))
+          (and
+            (> packed 0)
+            (>= function-id 0)
+            (< function-id codeview.functions.len))
           (let
             [f : (&mut cv cv.Function)
               (&mut (array-ref codeview.functions.slots function-id))]
@@ -555,9 +694,30 @@
               (cv.Line (asm.current-position image) file line col))))]
       [(= packed mir-debug-loc-home)
         (dbg.record-action! debug image (dbg.Action.Home mir-debug-home-cfa))]
+      [(< packed -1)
+        (let
+          [kind : i64 (mir-debug-marker-kind packed)]
+          [id : i64 (mir-debug-marker-id packed)]
+          (cond
+            [(= kind mir-debug-marker-scope-begin)
+              (dbg.record-action! debug image (dbg.Action.ScopeBegin id))]
+            [(= kind mir-debug-marker-scope-end)
+              (dbg.record-action! debug image (dbg.Action.ScopeEnd id))]
+            [(= kind mir-debug-marker-var-live)
+              (dbg.record-action! debug image (dbg.Action.VarLive id))]
+            [else (dbg.record-action! debug image (dbg.Action.VarDead id))]))]
       [else
         (set! debug.lines true)
-        (dbg.record-action! debug image (dbg.Action.Line file line col))])))
+        (dbg.record-action!
+          debug
+          image
+          (dbg.Action.Line
+            file
+            line
+            col
+            (if nostmt?
+              0
+              1)))])))
 
 (define (rows-through!
   [st : (&mut MirDebugEmit)]

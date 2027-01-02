@@ -137,6 +137,90 @@ entry_fn:
         "Linux ELF64 archive DWARF v5 direct metadata must match the same input assembled from text byte-for-byte"))))
 
 (test
+  mir-debug-linux-elf64-dwarf-v5-locals-scopes-types-byte-parity
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [dbg-sink (mir_obj.mir-data-sink-debug sink)]
+    (mir_dbg.mir-debug-sink-push-file! dbg-sink "src/locals.tl")
+    (mir_dbg.mir-debug-sink-set-dwarf-primary-file! dbg-sink 1)
+    ;; 0: i64, 1: fixed array [i64; 3], 2: enum Option<i64>, 3: Option::None (empty), 4: Option::Some
+    (mir_dbg.mir-debug-sink-push-dwarf-type! dbg-sink 0x24 8 5 "i64")
+    (mir_dbg.mir-debug-sink-push-dwarf-type! dbg-sink 0x01 24 0 "(Array i64 3)")
+    (mir_dbg.mir-debug-sink-push-dwarf-member! dbg-sink 0 3 "")
+    (mir_dbg.mir-debug-sink-push-dwarf-type! dbg-sink 0x33 16 0 "Option")
+    (mir_dbg.mir-debug-sink-push-dwarf-member! dbg-sink 3 0 "None")
+    (mir_dbg.mir-debug-sink-push-dwarf-member! dbg-sink 4 1 "Some")
+    (mir_dbg.mir-debug-sink-push-dwarf-type! dbg-sink 0x13 16 0 "Option::None")
+    (mir_dbg.mir-debug-sink-push-dwarf-type! dbg-sink 0x13 16 0 "Option::Some")
+    (mir_dbg.mir-debug-sink-push-dwarf-member! dbg-sink 0 8 "_0")
+    (let
+      [body-asm
+        ".text
+    .globl scoped_fn
+    .type scoped_fn,@function
+scoped_fn:
+    .cfi_startproc
+    .tl_dwarf_function 1, \"scoped_fn\"
+    .tl_dwarf_scope -1
+    .tl_dwarf_scope 0
+    .tl_dwarf_variable 0, 1, 1, 5, -32, 0, 0, \"xs\"
+    .tl_dwarf_variable 1, 2, 1, 7, -48, -40, 0, \"opt\"
+    .tl_dwarf_variable 1, 0, 1, 8, 0, 0, 0, \"moved\"
+    .loc 1 4 1
+    pushq %rbp
+    .cfi_def_cfa_offset 16
+    .cfi_offset %rbp, -16
+    movq %rsp, %rbp
+    .cfi_def_cfa_register %rbp
+    .tl_dwarf_home
+    .tl_dwarf_scope_begin 0
+    .tl_dwarf_var_live 0
+    .loc 1 5 3
+    nop
+    .tl_dwarf_scope_begin 1
+    .tl_dwarf_var_live 1
+    .loc 1 7 5
+    nop
+    .tl_dwarf_var_dead 1
+    .tl_dwarf_scope_end 1
+    .loc 1 9 3
+    nop
+    .tl_dwarf_scope_end 0
+    leave
+    ret
+    .cfi_endproc
+    .size scoped_fn, . - scoped_fn
+"]
+      [unit-out
+        (mir_obj.mir-data-sink-finish
+          sink
+          (text_buf.append (text_buf.empty) (string.copy (& body-asm))))]
+      [legacy-text
+        (str_cat.str-cat
+          "    .file 1 \"src/locals.tl\"\n"
+          (mir_dbg.mir-debug-dwarf-macros)
+          "    .tl_dwarf_unit 1
+    .tl_dwarf_type 36, 8, 5, \"i64\"
+    .tl_dwarf_type 1, 24, 0, \"(Array i64 3)\"
+    .tl_dwarf_member 0, 3, \"\"
+    .tl_dwarf_type 51, 16, 0, \"Option\"
+    .tl_dwarf_member 3, 0, \"None\"
+    .tl_dwarf_member 4, 1, \"Some\"
+    .tl_dwarf_type 19, 16, 0, \"Option::None\"
+    .tl_dwarf_type 19, 16, 0, \"Option::Some\"
+    .tl_dwarf_member 0, 8, \"_0\"
+"
+          body-asm)]
+      [direct
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) false))]
+      [legacy
+        (unwrap-object
+          (linux_asm.assemble-linux-x64-object (& legacy-text) false))]
+      (test.assert-true
+        (string.eq (& direct.bytes) (& legacy.bytes))
+        "Linux ELF64 DWARF v5 locals, scopes, arrays, and variant_part enums must match text assembly byte-for-byte"))))
+
+(test
   mir-debug-linux-elf64-dwarf-v4-byte-parity
   (let
     [sink (mir_obj.mir-data-sink-new false false)]
@@ -559,7 +643,7 @@ f2:
           [(= op 3) (+= line (sleb obj (&mut at)))]
           [(= op 4) (set! file (uleb obj (&mut at)))]
           [(= op 5) (set! col (uleb obj (&mut at)))]
-          [(= op 10) unit]
+          [(or (= op 6) (= op 10)) unit]
           [else (io.panic "unexpected DWARF line opcode")])))
     (LineTable files rows)))
 
@@ -1131,7 +1215,9 @@ f2:
                   bs
                   (lower.compiler-lower-state-debug-formals owner)
                   (be_state.CompilerBackendDebugTypes.Graph
-                    (lower.compiler-lower-state-debug-type-graph owner))))
+                    (lower.compiler-lower-state-debug-type-graph owner))
+                  (be_state.compiler-backend-debug-bindings-index
+                    (lower.compiler-lower-state-debug-bindings owner))))
               (let
                 [mir-out
                   (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
@@ -1530,7 +1616,9 @@ main main debug_parity.tl:44:3 | 44:3 45:17 45:37 47:7 47:23 47:26 48:7 48:17 48
             bs
             (lower.compiler-lower-state-debug-formals owner)
             (be_state.CompilerBackendDebugTypes.Graph
-              (lower.compiler-lower-state-debug-type-graph owner)))
+              (lower.compiler-lower-state-debug-type-graph owner))
+            (be_state.compiler-backend-debug-bindings-index
+              (lower.compiler-lower-state-debug-bindings owner)))
           (let
             [text : String
               (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
@@ -1895,7 +1983,8 @@ main main debug_parity.tl:44:3 | 44:3 45:17 45:37 47:7 47:23 47:26 48:7 48:17 48
       b.debug-fn
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
-        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 (not coff) 0 0 0 "" 0 0))))
+        (&
+          (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 (not coff) 0 0 0 "" 0 0 0 0 0 0))))
     (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     sink))
 
@@ -2003,7 +2092,8 @@ f:
             b.debug-fn
             (mir_dbg.mir-debug-sink-push-fn!
               (mir_obj.mir-data-sink-debug sink)
-              (& (mir_dbg.MirDebugFn 0 "g" "a.tl" 0 0 false 0 0 0 "" 0 0)))))
+              (&
+                (mir_dbg.MirDebugFn 0 "g" "a.tl" 0 0 false 0 0 0 "" 0 0 0 0 0 0)))))
         (mir_obj.mir-fn-builder-commit!
           sink
           (&
@@ -2155,7 +2245,7 @@ f:
       b.debug-fn
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
-        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0 0 "" 0 0))))
+        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0 0 "" 0 0 0 0 0 0))))
     (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
@@ -2291,7 +2381,7 @@ f:
       b.debug-fn
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
-        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0 0 "" 0 0))))
+        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0 0 "" 0 0 0 0 0 0))))
     (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
@@ -2461,7 +2551,7 @@ g:
       b.debug-fn
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
-        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0 0 "" 0 0))))
+        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0 0 "" 0 0 0 0 0 0))))
     (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
@@ -2611,7 +2701,7 @@ f:
 
 ;; An atomic helper's own definition, inline code at every other level, is an
 ;; ordinary function here: a frame, a line for its entry, its operation and its
-;; return, and homes. A pointer to a scalar has no location in any function.
+;; return, and homes for all three formals (including the scalar pointer).
 (test
   mir-debug-o0-atomic-helpers-are-ordinary-functions
   (let
@@ -2644,10 +2734,7 @@ f:
           (string.contains (& body) (& name))
           "a DWARF5 subprogram")
         (test.assert-i64-eq rows.len 3 "three formals")
-        (test.assert-i64-eq
-          (array-ref rows.slots 0).first
-          0
-          "a raw pointer to a scalar has no location")
+        (assert-home-word! (& body) (array-ref rows.slots 0).first)
         (assert-home-word! (& body) (array-ref rows.slots 1).first)
         (assert-home-word! (& body) (array-ref rows.slots 2).first)
         (test.assert-i64-eq

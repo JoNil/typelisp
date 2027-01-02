@@ -395,6 +395,51 @@
   (None)
   (Graph compiler_ir_types.CompilerDebugTypeGraph))
 
+(defenum CompilerBackendDebugBindings
+  (None)
+  (Bindings
+    compiler_ir_types.CompilerDebugBindings
+    backend_i64_i64_map.Map
+    (__tl_dyn-array i64)))
+
+(define (compiler-backend-debug-bindings-index
+  [bindings : compiler_ir_types.CompilerDebugBindings]) : CompilerBackendDebugBindings
+  (let
+    [n : i64 bindings.len]
+    [heads : backend_i64_i64_map.Map (backend_i64_i64_map.with-capacity 16)]
+    [tails : backend_i64_i64_map.Map (backend_i64_i64_map.with-capacity 16)]
+    [next : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref next i) -1)
+      (let
+        [fn-id : i64
+          (match (& (array-ref bindings.slots i))
+            [(Enter _ _ function _ _) function]
+            [(Exit scope _)
+              (compiler_ir_types.compiler-debug-scope-function
+                (& bindings)
+                scope)]
+            [(Binding scope _ _ _ _)
+              (compiler_ir_types.compiler-debug-scope-function
+                (& bindings)
+                scope)]
+            [(Location binding _ _)
+              (match (& (array-ref bindings.slots binding))
+                [(Binding scope _ _ _ _)
+                  (compiler_ir_types.compiler-debug-scope-function
+                    (& bindings)
+                    scope)]
+                [_ -1])])]
+        (when
+          (>= fn-id 0)
+          (let
+            [tail : i64 (backend_i64_i64_map.get-value-or (& tails) fn-id -1)]
+            (if (< tail 0)
+              (backend_i64_i64_map.insert-ref! (&mut heads) fn-id i)
+              (set! (array-ref next tail) i))
+            (backend_i64_i64_map.insert-ref! (&mut tails) fn-id i)))))
+    (Bindings bindings heads next)))
+
 ;; A backend job owns one exact intern capability and the small mutable state
 ;; that is safe to share across its emission phases.  Keep the public carrier
 ;; opaque and one machine word; all mutable data lives in the owner arena cell
@@ -495,6 +540,7 @@
   (debug-path-remap compiler_ir_types.CompilerDebugPathRemap)
   (debug-formals compiler_ir_types.CompilerDebugFormals)
   (debug-types CompilerBackendDebugTypes)
+  (debug-bindings CompilerBackendDebugBindings)
   (entry-span compiler_ir_types.CompilerMaybeSourceSpan)
   ;; Optional MirDataSinkHandle address for direct binary static data emission.
   (mir-data-sink-address i64))
@@ -566,6 +612,7 @@
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
         (CompilerBackendDebugTypes.None)
+        (CompilerBackendDebugBindings.None)
         compiler_ir_types.CompilerMaybeSourceSpan.No
         0))
     (CompilerBackendState
@@ -870,12 +917,14 @@
 (define (compiler-backend-state-set-debug-formals!
   [state : CompilerBackendState]
   [formals : compiler_ir_types.CompilerDebugFormals]
-  [types : CompilerBackendDebugTypes]) : unit
+  [types : CompilerBackendDebugTypes]
+  [bindings : CompilerBackendDebugBindings]) : unit
   (unsafe
     (let
       [data (compiler-backend-state-ptr state)]
       (set! (deref data).debug-formals formals)
-      (set! (deref data).debug-types types))))
+      (set! (deref data).debug-types types)
+      (set! (deref data).debug-bindings bindings))))
 
 ;; Where the program's `main` breaks the entry rules, if lowering knows.
 (define (compiler-backend-state-set-entry-span!
@@ -891,6 +940,10 @@
 (define (compiler-backend-state-debug-types [state : CompilerBackendState]) : CompilerBackendDebugTypes
   (unsafe
     (deref (compiler-backend-state-view state)).debug-types))
+
+(define (compiler-backend-state-debug-bindings [state : CompilerBackendState]) : CompilerBackendDebugBindings
+  (unsafe
+    (deref (compiler-backend-state-view state)).debug-bindings))
 
 (define (compiler-backend-state-debug-formals
   [state : CompilerBackendState]

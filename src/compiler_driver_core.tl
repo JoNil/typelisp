@@ -3481,6 +3481,9 @@
                 (compiler_lower.compiler-lower-state-debug-formals lower-state)
                 (be_state.CompilerBackendDebugTypes.Graph
                   (compiler_lower.compiler-lower-state-debug-type-graph
+                    lower-state))
+                (be_state.compiler-backend-debug-bindings-index
+                  (compiler_lower.compiler-lower-state-debug-bindings
                     lower-state))))]
           [mir-route-report : String (compiler-driver-mir-route-report-path)]
           [want-mir-route-report? : bool
@@ -3620,7 +3623,8 @@
             (be_state.compiler-backend-state-set-debug-formals!
               backend-state
               compiler_ir_types.CompilerDebugFormals.None
-              (be_state.CompilerBackendDebugTypes.None)))
+              (be_state.CompilerBackendDebugTypes.None)
+              (be_state.CompilerBackendDebugBindings.None)))
           (when
             (>= phase-start -1)
             (events.compiler-phase-finish! phase-start "backend" input-path))

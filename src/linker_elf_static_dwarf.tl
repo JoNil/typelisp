@@ -18,7 +18,13 @@
   (type-offset i64)
   (available i64))
 
+(defstruct ArrayExtent
+  (offset i64)
+  (elem-offset i64)
+  (count i64))
+
 (import (vector.vector MemberBound core) as bounds)
+(import (vector.vector ArrayExtent core) as array_extents)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 
@@ -273,7 +279,7 @@
                   (and (>= file first-file) (< file (+ files first-file)))
                   (return (Err "invalid DWARF line file index")))
                 (set! row? true)]
-              [(= op 10) unit]
+              [(or (= op 6) (= op 10)) unit]
               [(and (>= op 2) (<= op 5))
                 (let
                   [v (number! s (= op 3))]
@@ -468,7 +474,7 @@
     (Err "DWARF section offset does not identify its record")))
 
 (define (type-code? [code : i64]) : bool
-  (or (= code 6) (= code 8) (= code 10) (= code 11)))
+  (or (= code 6) (= code 8) (= code 10) (= code 11) (= code 12) (= code 13)))
 
 ;; scan-cu already checked that every CU-relative ref4 names a DIE boundary.
 ;; Only these type DIEs are legal targets. They precede all compacted
@@ -484,10 +490,25 @@
       ref
       -1)))
 
+(define (struct-member!
+  [s : (&mut Section)]
+  [size : i64]
+  [members : (&mut bounds.Vec)]) : graph.Status
+  (unless (cstring! s) (return (Err "invalid DWARF member")))
+  (let
+    [ref (type-reference! s)]
+    [offset (number! s false)]
+    (unless
+      (and (>= ref 0) offset.ok? (>= offset.value 0) (<= offset.value size))
+      (return (Err "invalid DWARF member")))
+    (bounds.push-ref! members (MemberBound ref (- size offset.value)))
+    (Ok)))
+
 (define (types! [s : (&mut Section)]) : graph.Status
   (let
     [sizes (extents.with-capacity 16)]
     [members (bounds.new)]
+    [arrays (array_extents.new)]
     (while (and
       (< s.at (array-length s.bytes))
       (type-code? (le.byte-le-at (& s.bytes) s.at)))
@@ -500,6 +521,26 @@
               (and (= (take! s) 8) (>= (type-reference! s) 0))
               (return (Err "invalid DWARF pointer type")))
             (extents.insert-ref! (&mut sizes) start 8)]
+          [(= code 13)
+            (let
+              [elem (type-reference! s)]
+              (unless (>= elem 0) (return (Err "invalid DWARF array type")))
+              (unless
+                (= (take! s) 14)
+                (return (Err "invalid DWARF array subrange")))
+              (let
+                [index-type (type-reference! s)]
+                [count (number! s false)]
+                (unless
+                  (and
+                    (>= index-type 0)
+                    count.ok?
+                    (>= count.value 0)
+                    (= (take! s) 0))
+                  (return (Err "invalid DWARF array subrange")))
+                (array_extents.push-ref!
+                  (&mut arrays)
+                  (ArrayExtent start elem count.value))))]
           [else
             (unless (cstring! s) (return (Err "invalid DWARF type name")))
             (cond
@@ -510,6 +551,13 @@
                     (and (>= size 0) (>= (take! s) 0))
                     (return (Err "invalid DWARF base type")))
                   (extents.insert-ref! (&mut sizes) start size))]
+              [(= code 12)
+                (let
+                  [size (number! s false)]
+                  (unless
+                    (and size.ok? (>= size.value 0))
+                    (return (Err "invalid DWARF struct size")))
+                  (extents.insert-ref! (&mut sizes) start size.value))]
               [(= code 8)
                 (let
                   [size (number! s false)]
@@ -519,28 +567,73 @@
                   (extents.insert-ref! (&mut sizes) start size.value)
                   (let
                     [child (take! s)]
-                    (while (= child 9)
-                      (unless
-                        (cstring! s)
-                        (return (Err "invalid DWARF member")))
-                      (let
-                        [ref (type-reference! s)]
-                        [offset (number! s false)]
-                        (unless
-                          (and
-                            (>= ref 0)
-                            offset.ok?
-                            (>= offset.value 0)
-                            (<= offset.value size.value))
-                          (return (Err "invalid DWARF member")))
-                        (bounds.push-ref!
-                          (&mut members)
-                          (MemberBound ref (- size.value offset.value))))
+                    (while (or (= child 9) (= child 15))
+                      (if (= child 9)
+                        (try (struct-member! s size.value (&mut members)))
+                        (begin
+                          (unless
+                            (<= (+ s.at 4) (array-length s.bytes))
+                            (return (Err "invalid DWARF variant part")))
+                          (let
+                            [discr (le.read-u32 (& s.bytes) s.at)]
+                            (+= s.at 4)
+                            (unless
+                              (and (= s.at discr) (= (take! s) 9))
+                              (return
+                                (Err "invalid DWARF variant discriminant")))
+                            (try (struct-member! s size.value (&mut members)))
+                            (let
+                              [vchild (take! s)]
+                              (while (= vchild 16)
+                                (let
+                                  [dval (number! s false)]
+                                  (unless
+                                    (and dval.ok? (>= dval.value 0))
+                                    (return (Err "invalid DWARF variant value")))
+                                  (let
+                                    [mchild (take! s)]
+                                    (while (= mchild 9)
+                                      (try
+                                        (struct-member!
+                                          s
+                                          size.value
+                                          (&mut members)))
+                                      (set! mchild (take! s)))
+                                    (unless
+                                      (= mchild 0)
+                                      (return
+                                        (Err "invalid DWARF variant child")))))
+                                (set! vchild (take! s)))
+                              (unless
+                                (= vchild 0)
+                                (return
+                                  (Err "invalid DWARF variant part child")))))))
                       (set! child (take! s)))
                     (unless
                       (= child 0)
                       (return (Err "invalid DWARF struct child")))))]
               [else unit])])))
+    ;; Resolve fixed-array extents (including nested arrays).
+    (let
+      [changed true]
+      [pass : i64 0]
+      (while (and changed (< pass (+ arrays.len 1)))
+        (set! changed false)
+        (+= pass 1)
+        (for [i (iterator.range 0 arrays.len)]
+          (let
+            [arr (array-ref arrays.slots i)]
+            (match (extents.get (& sizes) arr.offset)
+              [(extents.LookupFound _) unit]
+              [(extents.LookupMissing)
+                (match (extents.get (& sizes) arr.elem-offset)
+                  [(extents.LookupFound esize)
+                    (extents.insert-ref!
+                      (&mut sizes)
+                      arr.offset
+                      (* esize arr.count))
+                    (set! changed true)]
+                  [(extents.LookupMissing) unit])])))))
     ;; Type DIEs can point forward. Unspecified types carry no byte size.
     (for [i (iterator.range 0 members.len)]
       (let
@@ -552,6 +645,82 @@
               (return (Err "invalid DWARF member extent")))]
           [(extents.LookupMissing) unit])))
     (Ok)))
+
+(define (subprogram-children!
+  [g : (& g graph.Graph)]
+  [s : (&mut Section)]
+  [locs : (&mut Section)]
+  [files : i64]
+  [owner : i64]
+  [low : i64]
+  [high : i64]
+  [depth : i64]) : graph.Status
+  (when (> depth 64) (return (Err "DWARF lexical block nesting too deep")))
+  (let
+    [child (take! s)]
+    (while (!= child 0)
+      (cond
+        [(and (>= child 3) (<= child 5))
+          (unless (cstring! s) (return (Err "invalid formal parameter")))
+          (when
+            (= child 3)
+            (unless
+              (>= (type-reference! s) 0)
+              (return (Err "parameter type must reference a type DIE")))
+            (try (offset! g s profile.loclists locs.at))
+            (le.set-u32! (&mut s.bytes) (- s.at 4) locs.out.len)
+            (try (location! g locs owner low high)))]
+        [(or (= child 18) (= child 19))
+          (unless (cstring! s) (return (Err "invalid DWARF variable")))
+          (let
+            [file (number! s false)]
+            [line (number! s false)]
+            (unless
+              (and
+                file.ok?
+                (>= file.value 0)
+                (< file.value files)
+                line.ok?
+                (>= line.value 0))
+              (return (Err "invalid DWARF variable")))
+            (unless
+              (>= (type-reference! s) 0)
+              (return (Err "variable type must reference a type DIE")))
+            (when
+              (= child 18)
+              (try (offset! g s profile.loclists locs.at))
+              (le.set-u32! (&mut s.bytes) (- s.at 4) locs.out.len)
+              (try (location! g locs owner low high))))]
+        [(= child 17)
+          (try (field! g s input.code))
+          (let
+            [b-owner s.owner]
+            [b-low s.addend]
+            [b-len
+              (if (<= (+ s.at 8) (array-length s.bytes))
+                (le.read-u64 (& s.bytes) s.at)
+                -1)]
+            (unless
+              (and
+                (= b-owner owner)
+                (>= b-low low)
+                (> b-len 0)
+                (<= b-len (- high b-low)))
+              (return (Err "lexical block outside enclosing scope")))
+            (+= s.at 8)
+            (try
+              (subprogram-children!
+                g
+                s
+                locs
+                files
+                owner
+                b-low
+                (+ b-low b-len)
+                (+ depth 1))))]
+        [else (return (Err "invalid DWARF subprogram child"))])
+      (set! child (take! s))))
+  (Ok))
 
 (define (info!
   [g : (& g graph.Graph)]
@@ -629,21 +798,8 @@
               (return (Err "unsupported subprogram frame base")))
             (when
               (= abbrev 2)
-              (let
-                [param (take! s)]
-                (while (!= param 0)
-                  (unless
-                    (and (>= param 3) (<= param 5) (cstring! s))
-                    (return (Err "invalid formal parameter")))
-                  (when
-                    (= param 3)
-                    (unless
-                      (>= (type-reference! s) 0)
-                      (return (Err "parameter type must reference a type DIE")))
-                    (try (offset! g s profile.loclists locs.at))
-                    (le.set-u32! (&mut s.bytes) (- s.at 4) locs.out.len)
-                    (try (location! g locs owner low (+ low length))))
-                  (set! param (take! s))))))
+              (try
+                (subprogram-children! g s locs files owner low (+ low length) 0))))
           (when
             (graph.live? g owner)
             (when
@@ -728,7 +884,30 @@
                 (abbreviation? bytes (&mut at) 9 0xd 0 (& member))
                 (abbreviation? bytes (&mut at) 10 0xf 0 (& pointer))
                 (abbreviation? bytes (&mut at) 11 0x3b 0 (& unavailable)))
-              (return false)))))
+              (return false))
+            (when
+              (< (+ at 1) (array-length bytes))
+              (let
+                [arr : (Array u8 2) (array 0x49 0x13)]
+                [subrange : (Array u8 4) (array 0x49 0x13 0x37 0xf)]
+                [vpart : (Array u8 2) (array 0x15 0x13)]
+                [variant : (Array u8 2) (array 0x16 0xf)]
+                [block : (Array u8 4) (array 0x11 1 0x12 7)]
+                [var-loc : (Array u8 10)
+                  (array 3 8 0x3a 0xf 0x3b 0xf 0x49 0x13 2 0x17)]
+                [var-none : (Array u8 8)
+                  (array 3 8 0x3a 0xf 0x3b 0xf 0x49 0x13)]
+                (unless
+                  (and
+                    (abbreviation? bytes (&mut at) 12 0x13 0 (& structure))
+                    (abbreviation? bytes (&mut at) 13 0x01 1 (& arr))
+                    (abbreviation? bytes (&mut at) 14 0x21 0 (& subrange))
+                    (abbreviation? bytes (&mut at) 15 0x33 1 (& vpart))
+                    (abbreviation? bytes (&mut at) 16 0x19 1 (& variant))
+                    (abbreviation? bytes (&mut at) 17 0x0b 1 (& block))
+                    (abbreviation? bytes (&mut at) 18 0x34 0 (& var-loc))
+                    (abbreviation? bytes (&mut at) 19 0x34 0 (& var-none)))
+                  (return false)))))))
       (let
         [cu : (Array u8 10) (array 0x10 0x17 0x55 0x17 3 8 0x25 8 0x13 5)]
         [sub : (Array u8 8) (array 3 8 0x3f 0xc 0x11 1 0x12 7)]
