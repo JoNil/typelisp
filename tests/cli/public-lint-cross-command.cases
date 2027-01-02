@@ -5,8 +5,8 @@
 #   finding, which lint still reports (#7428);
 # - recorded baseline debt: lint reports it with `"baseline":"recorded"`,
 #   check and build stay silent on it (#11366) and agree on the new findings;
-# - PR C: build does not yet report findings in inline-test bodies, nor the
-#   reliable findings after a compiler failure.
+# - PR C: build does not yet report the reliable findings after a compiler
+#   failure.
 do none
 target -
 opt -
@@ -180,12 +180,11 @@ sh jq -c 'select(.baseline == "new")' "{{dir}}/bl/lint.n" > "{{dir}}/bl/lint-new
 same "{{dir}}/bl/lint-new.n" "{{dir}}/bl/check.n"
 same "{{dir}}/bl/lint-new.n" "{{dir}}/bl/build.n"
 sh grep -q 'fresh is never used' "{{dir}}/bl/check.n"
-# A finding in an inline-test body: check matches lint.
+# A finding in an inline-test body: check and build match lint.
 step test-body
 sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/tb"
 same "{{dir}}/tb/lint.n" "{{dir}}/tb/check.n"
-# Known difference (PR C): build does not yet report test-body findings.
-sh test ! -s "{{dir}}/tb/build.n"
+same "{{dir}}/tb/lint.n" "{{dir}}/tb/build.n"
 # A type error in the entry: check still reports the reliable findings.
 step compiler-failure
 sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/rec"

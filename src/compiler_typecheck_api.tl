@@ -347,6 +347,11 @@
   (define compiler-typecheck-pipeline-runs : i64
     0))
 
+(cfg
+  test
+  (define (compiler-typecheck-parse-runs) : i64
+    parser.compiler-parse-source-runs))
+
 (define (typecheck-compiler-borrowed-request-checked-with-post-expand
   [request : (TypecheckBorrowedRequest load prefix)]
   [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)])
@@ -415,9 +420,6 @@
                           (ci.intern-source-name-session-handle
                             (ci.intern-source-name-session-from-state
                               (& intern-state)))]
-                        (tc_core.tc-obs-rows!
-                          (tc_core.tc-job-state-semantic-observer job-state).address
-                          (& final-paths))
                         (ffi_abi.ffi-abi-validate-checked-result
                           (tc_core.typecheck-compiler-specialized-program-with-paths-checked-cache-with-pools-and-source-names-and-prefix-cache-state-and-intern-state
                             load-state

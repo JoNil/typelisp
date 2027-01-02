@@ -6,8 +6,9 @@
 
 ;; Additional kernel32 functions declared by the Windows stdlib, CLI, TLCI
 ;; runtime and native test fixtures.
-(define stdlib-kernel-functions : (Array String 125)
+(define stdlib-kernel-functions : (Array String 127)
   (array
+    "AcquireSRWLockExclusive"
     "AllocConsole"
     "AreFileApisANSI"
     "AssignProcessToJobObject"
@@ -98,6 +99,7 @@
     "QueryPerformanceFrequency"
     "ReOpenFile"
     "ReadFile"
+    "ReleaseSRWLockExclusive"
     "ReleaseSemaphore"
     "RemoveDirectoryA"
     "RemoveDirectoryW"

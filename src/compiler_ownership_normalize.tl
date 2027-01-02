@@ -2595,6 +2595,10 @@
           (= prefix -1)
           (and
             (>= prefix 0)
+            (<
+              (own.ownership-loan-parent
+                (& (array-ref state.body.loans prefix)))
+              0)
             (normalize-i64-member?
               (& state.opaque-places)
               (array-ref state.body.loans prefix).place)))]
@@ -11845,7 +11849,9 @@
             (= (array-ref state.effect-places index) root)
             (= effect.line source.line)
             (= effect.column source.column)
-            (= effect.path.id source.path.id)
+            (=
+              (own.ownership-path-raw-id effect.path.id)
+              (own.ownership-path-raw-id source.path.id))
             (own.ownership-expansion-equal? effect.expansion source.expansion))
           (return index)))
       (set! index (+ index 1)))
@@ -12779,7 +12785,18 @@
                 (normalize-note-view-binder! w block source-place place source))
               (let
                 [edge : i64 w.state.flow-count]
-                (try (normalize-note-flow! w.state source-place place))
+                ;; A non-view borrowed pattern binder projects a part out of
+                ;; the scrutinee reference: relate it as a reborrow so the
+                ;; scrutinee's outer loan flows one-way into the binder instead
+                ;; of merging back into an invariant inner region on the owner.
+                (if (and
+                  (not view-alias?)
+                  (!= (normalize-reference-kind (& w.state) source-place) 0)
+                  (=
+                    (normalize-place-view w source-place)
+                    (typed.typed-view-none)))
+                  (try (normalize-note-outlives! w.state source-place place))
+                  (try (normalize-note-flow! w.state source-place place)))
                 (when
                   (and view-alias? (> w.state.flow-count edge))
                   (when

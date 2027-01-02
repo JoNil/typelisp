@@ -173,6 +173,7 @@
 ;: The temporary is aligned for an exact volatile wipe on every outcome.
 (defstruct Draw
   (:repr c)
+  (:align 8)
   (bytes (Array u8 32) (:align 8) (:opaque)))
 
 (cfg
@@ -228,18 +229,21 @@
                         [(SecretNominalOk scalar)
                           (let
                             [base (make-array u8 32)]
-                            [share (make-array u8 32)]
+                            [share (Draw (make-array u8 32))]
                             (set! (array-ref base 0) (cast 9 : u8))
                             (match (unsafe
                               (derive!
                                 (Derivation
                                   (& scalar)
-                                  (ptr-cast (ptr-addr-of share) : (MutPtr u8)))
+                                  (ptr-cast
+                                    (ptr-addr-of share.bytes)
+                                    : (MutPtr u8)))
                                 (__tl_bytes-view base 0 32)))
                               [(SecretErr error)
                                 (secret.close-nominal scalar)
                                 (KeyErr (StorageFailure error))]
-                              [(SecretOk) (KeyOk (Ephemeral scalar share))]))])])])]
+                              [(SecretOk)
+                                (KeyOk (Ephemeral scalar share.bytes))]))])])])]
             (unsafe
               (secret.wipe-words!
                 (ptr-cast (ptr-addr-of sample.bytes) : (MutPtr u64))
@@ -278,8 +282,18 @@
       [key : (& secret.SecretNominal)]
       [peer : (& bytes)]
       [out : (MutPtr (Array u8 32))]) : secret.SecretStatus
-      (unsafe
-        (derive! (Derivation key (ptr-cast out : (MutPtr u8))) peer)))))
+      (let
+        [aligned : Draw (Draw (make-array u8 32))]
+        [status
+          (unsafe
+            (derive!
+              (Derivation
+                key
+                (ptr-cast (ptr-addr-of aligned.bytes) : (MutPtr u8)))
+              peer))]
+        (unsafe
+          (ptr-write! out aligned.bytes))
+        status))))
 
 ;: Return the live key's public value.
 (define (public-key [key : (& Ephemeral)]) : (Array u8 32)

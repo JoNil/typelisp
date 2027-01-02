@@ -356,8 +356,8 @@ exec sh "{{work}}/want.sh" 1 "module 'lib' two sources" "{{compiler}}" run ./y/l
 cwd {{dir}}
 sh rm -rf "{{out}}"
 
-# A program may import in a cycle. A library can't yet (#12935): the error names
-# the two files and the way out, with and without the module line.
+# Both programs and libraries may import in a cycle (#12935), with and without
+# the explicit module line.
 case entry-back-import-library-cycle
 each none line
 file lib/typelisp.pkg
@@ -374,7 +374,7 @@ sh case {{each}} in line) echo '(module src.lib)' ;; none) ;; esac > "{{dir}}/li
 sh printf '%s\n' '(import src.own as o)' '(define (seven) : i64 7)' '(define (go) : i64 (o.use))' >> "{{dir}}/lib/src/lib.tl"
 cwd {{dir}}
 step library
-exec sh "{{work}}/want.sh" 1 "modules of a library can't import each other yet, but dep/src/own.tl and dep/src/lib.tl are in an import cycle; move what both need into a third module" "{{compiler}}" build --manifest-path lib/typelisp.pkg
+exec sh "{{work}}/want.sh" 0 "" "{{compiler}}" build --manifest-path lib/typelisp.pkg
 step program
 sh cp "{{dir}}/bin.pkg" "{{dir}}/lib/typelisp.pkg"; echo '(define (main) : i64 (go))' >> "{{dir}}/lib/src/lib.tl"
 exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --manifest-path lib/typelisp.pkg

@@ -61,12 +61,15 @@ if ci_local_scope_active; then
     TL_LINT_SCOPED=1
 fi
 
-# Lint every git-tracked TypeLisp source that is expected to parse as a source
-# unit. The excluded paths are fixture harness inputs rather than direct source
-# units:
+# Lint every tracked or untracked nonignored TypeLisp source that is expected
+# to parse as a source unit. The excluded paths are fixture harness inputs rather
+# than direct source units:
 #   - tests/format_golden/ intentionally preserves formatter fixture text.
 #   - tests/safety/ includes intentional check-fail/runtime-trap corpus inputs.
-git ls-files '*.tl' \
+git ls-files --cached --others --exclude-standard -- '*.tl' \
+    | while IFS= read -r tl_file; do
+        if [ -f "$tl_file" ]; then printf '%s\n' "$tl_file"; fi
+    done \
     | grep -v '^tests/format_golden/' \
     | grep -v '^tests/safety/' \
     | sort > "$FILES"
@@ -168,7 +171,7 @@ if [ -n "$SRC_CORE_TLI" ]; then
     # Include any test token, even in comments or strings, so unusual
     # whitespace before or after a declaration head cannot miss the bundle.
     grep_status=0
-    git grep -l -w -e test -- '*.tl' > "$LINT_INLINE_TEST_FILES" || grep_status=$?
+    git grep --untracked -l -w -e test -- '*.tl' > "$LINT_INLINE_TEST_FILES" || grep_status=$?
     [ "$grep_status" -le 1 ] || exit "$grep_status"
 fi
 awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI" -v test_files="$GATE_STDLIB_TEST_CFG_FILES" '

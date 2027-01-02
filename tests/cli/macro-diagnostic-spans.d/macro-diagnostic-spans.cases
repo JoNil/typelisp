@@ -1,0 +1,356 @@
+# Macro diagnostic span and file attribution regressions (#12985, #12893, #12544)
+# on both prebuilt and --no-prebuilt-stdlib routes.
+do none
+target -
+opt -
+
+case cross-pkg-expr-if-span-prebuilt
+file lib/typelisp.pkg
+(package (name "mlib") (version "0.1.0") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(module mlib)
+(import stdlib.comptime)
+
+;; Filler lines so line 10 of mlib is an unrelated struct field.
+(defstruct Unrelated
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64)
+  (unrelated-line-10 i64))
+
+(defmacro (my-if [c : Expr] [t : Expr] [e : Expr]) : i64
+  (comptime.expr-if c t e))
+end-file
+file app/typelisp.pkg
+(package
+  (name "mapp")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (mlib "../lib")))
+end-file
+file app/src/main.tl
+(import mlib.src.lib as mlib)
+
+;; line 3
+;; line 4
+;; line 5
+;; line 6
+;; line 7
+(define (main) : i64
+  ;; line 9
+  (mlib.my-if true 1 "bad"))
+end-file
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains error[E0206]: typecheck: if branches must match
+stderr after ^error\[E0206\]:
+next-line .*app/src/main\.tl:10:3$
+stderr not-contains lib/src/lib.tl:10:3
+
+case cross-pkg-expr-if-span-source
+file lib/typelisp.pkg
+(package (name "mlib") (version "0.1.0") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(module mlib)
+(import stdlib.comptime)
+
+(defstruct Unrelated
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64)
+  (unrelated-line-10 i64))
+
+(defmacro (my-if [c : Expr] [t : Expr] [e : Expr]) : i64
+  (comptime.expr-if c t e))
+end-file
+file app/typelisp.pkg
+(package
+  (name "mapp")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (mlib "../lib")))
+end-file
+file app/src/main.tl
+(import mlib.src.lib as mlib)
+
+;; line 3
+;; line 4
+;; line 5
+;; line 6
+;; line 7
+(define (main) : i64
+  ;; line 9
+  (mlib.my-if true 1 "bad"))
+end-file
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stdout empty
+stderr contains error[E0206]: typecheck: if branches must match
+stderr after ^error\[E0206\]:
+next-line .*app/src/main\.tl:10:3$
+stderr not-contains lib/src/lib.tl:10:3
+
+case cross-pkg-quasiquote-keeps-template-origin
+file lib/typelisp.pkg
+(package (name "mlib") (version "0.1.0") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(module mlib)
+
+(defmacro (my-if-q [c : Expr] [t : Expr] [e : Expr]) : i64
+  `(if ,c ,t ,e))
+end-file
+file app/typelisp.pkg
+(package
+  (name "mapp")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (mlib "../lib")))
+end-file
+file app/src/main.tl
+(import mlib.src.lib as mlib)
+
+(define (main) : i64
+  (mlib.my-if-q true 1 "bad"))
+end-file
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains error[E0206]: typecheck: if branches must match
+stderr after ^error\[E0206\]:
+next-line .*lib/src/lib\.tl:4:4$
+stderr contains in expansion of macro `mlib/my-if-q` invoked here
+
+case cross-pkg-expr-if-fold-span
+file lib/typelisp.pkg
+(package (name "mlib") (version "0.1.0") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(module mlib)
+(import stdlib.comptime)
+
+(defstruct Unrelated
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64)
+  (unrelated-line-10 i64))
+
+(defmacro (my-if-fold [c : Expr] [t : Expr] [e : Expr]) : i64
+  (comptime.expr-list-fold-if
+    (comptime.expr-list-cons c (comptime.expr-list-empty))
+    t
+    e
+    false))
+end-file
+file app/typelisp.pkg
+(package
+  (name "mapp")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (mlib "../lib")))
+end-file
+file app/src/main.tl
+(import mlib.src.lib as mlib)
+
+;; line 3
+;; line 4
+;; line 5
+;; line 6
+;; line 7
+(define (main) : i64
+  ;; line 9
+  (mlib.my-if-fold true 1 "bad"))
+end-file
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains error[E0206]: typecheck: if branches must match
+stderr after ^error\[E0206\]:
+next-line .*app/src/main\.tl:10:3$
+stderr not-contains lib/src/lib.tl:10:3
+
+case cross-pkg-expr-call-span
+file lib/typelisp.pkg
+(package (name "mlib") (version "0.1.0") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(module mlib)
+(import stdlib.comptime)
+
+(defstruct Unrelated
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64)
+  (unrelated-line-10 i64))
+
+(defmacro (my-call-err [x : Expr]) : i64
+  (comptime.expr-call
+    (comptime.expr-var "nope")
+    (comptime.expr-list-cons x (comptime.expr-list-empty))))
+end-file
+file app/typelisp.pkg
+(package
+  (name "mapp")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (mlib "../lib")))
+end-file
+file app/src/main.tl
+(import mlib.src.lib as mlib)
+
+;; line 3
+;; line 4
+;; line 5
+;; line 6
+;; line 7
+(define (main) : i64
+  ;; line 9
+  (mlib.my-call-err 1))
+end-file
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains error[E0201]: typecheck: unbound name nope
+stderr after ^error\[E0201\]:
+next-line .*app/src/main\.tl:10:3$
+stderr not-contains lib/src/lib.tl:10:3
+
+case cross-pkg-expr-unary-span
+file lib/typelisp.pkg
+(package (name "mlib") (version "0.1.0") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(module mlib)
+(import stdlib.comptime)
+
+(defstruct Unrelated
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64)
+  (unrelated-line-10 i64))
+
+(defmacro (my-not [x : Expr]) : bool
+  (comptime.expr-not x))
+end-file
+file app/typelisp.pkg
+(package
+  (name "mapp")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (mlib "../lib")))
+end-file
+file app/src/main.tl
+(import mlib.src.lib as mlib)
+
+;; line 3
+;; line 4
+;; line 5
+;; line 6
+;; line 7
+(define (main) : bool
+  ;; line 9
+  (mlib.my-not 1))
+end-file
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains error[E0200]: typecheck: not expects bool
+stderr after ^error\[E0200\]:
+next-line .*app/src/main\.tl:10:16$
+stderr not-contains lib/src/lib.tl:10:16
+
+case generated-expr-macro-origin-prebuilt
+file gen.tl
+;; line 1
+;; line 2
+;; line 3
+(defmacro (emit) : Decls
+  `(begin
+    (defmacro (broken) : i64
+      `(missing 1))))
+end-file
+file main.tl
+(import gen)
+(gen.emit)
+(define (main) : i64 (broken))
+end-file
+run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains error[E0201]: typecheck: unbound name missing
+stderr after ^error\[E0201\]:
+next-line .*gen\.tl:7:9$
+stderr contains main.tl:3:22
+
+case generated-expr-macro-origin-source
+file gen.tl
+;; line 1
+;; line 2
+;; line 3
+(defmacro (emit) : Decls
+  `(begin
+    (defmacro (broken) : i64
+      `(missing 1))))
+end-file
+file main.tl
+(import gen)
+(gen.emit)
+(define (main) : i64 (broken))
+end-file
+run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stdout empty
+stderr contains error[E0201]: typecheck: unbound name missing
+stderr after ^error\[E0201\]:
+next-line .*gen\.tl:7:9$
+stderr contains main.tl:3:22
+
+case decls-macro-as-expr-primary-span-prebuilt
+file lib.tl
+(defmacro (num) : Decls `(define (n) : i64 1))
+end-file
+file main.tl
+(import lib)
+
+(define (g) : i64
+  (lib.num))
+end-file
+run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains error[E0502]: typecheck: Decls macro can only be used at module scope
+stderr after ^error\[E0502\]:
+next-line .*main\.tl:4:4$
+stderr not-contains in expansion of macro
+
+case decls-macro-as-expr-primary-span-source
+file lib.tl
+(defmacro (num) : Decls `(define (n) : i64 1))
+end-file
+file main.tl
+(import lib)
+
+(define (g) : i64
+  (lib.num))
+end-file
+run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stdout empty
+stderr contains error[E0502]: typecheck: Decls macro can only be used at module scope
+stderr after ^error\[E0502\]:
+next-line .*main\.tl:4:4$
+stderr not-contains in expansion of macro

@@ -2,7 +2,7 @@
 (import linker_elf_partial as partial)
 (import linker_elf_object_reader as elf)
 (import linker_elf_static_input as input)
-(import compiler_object_layout as obj)
+(import stdlib.byte_buf_core as buf)
 (import stdlib.byte_le as le)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as cat)
@@ -26,7 +26,7 @@
 (define (copy [data : (& d (__tl_dyn-array u8))]) : (__tl_dyn-array u8)
   (let
     [out : (__tl_dyn-array u8) (__tl_make-array u8 (array-length (deref data)))]
-    (obj.compiler-object-layout-copy-bytes!
+    (buf.byte-buf-builder-copy-array-range-into
       (&mut out)
       0
       data
