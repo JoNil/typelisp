@@ -679,3 +679,71 @@
   (expect
     (vswhere-env-summary "" "C:\\Windows" false)
     "ok:SystemRoot=C:\\Windows;"))
+
+(define (probe-env-summary [temp-dir : String] [system-root : String]) : String
+  (let
+    [penv : discovery.ProbeEnv
+      (discovery.build-probe-env (& temp-dir) (& system-root))]
+    (begin
+      (test.assert-true
+        (probe.extra-env-names-valid? (& penv.extra-env-names))
+        "probe extra-env-names pass probe admission")
+      (let
+        [out : String "ok:"]
+        (for [i (iterator.range 0 (svec.len (& penv.env-names)))]
+          (let
+            [name : String (svec.get (& penv.env-names) i "")]
+            [val : String (svec.get (& penv.env-values) i "")]
+            [extra : String (svec.get (& penv.extra-env-names) i "")]
+            (test.assert-true
+              (string.eq (& name) (& extra))
+              "extra-env-names matches env-names")
+            (test.assert-true
+              (and
+                (not (string.eq (& name) "PATH"))
+                (and
+                  (not (string.eq (& name) "INCLUDE"))
+                  (and
+                    (not (string.eq (& name) "LIB"))
+                    (and
+                      (not (string.eq (& name) "CL"))
+                      (not (string.is-string-prefix-at (& name) "VS" 0))))))
+              "probe env never forwards PATH, INCLUDE, LIB, CL, or VS*")
+            (set! out (str_cat.str-cat out name "=" val ";"))))
+        out))))
+
+(test
+  windows-probe-env-forwards-temp-and-system-root
+  (expect
+    (probe-env-summary "C:/scratch/typelisp-crt-probe-1/tmp" "C:\\Windows")
+    "ok:TMP=C:\\scratch\\typelisp-crt-probe-1\\tmp;TEMP=C:\\scratch\\typelisp-crt-probe-1\\tmp;SystemRoot=C:\\Windows;")
+  (expect
+    (probe-env-summary "C:\\scratch\\tmp" "")
+    "ok:TMP=C:\\scratch\\tmp;TEMP=C:\\scratch\\tmp;"))
+
+(define (argv-summary [argv : (& svec.Vec)]) : String
+  (let
+    [out : String ""]
+    (for [i (iterator.range 0 (svec.len argv))]
+      (when (> i 0) (set! out (str_cat.str-cat out " ")))
+      (set! out (str_cat.str-cat out (svec.get argv i ""))))
+    out))
+
+(test
+  windows-crt-probe-argv-normalizes-paths
+  (expect
+    (argv-summary
+      (&
+        (discovery.probe-mode-argv
+          0
+          (& "C:/scratch/private/md.obj")
+          (& "C:/scratch/private/probe.c"))))
+    "/c /nologo /TC /MD /FoC:\\scratch\\private\\md.obj C:\\scratch\\private\\probe.c")
+  (expect
+    (argv-summary
+      (&
+        (discovery.probe-mode-argv
+          3
+          (& "C:\\scratch\\private\\mtd.obj")
+          (& "C:\\scratch\\private\\probe.c"))))
+    "/c /nologo /TC /MTd /FoC:\\scratch\\private\\mtd.obj C:\\scratch\\private\\probe.c"))

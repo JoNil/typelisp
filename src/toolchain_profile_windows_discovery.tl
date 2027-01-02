@@ -1359,34 +1359,117 @@
       (ErrEvidence "probe output is an import member, not an object")]
     [(Failed error) (ErrEvidence (cor.describe (& error)))]))
 
+(defstruct ProbeEnv
+  (extra-env-names svec.Vec)
+  (env-names svec.Vec)
+  (env-values svec.Vec))
+
+;; Replace `/` separators with `\` for Windows command-line arguments that
+;; interpret `/` as an option prefix (MSVC `cl.exe`).
+(define (backslash-path [raw : (& str)]) : String
+  (let
+    [length : i64 (string.string-length raw)]
+    [buf : byte_buf.ByteBuf (byte_buf.new)]
+    (for [i (iterator.range 0 length)]
+      (let
+        [c : i64 (cast (string.string-ref raw i) : i64)]
+        (set!
+          buf
+          (byte_buf.push
+            buf
+            (cast
+              (if (= c 47)
+                92
+                c)
+              : u8)))))
+    (byte_buf.to-string buf)))
+
+;: Build the exact environment passed to the CRT probe compiler.
+;: MSVC `cl.exe` needs `SystemRoot` to resolve system DLLs (it does not expand
+;: `%SystemRoot%` itself) and writable `TMP`/`TEMP` for intermediate files.
+;: `PATH`, `INCLUDE`, `LIB`, `VS*`, `CL` and `_CL_` stay excluded.
+(define (build-probe-env [temp-dir : (& str)] [system-root : (& str)]) : ProbeEnv
+  (let
+    [extra : svec.Vec (svec.new)]
+    [names : svec.Vec (svec.new)]
+    [values : svec.Vec (svec.new)]
+    [temp-path : String (backslash-path temp-dir)]
+    (svec.push-ref! (&mut extra) "TMP")
+    (svec.push-ref! (&mut names) "TMP")
+    (svec.push-ref! (&mut values) (string.copy (& temp-path)))
+    (svec.push-ref! (&mut extra) "TEMP")
+    (svec.push-ref! (&mut names) "TEMP")
+    (svec.push-ref! (&mut values) (string.copy (& temp-path)))
+    (when
+      (> (string.string-length system-root) 0)
+      (svec.push-ref! (&mut extra) "SystemRoot")
+      (svec.push-ref! (&mut names) "SystemRoot")
+      (svec.push-ref! (&mut values) (string.copy system-root)))
+    (ProbeEnv extra names values)))
+
 (define probe-source : String
   "int typelisp_probe(void) { return 0; }\n")
 
 (define (mode-switch [mode : i64]) : String
   (cond [(= mode 0) "/MD"] [(= mode 1) "/MDd"] [(= mode 2) "/MT"] [else "/MTd"]))
 
-(define (probe-mode
-  [session : (&mut probe.ProbeSession)]
-  [private : (& str)]
-  [mode : i64]) : ResultEvidence
+(define (probe-mode-argv [mode : i64] [object : (& str)] [source : (& str)]) : svec.Vec
   (let
-    [source : String (host.child private "probe.c")]
-    [object : String
-      (host.child private (& (str_cat.str-cat (wi.mode-key mode) ".obj")))]
     [argv : svec.Vec (svec.new)]
     [fixed : (Array String 3) (array "/c" "/nologo" "/TC")]
+    [object-path : String (backslash-path object)]
+    [source-path : String (backslash-path source)]
     (for [item (& fixed)]
       (svec.push-ref! (&mut argv) (string.copy item)))
     (svec.push-ref! (&mut argv) (mode-switch mode))
     (svec.push-ref!
       (&mut argv)
-      (str_cat.str-cat "/Fo" (string.copy (& object))))
-    (svec.push-ref! (&mut argv) source)
+      (str_cat.str-cat "/Fo" (string.copy (& object-path))))
+    (svec.push-ref! (&mut argv) source-path)
+    argv))
+
+;; Remove leftover compiler temp files and `dir`, returning whether both the
+;; files and the directory are gone.
+(define (remove-probe-temp [dir : (& str)]) : bool
+  (let
+    [names : svec.Vec (svec.new)]
+    [problem : String (list-dir dir (&mut names))]
+    (if (> (string.string-length (& problem)) 0)
+      false
+      (let
+        [ok : bool true]
+        (for [i (iterator.range 0 (svec.len (& names)))]
+          (let
+            [entry : String (host.child dir (& (svec.get (& names) i "")))]
+            (match (fs.try-remove-file-if-exists (& entry))
+              [(OkIoUnit) unit]
+              [(ErrIoUnit _) (set! ok false)])))
+        (and
+          ok
+          (match (fs.try-remove-dir dir)
+            [(OkIoUnit) true]
+            [(ErrIoUnit _) false]))))))
+
+(define (probe-mode
+  [session : (&mut probe.ProbeSession)]
+  [private : (& str)]
+  [probe-env : (& ProbeEnv)]
+  [mode : i64]) : ResultEvidence
+  (let
+    [source : String (host.child private "probe.c")]
+    [object : String
+      (host.child private (& (str_cat.str-cat (wi.mode-key mode) ".obj")))]
+    [argv : svec.Vec (probe-mode-argv mode (& object) (& source))]
     (let
       [result : ResultEvidence
         (match (probe.run
           session
-          (& (probe.request argv (svec.new) (svec.new) "")))
+          (&
+            (probe.request
+              argv
+              (svec.clone-vec (& probe-env.env-names))
+              (svec.clone-vec (& probe-env.env-values))
+              "")))
           [(ProbeErr failure) (ErrEvidence (probe.failure-message (& failure)))]
           [(ProbeOk _)
             (if (> (fs.file-size (& object)) max-object-bytes)
@@ -1418,68 +1501,89 @@
     [(OkIoString private)
       (let
         [source : String (host.child (& private) "probe.c")]
+        [temp-dir : String (host.child (& private) "tmp")]
+        [system-root : String (read-env-value "SystemRoot")]
+        [probe-env : ProbeEnv (build-probe-env (& temp-dir) (& system-root))]
         [limits : probe.ProbeLimits (probe.default-limits)]
         [rows : (__tl_dyn-array t.WindowsDirectiveEvidence)
           (__tl_make-array t.WindowsDirectiveEvidence 0)]
         [error : String ""]
+        [temp-created : bool false]
         [compiler-facts : probe.ImageFacts (probe.image-failure "")]
         [probes : i64 0]
         [output-bytes : i64 0]
         [elapsed-ms : i64 0]
         (set! limits.probe-count 4)
-        (if (not (host.write-new (& source) (& probe-source)))
-          (set! error "the probe source could not be created")
-          (match (probe.open-session
-            authority
-            compiler
-            (& private)
-            limits
-            (svec.new))
-            [(ErrProbeSession failure)
-              (set! error (probe.failure-message (& failure)))]
-            [(OkProbeSession opened)
-              (with
-                ([session opened probe.cleanup-probe-session])
-                (let
-                  [count : i64 0]
-                  (for [m (iterator.range 0 4)]
-                    (when (array-ref modes m) (set! count (+ count 1))))
-                  (set! rows (__tl_make-array t.WindowsDirectiveEvidence count))
-                  (set! count 0)
-                  (for [m (iterator.range 0 4)]
-                    (when
-                      (and
-                        (array-ref modes m)
-                        (= (string.string-length (& error)) 0))
-                      (match (probe-mode (&mut session) (& private) m)
-                        [(ErrEvidence text) (set! error text)]
-                        [(OkEvidence row)
-                          (set! (array-ref rows count) row)
-                          (set! count (+ count 1))])))
-                  (match (probe.finish (& session))
-                    [(ErrProbeProvenance failure)
-                      (when
-                        (= (string.string-length (& error)) 0)
-                        (set! error (probe.failure-message (& failure))))]
-                    [(OkProbeProvenance provenance)
-                      (set! probes provenance.probes)
-                      (set! output-bytes provenance.output-bytes)
-                      (set! elapsed-ms provenance.elapsed-ms)
+        (cond
+          [(not
+              (match (fs.try-mkdir (& temp-dir))
+                [(OkIoUnit) true]
+                [(ErrIoUnit _) false]))
+            (set! error "the probe temp directory could not be created")]
+          [else
+            (set! temp-created true)
+            (if (not (host.write-new (& source) (& probe-source)))
+              (set! error "the probe source could not be created")
+              (match (probe.open-session
+                authority
+                compiler
+                (& private)
+                limits
+                (svec.clone-vec (& probe-env.extra-env-names)))
+                [(ErrProbeSession failure)
+                  (set! error (probe.failure-message (& failure)))]
+                [(OkProbeSession opened)
+                  (with
+                    ([session opened probe.cleanup-probe-session])
+                    (let
+                      [count : i64 0]
+                      (for [m (iterator.range 0 4)]
+                        (when (array-ref modes m) (set! count (+ count 1))))
                       (set!
-                        compiler-facts
-                        (probe.ImageFacts
-                          true
-                          ""
-                          session.pinned.size
-                          (string.copy (& session.pinned.digest))
-                          session.pinned.device
-                          session.pinned.file))])))]))
+                        rows
+                        (__tl_make-array t.WindowsDirectiveEvidence count))
+                      (set! count 0)
+                      (for [m (iterator.range 0 4)]
+                        (when
+                          (and
+                            (array-ref modes m)
+                            (= (string.string-length (& error)) 0))
+                          (match (probe-mode
+                            (&mut session)
+                            (& private)
+                            (& probe-env)
+                            m)
+                            [(ErrEvidence text) (set! error text)]
+                            [(OkEvidence row)
+                              (set! (array-ref rows count) row)
+                              (set! count (+ count 1))])))
+                      (match (probe.finish (& session))
+                        [(ErrProbeProvenance failure)
+                          (when
+                            (= (string.string-length (& error)) 0)
+                            (set! error (probe.failure-message (& failure))))]
+                        [(OkProbeProvenance provenance)
+                          (set! probes provenance.probes)
+                          (set! output-bytes provenance.output-bytes)
+                          (set! elapsed-ms provenance.elapsed-ms)
+                          (set!
+                            compiler-facts
+                            (probe.ImageFacts
+                              true
+                              ""
+                              session.pinned.size
+                              (string.copy (& session.pinned.digest))
+                              session.pinned.device
+                              session.pinned.file))])))]))])
         (let
           [cleaned : bool
             (and
               (match (fs.try-remove-file-if-exists (& source))
                 [(OkIoUnit) true]
                 [(ErrIoUnit _) false])
+              (if temp-created
+                (remove-probe-temp (& temp-dir))
+                true)
               (match (fs.try-remove-dir (& private))
                 [(OkIoUnit) true]
                 [(ErrIoUnit _) false]))]
