@@ -1,0 +1,70 @@
+# Inline tests in moduleless package files inherit the file's implicit dotted
+# module identity, while explicit (module ...) headers keep working (#12792).
+do none
+target -
+opt -
+
+case package-moduleless-inline-tests
+file pkg/typelisp.pkg
+(package (name "p") (version "1") (kind "bin") (entry "src/main.tl"))
+end-file
+file pkg/src/foo.tl
+(import stdlib.test)
+(define (a) : i64 5)
+(test foo-self (test.assert-i64-eq (src.foo.a) 5 "foo self"))
+end-file
+file pkg/src/a/b.tl
+(import stdlib.test)
+(define (z) : i64 7)
+(define (via) : i64 (src.a.b.z))
+(test ab-self (test.assert-i64-eq (src.a.b.via) 7 "nested self"))
+end-file
+file pkg/src/main.tl
+(import stdlib.test)
+(import src.foo as f)
+(import src.a.b as ab)
+(define (helper) : i64 30)
+(test main-self (test.assert-i64-eq (src.main.helper) 30 "main self"))
+(define (main) : i64 (+ (f.a) (+ (ab.via) (helper))))
+end-file
+file pkg/src/named.tl
+(module src.custom)
+(import stdlib.test)
+(define (v) : i64 9)
+(test named-self (test.assert-i64-eq (src.custom.v) 9 "explicit module"))
+end-file
+cwd {{dir}}/pkg
+step check
+run check --manifest-path typelisp.pkg --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+step check-source
+run check --manifest-path typelisp.pkg --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 0
+stderr empty
+step run
+run run --manifest-path typelisp.pkg --stdlib-root "{{root}}/stdlib"
+exit 42
+step build
+run build --manifest-path typelisp.pkg --stdlib-root "{{root}}/stdlib" --opt-level 0
+exit 0
+step build-binary
+exec "{{dir}}/pkg/target/dev/p{{exe}}"
+exit 42
+step test-check
+run test --check --manifest-path typelisp.pkg --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains 4 test(s)
+stdout contains 4 file(s)
+step test-run
+run test --manifest-path typelisp.pkg --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains 4 test(s) in 4 file(s)
+step parent-check
+cwd {{dir}}
+run check --manifest-path "{{dir}}/pkg/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
+exit 0
+step parent-test-check
+run test --check --manifest-path "{{dir}}/pkg/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains 4 test(s)

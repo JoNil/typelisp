@@ -4835,6 +4835,69 @@
     (tli-partition-function-add-refs! (&mut refs) func)
     refs))
 
+;; The runtime-prelude function leaf of one of its fixed C-ABI helper symbols.
+(define (tli-partition-runtime-prelude-helper-leaf [symbol : (& str)])
+  (:cold) : String
+  (cond
+    [(string.eq symbol "tl_string_concat") "string-concat"]
+    [(string.eq symbol "tl_string_concat3") "string-concat3"]
+    [(string.eq symbol "tl_string_concat4") "string-concat4"]
+    [(string.eq symbol "tl_string_concat5") "string-concat5"]
+    [(string.eq symbol "tl_int_to_string") "int-to-string"]
+    [(string.eq symbol "tl_substring") "substring"]
+    [(string.eq symbol "tl_str_view") "str-view"]
+    [(string.eq symbol "tl_atomic_i64_load_ptr") "atomic-i64-load-ptr"]
+    [(string.eq symbol "tl_atomic_i64_store_ptr") "atomic-i64-store-ptr!"]
+    [(string.eq symbol "tl_atomic_i64_add_ptr") "atomic-i64-add-ptr!"]
+    [(string.eq symbol "tl_atomic_i64_fetch_add_ptr")
+      "atomic-i64-fetch-add-ptr!"]
+    [(string.eq symbol "tl_atomic_i64_cas_ptr") "atomic-i64-cas-ptr!"]
+    [(string.eq symbol "tl_atomic_i32_load_ptr") "atomic-i32-load-ptr"]
+    [(string.eq symbol "tl_atomic_i32_store_ptr") "atomic-i32-store-ptr!"]
+    [(string.eq symbol "tl_atomic_i32_add_ptr") "atomic-i32-add-ptr!"]
+    [(string.eq symbol "tl_atomic_i32_fetch_add_ptr")
+      "atomic-i32-fetch-add-ptr!"]
+    [(string.eq symbol "tl_atomic_i32_cas_ptr") "atomic-i32-cas-ptr!"]
+    [else ""]))
+
+(define (tli-partition-function-link-exists?
+  [fn-link-syms : (& (__tl_dyn-array String))]
+  [symbol : (& str)])
+  (:cold) : bool
+  (for [i (iterator.range 0 (array-length (deref fn-link-syms)))]
+    (when
+      (string.eq (& (array-ref (deref fn-link-syms) i)) symbol)
+      (return true)))
+  false)
+
+;; The link symbol of a function's exported or TypeLisp implementation.
+(define (tli-partition-function-link-symbol
+  [windows? : bool]
+  [provided-by-fn : (& i64_map.Map)]
+  [whole-externs : (& ir.CompilerIrExternSeq)]
+  [interns : (& intern.InternCompatState)]
+  [fn-name : i64]
+  [fn-name-str : String])
+  (:cold) : String
+  (let
+    [provided-idx : i64 (i64_map.get-value-or provided-by-fn fn-name -1)]
+    (if (>= provided-idx 0)
+      (match (& (array-ref whole-externs.slots provided-idx))
+        [(ir.CompilerIrExtern.Extern _ _ _ _ prov-abi prov-sym _ _ _ _ _ _)
+          (let
+            [raw : String (intern.intern-compat-state-str interns prov-sym)]
+            (if (and windows? (ast.ast-extern-abi-c? prov-abi))
+              (abi.compiler-abi-c-export-body-symbol raw)
+              raw))])
+      (let
+        [rt-sym : String
+          (be_operand.compiler-backend-runtime-prelude-string-helper-symbol
+            (string.copy (& fn-name-str)))]
+        (if (> (string.string-length (& rt-sym)) 0)
+          rt-sym
+          (be_state.compiler-backend-user-symbol-uncached
+            (string.copy (& fn-name-str))))))))
+
 ;; Drop the code in provider SLOT that no other slot reaches, as a bin prunes
 ;; its providers from its roots (#12395). A kept global that needs startup init
 ;; keeps its module's wrapper, one of WRAPPERS by module id, for the library's
@@ -4846,7 +4909,11 @@
   [globals : (& ir.CompilerIrGlobalSeq)]
   [slot : i64]
   [lower-state : lower.CompilerLowerState]
-  [wrappers : (& i64_map.Map)])
+  [wrappers : (& i64_map.Map)]
+  [windows? : bool]
+  [provided-by-fn : (& i64_map.Map)]
+  [whole-externs : (& ir.CompilerIrExternSeq)]
+  [interns : (&mut intern.InternCompatState)])
   (:cold) : unit
   (let
     [refs : i64_map.Map (i64_map.with-capacity 256)]
@@ -4895,7 +4962,20 @@
                 (not (array-ref fn-kept i))
                 (or
                   (!= (array-ref fn-owners i) slot)
-                  (i64_map.contains? (& refs) (ir.compiler-ir-symbol-id name))))
+                  (i64_map.contains? (& refs) (ir.compiler-ir-symbol-id name))
+                  (and
+                    (= (array-ref fn-owners i) slot)
+                    (i64_map.contains?
+                      (& refs)
+                      (tli-partition-intern-symbol!
+                        interns
+                        (tli-partition-function-link-symbol
+                          windows?
+                          provided-by-fn
+                          whole-externs
+                          (& (deref interns))
+                          (ir.compiler-ir-symbol-id name)
+                          (ir.compiler-ir-symbol-text name)))))))
               (set! (array-ref fn-kept i) true)
               (set! changed true)
               (tli-partition-function-add-refs!
@@ -6180,7 +6260,11 @@
                     (& whole-globals)
                     module-count
                     lower-state
-                    (& wrappers))
+                    (& wrappers)
+                    windows?
+                    (& provided-by-fn)
+                    (& whole-externs)
+                    (&mut interns))
                   (tli-partition-assign-provider-groups!
                     (&mut fn-owners)
                     (&mut gl-owners)
@@ -6268,45 +6352,14 @@
                         pools
                         fn-params
                         fn-ret)]
-                    [provided-idx : i64
-                      (i64_map.get-value-or
-                        (& provided-by-fn)
-                        (ir.compiler-ir-symbol-id fn-name)
-                        -1)]
                     [link-sym-str : String
-                      (if (>= provided-idx 0)
-                        (match (& (array-ref whole-externs.slots provided-idx))
-                          [(ir.CompilerIrExtern.Extern
-                              _
-                              _
-                              _
-                              _
-                              prov-abi
-                              prov-sym
-                              _
-                              _
-                              _
-                              _
-                              _
-                              _)
-                            (let
-                              [raw : String
-                                (intern.intern-compat-state-str
-                                  (& interns)
-                                  prov-sym)]
-                              (if (and
-                                windows?
-                                (ast.ast-extern-abi-c? prov-abi))
-                                (abi.compiler-abi-c-export-body-symbol raw)
-                                raw))])
-                        (let
-                          [rt-sym : String
-                            (be_operand.compiler-backend-runtime-prelude-string-helper-symbol
-                              (string.copy (& fn-name-str)))]
-                          (if (> (string.string-length (& rt-sym)) 0)
-                            rt-sym
-                            (be_state.compiler-backend-user-symbol-uncached
-                              (string.copy (& fn-name-str))))))]
+                      (tli-partition-function-link-symbol
+                        windows?
+                        (& provided-by-fn)
+                        (& whole-externs)
+                        (& interns)
+                        (ir.compiler-ir-symbol-id fn-name)
+                        (string.copy (& fn-name-str)))]
                     [link-sym-id : i64
                       (tli-partition-intern-symbol!
                         (&mut interns)
@@ -6541,6 +6594,36 @@
                         (tli-partition-collect-module-refs
                           (& init-globals)
                           (& mod-functions)))]
+                    ;; A library does not load the runtime prelude, but its
+                    ;; lowered C-ABI helper calls still name the runtime
+                    ;; function consumer binaries must link (#12949).
+                    [_runtime-provider-symbols : unit
+                      (for [at
+                        (iterator.range 0 (i64_map.iter-end (& refs.refs)))]
+                        (match (i64_map.entry-at (& refs.refs) at)
+                          [(EntrySome symbol-id _)
+                            (let
+                              [text : String
+                                (ir.compiler-ir-symbol-text symbol-id)]
+                              [leaf : String
+                                (tli-partition-runtime-prelude-helper-leaf
+                                  (& text))]
+                              (when
+                                (and
+                                  (> (string.string-length (& leaf)) 0)
+                                  (not
+                                    (tli-partition-function-link-exists?
+                                      (& fn-link-syms)
+                                      (& text))))
+                                (strings.push-ref!
+                                  (&mut provider-symbols)
+                                  (str_cat.str-cat
+                                    (string.copy
+                                      (&
+                                        load.compiler-load-runtime-prelude-path))
+                                    "::stdlib.runtime/"
+                                    leaf))))]
+                          [_ unit]))]
                     [e-builder : ir.CompilerIrExternBuilder
                       (ir.compiler-ir-extern-builder-with-capacity 64)]
                     [added-externs : i64_map.Map (i64_map.with-capacity 128)]
@@ -6623,11 +6706,31 @@
                           [(ir.CompilerIrFunction.Function fn-name _ _ _ _ _ _)
                             (let
                               [fid : i64 (ir.compiler-ir-symbol-id fn-name)]
+                              [link-id : i64
+                                (match (& (array-ref fn-cross-externs i))
+                                  [(ir.CompilerIrExtern.Extern
+                                      _
+                                      _
+                                      _
+                                      _
+                                      _
+                                      link
+                                      _
+                                      _
+                                      _
+                                      _
+                                      _
+                                      _)
+                                    link])]
                               (when
                                 (and
-                                  (tli-partition-module-refs-contains?
-                                    (& refs)
-                                    fn-name)
+                                  (or
+                                    (tli-partition-module-refs-contains?
+                                      (& refs)
+                                      fn-name)
+                                    (tli-partition-module-refs-contains?
+                                      (& refs)
+                                      link-id))
                                   (not
                                     (i64_map.contains? (& added-externs) fid)))
                                 (i64_map.insert-ref! (&mut added-externs) fid 1)
