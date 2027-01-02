@@ -7533,351 +7533,194 @@
                                         false)
                                         (let
                                           [cur-kind : String (type-kind cur)]
+                                          [ref? : bool
+                                            (match cur-kind
+                                              ["ref" true]
+                                              ["mut-ref" true]
+                                              [_ false])]
+                                          [nominal? : bool
+                                            (match cur-kind
+                                              ["struct" true]
+                                              ["enum" true]
+                                              [_ false])]
+                                          [registered-shape? : bool
+                                            (match cur-kind
+                                              ["ref" true]
+                                              ["mut-ref" true]
+                                              ["box" true]
+                                              ["struct" true]
+                                              ["enum" true]
+                                              ["tuple" true]
+                                              ["array" true]
+                                              ["dyn-array" true]
+                                              ["slice" true]
+                                              [_ false])]
                                           (set! steps (+ steps 1))
-                                          (match cur-kind
-                                            ["ptr"
+                                          (if (if (string.eq cur-kind "ptr")
+                                            true
+                                            (string.eq cur-kind "mut-ptr"))
+                                            (begin
                                               (set! requires-unsafe? true)
-                                              (set! walking false)]
-                                            ["mut-ptr"
-                                              (set! requires-unsafe? true)
-                                              (set! walking false)]
-                                            ["ref"
-                                              (let
-                                                [reg : String
-                                                  (comptime.string-append
-                                                    "stdlib.debug.generated."
-                                                    (type-key cur))]
-                                                (if (comptime.module-value?
-                                                  reg
-                                                  "debug-root")
-                                                  (begin
-                                                    (if (comptime.module-value?
-                                                      reg
-                                                      "debug-root-requires-unsafe")
-                                                      (set!
-                                                        requires-unsafe?
-                                                        true)
-                                                      unit)
-                                                    (set! walking false))
-                                                  (let
-                                                    [elem : comptime.Expr
-                                                      (comptime.reference-element-type
-                                                        cur)]
-                                                    [ekind : String
-                                                      (type-kind elem)]
-                                                    (if (if (string.eq
-                                                      ekind
-                                                      "str")
-                                                      true
-                                                      (string.eq ekind "bytes"))
-                                                      (set! walking false)
-                                                      (set! cur elem)))))]
-                                            ["mut-ref"
-                                              (let
-                                                [reg : String
-                                                  (comptime.string-append
-                                                    "stdlib.debug.generated."
-                                                    (type-key cur))]
-                                                (if (comptime.module-value?
-                                                  reg
-                                                  "debug-root")
-                                                  (begin
-                                                    (if (comptime.module-value?
-                                                      reg
-                                                      "debug-root-requires-unsafe")
-                                                      (set!
-                                                        requires-unsafe?
-                                                        true)
-                                                      unit)
-                                                    (set! walking false))
-                                                  (let
-                                                    [elem : comptime.Expr
-                                                      (comptime.reference-element-type
-                                                        cur)]
-                                                    [ekind : String
-                                                      (type-kind elem)]
-                                                    (if (if (string.eq
-                                                      ekind
-                                                      "str")
-                                                      true
-                                                      (string.eq ekind "bytes"))
-                                                      (set! walking false)
-                                                      (set! cur elem)))))]
-                                            ["box"
-                                              (let
-                                                [reg : String
-                                                  (comptime.string-append
-                                                    "stdlib.debug.generated."
-                                                    (type-key cur))]
-                                                (if (comptime.module-value?
-                                                  reg
-                                                  "debug-root")
-                                                  (begin
-                                                    (if (comptime.module-value?
-                                                      reg
-                                                      "debug-root-requires-unsafe")
-                                                      (set!
-                                                        requires-unsafe?
-                                                        true)
-                                                      unit)
-                                                    (set! walking false))
+                                              (set! walking false))
+                                            unit)
+                                          (if (if walking
+                                            nominal?
+                                            false)
+                                            (let
+                                              [hook-info : comptime.ExprList
+                                                (comptime.borrowed-owner-hook
+                                                  cur
+                                                  "debug"
+                                                  debug-tail)]
+                                              [hook-status : i64 0]
+                                              (match (comptime.expr-list-nth
+                                                hook-info
+                                                0)
+                                                [(comptime.Expr.Int n)
+                                                  (set! hook-status n)]
+                                                [_ unit])
+                                              (if (= hook-status 2)
+                                                (begin
+                                                  (set! requires-unsafe? true)
+                                                  (set! walking false))
+                                                (if (!= hook-status 0)
+                                                  (set! walking false)
+                                                  unit)))
+                                            unit)
+                                          (if (if walking
+                                            registered-shape?
+                                            false)
+                                            (let
+                                              [reg : String
+                                                (comptime.string-append
+                                                  "stdlib.debug.generated."
+                                                  (type-key cur))]
+                                              (if (comptime.module-value?
+                                                reg
+                                                "debug-root")
+                                                (begin
+                                                  (if (comptime.module-value?
+                                                    reg
+                                                    "debug-root-requires-unsafe")
+                                                    (set! requires-unsafe? true)
+                                                    unit)
+                                                  (set! walking false))
+                                                unit))
+                                            unit)
+                                          (if walking
+                                            (begin
+                                              (set! walking false)
+                                              (if ref?
+                                                (let
+                                                  [elem : comptime.Expr
+                                                    (comptime.reference-element-type
+                                                      cur)]
+                                                  [ekind : String
+                                                    (type-kind elem)]
+                                                  (if (if (string.eq
+                                                    ekind
+                                                    "str")
+                                                    true
+                                                    (string.eq ekind "bytes"))
+                                                    unit
+                                                    (begin
+                                                      (set! cur elem)
+                                                      (set! walking true))))
+                                                unit)
+                                              (if (string.eq cur-kind "box")
+                                                (begin
                                                   (set!
                                                     cur
-                                                    (box-element-type cur))))]
-                                            ["struct"
-                                              (let
-                                                [hook-info : comptime.ExprList
-                                                  (comptime.borrowed-owner-hook
-                                                    cur
-                                                    "debug"
-                                                    debug-tail)]
-                                                [hook-status : i64 0]
-                                                (match (comptime.expr-list-nth
-                                                  hook-info
-                                                  0)
-                                                  [(comptime.Expr.Int n)
-                                                    (set! hook-status n)]
-                                                  [_ unit])
-                                                (if (= hook-status 2)
-                                                  (begin
-                                                    (set! requires-unsafe? true)
-                                                    (set! walking false))
-                                                  (if (!= hook-status 0)
-                                                    (set! walking false)
+                                                    (box-element-type cur))
+                                                  (set! walking true))
+                                                unit)
+                                              (if (string.eq cur-kind "struct")
+                                                (let
+                                                  [mod : String
+                                                    (type-nominal-module cur)]
+                                                  [mlen : i64
+                                                    (__tl_string_length mod)]
+                                                  [tname : String
+                                                    (type-nominal-name cur)]
+                                                  [vec-view : String
+                                                    (if (> mlen 24)
+                                                      (if (string.eq
+                                                        (comptime.string-slice
+                                                          mod
+                                                          0
+                                                          24)
+                                                        "stdlib.vector.generated.")
+                                                        (match tname
+                                                          ["Vec" "view"]
+                                                          ["IntoIter"
+                                                            "into-view"]
+                                                          [_ ""])
+                                                        "")
+                                                      "")]
+                                                  (if (if (>
+                                                    (__tl_string_length
+                                                      vec-view)
+                                                    0)
+                                                    (comptime.module-value?
+                                                      mod
+                                                      vec-view)
+                                                    false)
+                                                    (begin
+                                                      (set!
+                                                        cur
+                                                        (array-element-type
+                                                          (comptime.reference-element-type
+                                                            (function-return-type
+                                                              (comptime.module-value-type
+                                                                mod
+                                                                vec-view)))))
+                                                      (set! walking true))
+                                                    unit)
+                                                  (if (if (string.eq
+                                                    tname
+                                                    "Deque")
+                                                    (if (> mlen 29)
+                                                      (if (string.eq
+                                                        (comptime.string-slice
+                                                          mod
+                                                          0
+                                                          29)
+                                                        "stdlib.queue.deque.generated.")
+                                                        (comptime.module-value?
+                                                          mod
+                                                          "physical-index-from")
+                                                        false)
+                                                      false)
+                                                    false)
                                                     (let
-                                                      [reg : String
-                                                        (comptime.string-append
-                                                          "stdlib.debug.generated."
-                                                          (type-key cur))]
-                                                      (if (comptime.module-value?
-                                                        reg
-                                                        "debug-root")
-                                                        (begin
-                                                          (if (comptime.module-value?
-                                                            reg
-                                                            "debug-root-requires-unsafe")
-                                                            (set!
-                                                              requires-unsafe?
-                                                              true)
-                                                            unit)
-                                                          (set! walking false))
-                                                        (let
-                                                          [mod : String
-                                                            (type-nominal-module
-                                                              cur)]
-                                                          [mlen : i64
-                                                            (__tl_string_length
-                                                              mod)]
-                                                          [tname : String
-                                                            (type-nominal-name
-                                                              cur)]
-                                                          (if (if (string.eq
-                                                            tname
-                                                            "Vec")
-                                                            (if (> mlen 24)
-                                                              (if (string.eq
-                                                                (comptime.string-slice
-                                                                  mod
-                                                                  0
-                                                                  24)
-                                                                "stdlib.vector.generated.")
-                                                                (comptime.module-value?
-                                                                  mod
-                                                                  "view")
-                                                                false)
-                                                              false)
-                                                            false)
+                                                      [field : i64 0]
+                                                      [field-count : i64
+                                                        (struct-field-count cur)]
+                                                      (while (<
+                                                        field
+                                                        field-count)
+                                                        (if (string.eq
+                                                          (struct-field-name
+                                                            cur
+                                                            field)
+                                                          "slots")
+                                                          (begin
                                                             (set!
                                                               cur
                                                               (array-element-type
-                                                                (comptime.reference-element-type
-                                                                  (function-return-type
-                                                                    (comptime.module-value-type
-                                                                      mod
-                                                                      "view")))))
-                                                            (if (if (string.eq
-                                                              tname
-                                                              "IntoIter")
-                                                              (if (> mlen 24)
-                                                                (if (string.eq
-                                                                  (comptime.string-slice
-                                                                    mod
-                                                                    0
-                                                                    24)
-                                                                  "stdlib.vector.generated.")
-                                                                  (comptime.module-value?
-                                                                    mod
-                                                                    "into-view")
-                                                                  false)
-                                                                false)
-                                                              false)
-                                                              (set!
-                                                                cur
-                                                                (array-element-type
-                                                                  (comptime.reference-element-type
-                                                                    (function-return-type
-                                                                      (comptime.module-value-type
-                                                                        mod
-                                                                        "into-view")))))
-                                                              (if (if (string.eq
-                                                                tname
-                                                                "Deque")
-                                                                (if (> mlen 29)
-                                                                  (if (string.eq
-                                                                    (comptime.string-slice
-                                                                      mod
-                                                                      0
-                                                                      29)
-                                                                    "stdlib.queue.deque.generated.")
-                                                                    (comptime.module-value?
-                                                                      mod
-                                                                      "physical-index-from")
-                                                                    false)
-                                                                  false)
-                                                                false)
-                                                                (let
-                                                                  [field : i64
-                                                                    0]
-                                                                  [field-count : i64
-                                                                    (struct-field-count
-                                                                      cur)]
-                                                                  [found : bool
-                                                                    false]
-                                                                  (while (<
-                                                                    field
-                                                                    field-count)
-                                                                    (if (string.eq
-                                                                      (struct-field-name
-                                                                        cur
-                                                                        field)
-                                                                      "slots")
-                                                                      (begin
-                                                                        (set!
-                                                                          cur
-                                                                          (array-element-type
-                                                                            (struct-field-type
-                                                                              cur
-                                                                              field)))
-                                                                        (set!
-                                                                          found
-                                                                          true)
-                                                                        (set!
-                                                                          field
-                                                                          field-count))
-                                                                      unit)
-                                                                    (set!
-                                                                      field
-                                                                      (+
-                                                                        field
-                                                                        1)))
-                                                                  (if found
-                                                                    unit
-                                                                    (set!
-                                                                      walking
-                                                                      false)))
-                                                                (set!
-                                                                  walking
-                                                                  false))))))))))]
-                                            ["enum"
-                                              (let
-                                                [hook-info : comptime.ExprList
-                                                  (comptime.borrowed-owner-hook
-                                                    cur
-                                                    "debug"
-                                                    debug-tail)]
-                                                [hook-status : i64 0]
-                                                (match (comptime.expr-list-nth
-                                                  hook-info
-                                                  0)
-                                                  [(comptime.Expr.Int n)
-                                                    (set! hook-status n)]
-                                                  [_ unit])
-                                                (if (= hook-status 2)
-                                                  (set! requires-unsafe? true)
-                                                  (if (= hook-status 0)
-                                                    (let
-                                                      [reg : String
-                                                        (comptime.string-append
-                                                          "stdlib.debug.generated."
-                                                          (type-key cur))]
-                                                      (if (comptime.module-value?
-                                                        reg
-                                                        "debug-root")
-                                                        (if (comptime.module-value?
-                                                          reg
-                                                          "debug-root-requires-unsafe")
-                                                          (set!
-                                                            requires-unsafe?
-                                                            true)
+                                                                (struct-field-type
+                                                                  cur
+                                                                  field)))
+                                                            (set! walking true)
+                                                            (set!
+                                                              field
+                                                              field-count))
                                                           unit)
-                                                        unit))
+                                                        (set! field (+ field 1)))
+                                                      unit)
                                                     unit))
-                                                (set! walking false))]
-                                            ["tuple"
-                                              (let
-                                                [reg : String
-                                                  (comptime.string-append
-                                                    "stdlib.debug.generated."
-                                                    (type-key cur))]
-                                                (if (comptime.module-value?
-                                                  reg
-                                                  "debug-root")
-                                                  (if (comptime.module-value?
-                                                    reg
-                                                    "debug-root-requires-unsafe")
-                                                    (set! requires-unsafe? true)
-                                                    unit)
-                                                  unit))
-                                              (set! walking false)]
-                                            ["array"
-                                              (let
-                                                [reg : String
-                                                  (comptime.string-append
-                                                    "stdlib.debug.generated."
-                                                    (type-key cur))]
-                                                (if (comptime.module-value?
-                                                  reg
-                                                  "debug-root")
-                                                  (if (comptime.module-value?
-                                                    reg
-                                                    "debug-root-requires-unsafe")
-                                                    (set! requires-unsafe? true)
-                                                    unit)
-                                                  unit))
-                                              (set! walking false)]
-                                            ["dyn-array"
-                                              (let
-                                                [reg : String
-                                                  (comptime.string-append
-                                                    "stdlib.debug.generated."
-                                                    (type-key cur))]
-                                                (if (comptime.module-value?
-                                                  reg
-                                                  "debug-root")
-                                                  (if (comptime.module-value?
-                                                    reg
-                                                    "debug-root-requires-unsafe")
-                                                    (set! requires-unsafe? true)
-                                                    unit)
-                                                  unit))
-                                              (set! walking false)]
-                                            ["slice"
-                                              (let
-                                                [reg : String
-                                                  (comptime.string-append
-                                                    "stdlib.debug.generated."
-                                                    (type-key cur))]
-                                                (if (comptime.module-value?
-                                                  reg
-                                                  "debug-root")
-                                                  (if (comptime.module-value?
-                                                    reg
-                                                    "debug-root-requires-unsafe")
-                                                    (set! requires-unsafe? true)
-                                                    unit)
-                                                  unit))
-                                              (set! walking false)]
-                                            [_ (set! walking false)])))
+                                                unit))
+                                            unit)))
                                       unit)))
                                 unit))
                             unit))
