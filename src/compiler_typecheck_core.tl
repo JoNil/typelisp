@@ -3978,7 +3978,11 @@
   (declaration-keys tc_i64_i64_map.Map)
   ;; The `Declaration` identity of each cleanup hook a type declares, by the
   ;; key `tc-cleanup-field-helper-name` gives it.
-  (declaration-hooks tc_i64_i64_map.Map))
+  (declaration-hooks tc_i64_i64_map.Map)
+  ;; The callees in the code being typed that are string helpers no binding
+  ;; claims, each with its name, and the arena they grow in, or 0 when closed.
+  (foreign-helper-arena i64)
+  (foreign-helpers tc_i64_i64_map.Map))
 
 ;; Serialized identity allocation, not a registry of bodies or payloads.
 ;; Structural interner owners use a packed-key range and cannot supply this
@@ -24625,6 +24629,11 @@
           0
           (tc-arena-owner-kind-none)
           TcSliceViewCallKind.None))]
+    [helper? : bool
+      (and
+        (!= info.arm 0)
+        (= info.head -1)
+        (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id? raw-name))]
     [_ : unit
       (match (tc-select-temporary-call!
         ctx
@@ -24645,6 +24654,13 @@
         raw-name
         (& info))]
     (tc-ctfe-call-target-record! ctx env func-id raw-name (& info) (& target))
+    (when
+      helper?
+      (match (& target)
+        [(or (TcSelectedCallTarget.Err _)
+             (TcSelectedCallTarget.Signature _ _ true))
+          unit]
+        [_ (tc-foreign-helper-note! ctx func-id)]))
     (match target
       [(TcSelectedCallTarget.Err message) (TcSelectedResult.Err message sink)]
       [(TcSelectedCallTarget.Builtin)
@@ -30663,7 +30679,9 @@
         false
         (effect_words.new)
         (tc_i64_i64_map.with-capacity 0)
-        (tc_i64_i64_map.with-capacity 0)))
+        (tc_i64_i64_map.with-capacity 0)
+        0
+        (tc_i64_i64_map.with-capacity 1)))
     (TcBodyState
       (cast
         (unsafe
@@ -30733,6 +30751,108 @@
               (array-ref data.sync-proofs 0)
               (tc-sync-owner-proof-message)))
           ResultTcUnit.Ok)])))
+
+;; Note the bare string helpers that the code typed next calls.
+(define (tc-foreign-helpers-open! [ctx : TcContext]) : unit
+  (let
+    [data (tc-body-state-ptr (tc-context-body-state ctx))]
+    (unsafe
+      (set! (deref data).foreign-helper-arena (arena.tl_arena_current))
+      (set! (deref data).foreign-helpers (tc_i64_i64_map.with-capacity 1)))))
+
+;; The callee USE resolved to a string helper that no binding claims.
+(define (tc-foreign-helper-note! [ctx : TcContext] [use : i64]) : unit
+  (let
+    [data (tc-body-state-ptr (tc-context-body-state ctx))]
+    [name : i64
+      (tc-expr-var-name-id
+        (tc-context-expr-segment-bases ctx)
+        (& (tc-context-expr-get ctx use)))]
+    (unsafe
+      (when
+        (!= (deref data).foreign-helper-arena 0)
+        (in-arena
+          (arena.from-raw-handle (deref data).foreign-helper-arena)
+          (let
+            [notes : tc_i64_i64_map.Map (deref data).foreign-helpers]
+            (tc_i64_i64_map.insert-ref! (&mut notes) use name)
+            (set! (deref data).foreign-helpers notes)))))))
+
+;; The first of NOTES under ID that is not in a macro expansion or a quotation
+;; and still has its name, or -1: a retry may have made it an enum's variant.
+(define (tc-foreign-helper-find
+  [ctx : TcContext]
+  [notes : (& notes tc_i64_i64_map.Map)]
+  [id : i64]) : i64
+  (let
+    [expr : ast.AstExpr (tc-context-expr-get ctx id)]
+    [children : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
+    [name : i64
+      (tc-expr-var-name-id (tc-context-expr-segment-bases ctx) (& expr))]
+    [found : i64
+      (if (= (tc_i64_i64_map.get-value-or notes id -2) name)
+        id
+        -1)]
+    (match (& expr)
+      [(or (MacroExpansion _ _ _) (Quote _) (Quasiquote _)) (return -1)]
+      [_ unit])
+    (for [at (iterator.range 0 children.len)]
+      (when
+        (< found 0)
+        (set!
+          found
+          (tc-foreign-helper-find
+            ctx
+            notes
+            (ast.ast-expr-list-get (& children) at 0)))))
+    found))
+
+;; Stop noting. A noted call that BODY itself makes, not a macro, needs the
+;; module's own import of `stdlib.string`; any other error comes first.
+(define (tc-foreign-helpers-finish!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [body : i64]
+  [result : ResultTcUnit]) : ResultTcUnit
+  (let
+    [data (tc-body-state-ptr (tc-context-body-state ctx))]
+    (unsafe
+      (set! (deref data).foreign-helper-arena 0)
+      (when
+        (or
+          (= (deref data).foreign-helpers.len 0)
+          (< body 0)
+          (match (& result)
+            [(Ok) false]
+            [_ true])
+          (tc-context-is-stdlib-string? ctx)
+          (tc-context-imports-stdlib-string? ctx)
+          (tc-tli-hydrated-context? ctx))
+        (return result))
+      (let
+        [notes : tc_i64_i64_map.Map (deref data).foreign-helpers]
+        [use : i64 (tc-foreign-helper-find ctx (& notes) body)]
+        (when (< use 0) (return result))
+        (let
+          [name : i64 (tc_i64_i64_map.get-value-or (& notes) use -1)]
+          [source : i64
+            (macro-hygiene-source-name-id-or
+              (tc-context-structural-session ctx)
+              name
+              name)]
+          ;; Locating the error records the name that the suggestion is for.
+          (match (tc-locate-spanned-error-with-context
+            ctx
+            env
+            (Var source)
+            (match (tc-context-expr-view-span (& ctx) use)
+              [(Some span) span]
+              [(No) (ast.ast-source-span 0 0 0 0)])
+            (str_cat.str-cat
+              (tc-unbound-name-message-prefix)
+              (ci.intern-str source)))
+            [(Ok _) result]
+            [(Err message) (Err (tc-unbound-finalize-located-error message))]))))))
 
 (define (tc-selected-lowering-start! [state : TcBodyState]) : unit
   (let
@@ -52433,15 +52553,15 @@
             (if (< slot 0)
               (>= name 0)
               (let
-                [j : i64 (array-ref (deref module-index).starts slot)]
-                [end : i64 (array-ref (deref module-index).ends slot)]
+                [j : i64 (array-ref (deref module-index).import-starts slot)]
+                [end : i64 (array-ref (deref module-index).import-ends slot)]
                 [found : bool false]
                 (while (and (not found) (< j end))
                   (let
                     [at : i64
                       (+
                         decls.offset
-                        (array-ref (deref module-index).positions j))]
+                        (array-ref (deref module-index).import-positions j))]
                     (match (owned_view.compiler-owned-element-view
                       decls.slots
                       at)
@@ -93064,6 +93184,10 @@
           [env : TcTypeEnv (tc-hygiene-global-env module-env)]
           [job : TcJobState (tc-context-job-state mctx)]
           [binding : TcTypeWalkBinding (tc-type-walk-bind! job)]
+          [decls : ast.AstDeclList
+            (match (tc-context-program mctx)
+              [(Program boxed) (deref boxed)])]
+          [_ : unit (tc-foreign-helpers-open! mctx)]
           [check : TcCtfeCheck (tc-ctfe-comptime-check mctx env arg.expr (No))]
           ;; The argument has its parameter's type exactly.
           [mismatch : String
@@ -93099,6 +93223,17 @@
                     (tc-context-pools-ref (& mctx))
                     arg.expr
                     mismatch))))]
+          (match (tc-foreign-helpers-finish!
+            mctx
+            env
+            (match (& result)
+              [(Ok _ _)
+                (ast.ast-decl-expr-id
+                  (ast.ast-decl-list-ref-borrowed (& decls) arg.decl))]
+              [_ -1])
+            (Ok))
+            [(Err message) (set! result (Err (box (tc-diag-at-start message))))]
+            [_ unit])
           (tc-type-walk-restore! binding)
           result)]
       [(Err message) (Err (box (tc-diag-at-start message)))])))
@@ -171490,6 +171625,7 @@
         (tc-body-early-exit-function-start! body-state)
         (tc-body-type-facts-start-recording! body-state)
         (tc-body-sync-proof-open! body-state true)
+        (tc-foreign-helpers-open! ctx)
         (match (tc-selected-close
           (tc-infer-selected-id
             ctx
@@ -171653,6 +171789,7 @@
               (begin
                 (set! return-compatible? true)
                 (tc-type-env-scoped-runtime-restore! scoped-save)))))])
+    (set! result (tc-foreign-helpers-finish! ctx global-env body-box result))
     (when typed-ok? (tc-body-type-facts-start-consuming! body-state))
     (set!
       result

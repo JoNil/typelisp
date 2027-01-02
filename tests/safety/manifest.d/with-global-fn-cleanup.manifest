@@ -1,0 +1,7 @@
+# Safety corpus cases: `with` cleanups referencing top-level function variables (#12937).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+with_global_fn_cleanup_same_file_ok|run-exit|tests/safety/with_global_fn_cleanup_same_file_ok.tl|42|-
+with_global_fn_cleanup_mutated_snapshot_ok|run-exit|tests/safety/with_global_fn_cleanup_mutated_snapshot_ok.tl|42|-
+with_global_fn_cleanup_capturing_closure_ok|run-exit|tests/safety/with_global_fn_cleanup_capturing_closure_ok.tl|42|-
+with_global_fn_cleanup_multi_early_exit_ok|run-exit|tests/safety/with_global_fn_cleanup_multi_early_exit_ok.tl|42|-

@@ -6,6 +6,7 @@
 (import stdlib.io)
 (import stdlib.math)
 (import stdlib.str_cat)
+(import stdlib.string)
 
 (define (parse-bits-eq? [text : String] [want : u64]) : bool
   (match (io.float-parse-f64 text)

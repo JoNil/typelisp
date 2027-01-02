@@ -384,17 +384,22 @@
 
 ;: Delete one Windows entry with DeleteFileW, or RemoveDirectoryW when
 ;: `directory?`, retrying transient failures with the shared bounded policy;
-;: 0 on success, else -1 with the last OS error recorded.
+;: 0 on success, else -1 with the last OS error recorded. Store the number of
+;: delete attempts in `attempts-out`.
 (cfg
   windows
   (unsafe
-    (define (fs-windows-delete-entry [path : (Ptr u8)] [directory? : bool]) : i32
+    (define (fs-windows-delete-entry-with-attempts
+      [path : (Ptr u8)]
+      [directory? : bool]
+      [attempts-out : (&mut i64)]) : i32
       (let
         [wide : (__tl_dyn-array u16)
           (unsafe
             (io.windows-extended-path path))]
         [attempt : i64 1]
         [lock-seen? : bool false]
+        (set! (deref attempts-out) 0)
         (when
           (= (array-length wide) 0)
           (io.set-error-code
@@ -405,6 +410,7 @@
             (unsafe
               (ptr-cast (__tl_array-data wide) : (Ptr u16)))]
           (while true
+            (set! (deref attempts-out) attempt)
             (when
               (!=
                 (unsafe
@@ -451,6 +457,19 @@
               (when (or (= code 32) (= code 33)) (set! lock-seen? true))
               (+= attempt 1)))
           (cast -1 : i32))))))
+
+;: Delete one Windows entry without reporting its attempt count.
+(cfg
+  windows
+  (unsafe
+    (define (fs-windows-delete-entry [path : (Ptr u8)] [directory? : bool]) : i32
+      (let
+        [attempts : i64 0]
+        (unsafe
+          (fs-windows-delete-entry-with-attempts
+            path
+            directory?
+            (&mut attempts)))))))
 
 ;: Windows `_unlink` replacement via DeleteFileW with the shared bounded retry.
 (cfg
@@ -4024,10 +4043,22 @@
       (fs-api-test-try-rename "windows source" "")
       "windows empty rename destination is invalid")))
 
+;: Run one Windows delete and return its status and exact attempt count.
 (cfg
   (all test windows)
-  (unsafe
-    (extern (fs-test-win-tick-count) : u64 (:symbol "GetTickCount64") (:safe))))
+  (define (fs-test-windows-delete-status-attempts
+    [path : (& path str)]
+    [directory? : bool]
+    [attempts : (&mut i64)]) : i64
+    (let
+      [path-bytes : (__tl_dyn-array u8) (io.c-string path)]
+      [result : i32
+        (unsafe
+          (fs-windows-delete-entry-with-attempts
+            (io.array-const-ptr path-bytes)
+            directory?
+            attempts))]
+      (status-from-result (cast result : i64)))))
 
 ;: Check the exact requested sleep separately from elapsed time on the host.
 (cfg
@@ -4273,27 +4304,32 @@
           (fs-api-test-try-remove-file-if-exists (& missing))
           "windows missing delete-if-exists succeeds"))
       (let
-        [file-started : u64 (fs-test-win-tick-count)]
-        [file-status : i64 (remove-file-status dir)]
-        [file-elapsed : u64 (- (fs-test-win-tick-count) file-started)]
+        [file-attempts : i64 0]
+        [file-status : i64
+          (fs-test-windows-delete-status-attempts
+            dir
+            false
+            (&mut file-attempts))]
         (fs-test-assert-i64-eq
           file-status
           io.io-status-permission-denied
           "windows remove-file-status on a directory is permission denied")
-        (fs-test-assert-true
-          (and (>= file-elapsed 100) (< file-elapsed 1500))
-          "windows file delete stops retrying a directory at the short cutoff"))
+        (fs-test-assert-i64-eq
+          file-attempts
+          fs-windows-transient-retry-attempts
+          "windows file delete stops retrying a directory after 5 attempts"))
       (let
-        [dir-started : u64 (fs-test-win-tick-count)]
-        [dir-status : i64 (remove-dir-status dir)]
-        [dir-elapsed : u64 (- (fs-test-win-tick-count) dir-started)]
+        [dir-attempts : i64 0]
+        [dir-status : i64
+          (fs-test-windows-delete-status-attempts dir true (&mut dir-attempts))]
         (fs-test-assert-i64-eq
           dir-status
           145
           "windows remove-dir-status on a non-empty directory reports 145")
-        (fs-test-assert-true
-          (>= dir-elapsed 1800)
-          "windows dir delete retries directory-not-empty for at least 1.8 s"))
+        (fs-test-assert-i64-eq
+          dir-attempts
+          fs-windows-delete-persistent-retry-attempts
+          "windows dir delete retries directory-not-empty for 20 attempts"))
       (fs-test-assert-ok-unit
         (fs-api-test-try-remove-file file)
         "cleanup windows status artifact: ")

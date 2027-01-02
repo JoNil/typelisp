@@ -1,5 +1,6 @@
 ;; Arbitrary caller-owned nominal value families (#6842).
 (import stdlib.clone)
+(import stdlib.string)
 (import stdlib.test)
 (import stdlib.hashmap)
 (import tests.hashmap_macro_clone_collision_first as collision_first)
