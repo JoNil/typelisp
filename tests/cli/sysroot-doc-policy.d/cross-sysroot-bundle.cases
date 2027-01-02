@@ -1,0 +1,35 @@
+# A cross-target sysroot built by build-stdlib-sysroot.sh carries the
+# embedded-stdlib TLCI companion flag, so a cross-built program hydrates the
+# prebuilt stdlib and imports its functions (#12569).
+do none
+target -
+opt -
+
+case cross-sysroot-bundle-flags
+hosts linux
+cwd .
+file app.tl
+(import stdlib.string)
+
+(define (main) : i64
+  (let
+    [text : String "  padded  "]
+    (string.string-length (string.trim (& text)))))
+end-file
+file build-sysroot.sh
+set -eu
+sh "$3" "$1" "$2" --target windows-x86_64 --opt-level 0
+end-file
+step build-windows-sysroot
+exec sh build-sysroot.sh "{{compiler}}" "{{dir}}/cross-windows" "{{root}}/scripts/build-stdlib-sysroot.sh"
+step flags
+run inspect sysroot --sysroot "{{dir}}/cross-windows" --target windows-x86_64
+stderr empty
+stdout contains flags: 7
+step cross-app-imports-stdlib
+run compile app.tl --target windows-x86_64 --sysroot "{{dir}}/cross-windows" --opt-level 0 -o "{{dir}}/app.s"
+stderr empty
+in file {{dir}}/app.s
+contains .extern _tl_stdlib_string_stdlib_string_trim
+not-contains .globl _tl_stdlib_string_stdlib_string_trim
+not-contains _tl_stdlib_string_stdlib_string_trim:

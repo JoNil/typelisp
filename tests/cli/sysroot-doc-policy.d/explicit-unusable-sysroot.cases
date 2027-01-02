@@ -1,0 +1,53 @@
+# An explicit --sysroot that names an unusable bundle is an error instead of
+# silently falling back to the source stdlib (#12569).
+do none
+target -
+opt -
+
+case explicit-unusable-sysroot
+cwd .
+file main.tl
+(import stdlib.string)
+
+(define (main) : i64
+  (let
+    [text : String "  padded  "]
+    (string.string-length (string.trim (& text)))))
+end-file
+file setup.sh
+set -eu
+compiler=$1
+out=$2
+missing=$3
+mkdir -p "$out/lib"
+cp -r "$(dirname "$compiler")/lib/." "$out/lib/"
+patched=0
+for f in "$out"/lib/*/stdlib.tli; do
+    [ -f "$f" ] || continue
+    { head -c 8 "$f"; printf '\003\000\000\000'; tail -c +13 "$f"; } > "$f.tmp"
+    mv "$f.tmp" "$f"
+    patched=$((patched + 1))
+done
+[ "$patched" -ge 1 ] || { echo "no stdlib.tli to patch" >&2; exit 1; }
+mkdir -p "$missing"
+end-file
+step setup
+exec sh setup.sh "{{compiler}}" "{{dir}}/bad-flags" "{{dir}}/missing-bundle"
+step check-missing-companion
+run check main.tl --sysroot "{{dir}}/bad-flags"
+exit 1
+stderr contains sysroot:
+stderr contains stdlib.tli
+stderr contains TLCI companion
+step compile-missing-companion
+run compile main.tl --sysroot "{{dir}}/bad-flags" -o "{{dir}}/bad.s"
+exit 1
+stderr contains sysroot:
+stderr contains TLCI companion
+test ! -e "{{dir}}/bad.s"
+step check-missing-bundle
+run check main.tl --sysroot "{{dir}}/missing-bundle"
+exit 1
+stderr contains sysroot:
+stderr contains stdlib.tli
+test ! -e "{{dir}}/bad.s"

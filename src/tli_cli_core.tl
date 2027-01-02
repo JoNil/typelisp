@@ -632,7 +632,14 @@
                   (return (Error error-message)))))
             (when
               (= (bit-and directory.flags tli.tli-has-tlci-companion) 0)
-              (return Inactive))
+              (return
+                (if explicit?
+                  (Error
+                    (str_cat.str-cat
+                      "sysroot: "
+                      bundle-path
+                      ": stdlib TLI bundle has no embedded TLCI companion\n"))
+                  Inactive)))
             (match (hydrate.tli-catalog-open-from-directory
               (tli_codec.TliDirectoryResult.Ok directory)
               cfg-digest)
