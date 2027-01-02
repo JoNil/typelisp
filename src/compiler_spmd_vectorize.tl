@@ -2240,6 +2240,38 @@
             (return true))))))
   false)
 
+;; Whether a loop that asks for its lanes has an access that no gang has seen. The scalar
+;; loop runs one lane after the other, but every lane of such a gang reads before any of
+;; them stores. These ways lead to the scalar loop with lanes that a gang should run:
+;; - the guard in front of the gangs fails, or too few lanes are left for a gang,
+;; - a check in a gang fails, which first puts back what the gang stored,
+;; - a gang meets the way of `takes-one-way!` that it doesn't run, and puts it back, too.
+;; Each of them is safe because the scalar loop gives the lanes what a gang would:
+;; `reorders?` finds no lane that reads what one before it stores, except for the loads
+;; that `hold-elements!` gives the old element. That holds for the accesses that a gang
+;; has logged, and a gang logs nothing in a block that it doesn't run. So such a block
+;; may have no store or call, and no load if anything in the loop stores. The
+;; give-ups of `scalar-first?` are for loops that don't ask for their lanes, and a gang
+;; that decides an `all` or `any` leaves the loop for good.
+(define (skips-access? [g : (& Gangs)]) : bool
+  (let
+    [loads : bool false]
+    [changes : bool false]
+    [skipped : bool false]
+    (when (= g.loop.gang 0) (return false))
+    (for [block (iterator.range 1 (array-length g.loop.blocks))]
+      (for [i (iterator.range 0 (instr-count g block))]
+        (match (instr-at g block i)
+          [(or (Mov _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (BinOp _ _ _ _ _)
+               (UnOp _ _ _ _) (Phi _ _ _) (Word _ _ _ _) (BoundsCheck _ _ _)
+               (Jump _) (Branch _ _ _))
+            unit]
+          [(Load _ _ _) (when (= (array-ref g.ways block) 0) (set! loads true))]
+          [_
+            (set! changes true)
+            (when (= (array-ref g.ways block) 0) (set! skipped true))])))
+    (or skipped (and loads changes))))
+
 ;; --- instructions ----------------------------------------------------------
 (define (ast-op [op : (& ir.CompilerIrBinOp)]) : ast.AstBinOp
   (match op
@@ -4882,6 +4914,9 @@
       (when
         (reorders? (&mut g))
         (return (Unsupported "accesses that a gang would reorder")))
+      (when
+        (skips-access? (& g))
+        (return (Unsupported "accesses in a way that no gang runs")))
       ;; SSE2 stores some of the lanes one by one, which costs more than to run them so.
       ;; The scalar loop can, unless it would read what a lane before has stored.
       (match (& g.loop.backend)
