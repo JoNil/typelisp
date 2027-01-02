@@ -982,6 +982,10 @@
       [out-paths : ast.AstDeclPathList
         (ast.ast-decl-path-list-with-capacity (+ count 1))]
       [current-module : i64 (tltest-empty-name-id)]
+      ;; Copied declarations alias their parsed slots, so written-type and
+      ;; declaration spans still resolve through the wrapped list.
+      [origins : parser.CompilerParseDeclOriginAliasVec
+        (parser.compiler-parse-decl-origin-alias-vec-with-capacity count)]
       (for [index (iterator.range 0 count)]
         (let
           [decl : ast.AstDecl
@@ -1009,6 +1013,14 @@
               (string.copy (& path))
               implicit-module
               provenance))
+          (parser.compiler-parse-decl-origin-alias-vec-push-key-slot!
+            (&mut origins)
+            (ast.ast-decl-list-len (& out-decls))
+            1
+            (parser.compiler-parse-decl-list-storage-key (& decls))
+            (+ decls.offset index)
+            (& decl)
+            false)
           (ast.ast-decl-list-push-from
             (&mut out-decls)
             (& decls.slots)
@@ -1023,6 +1035,9 @@
           (match (& decl)
             [(Module name) (set! current-module name)]
             [_ unit])))
+      (parser.compiler-parse-decl-origin-alias-vec-register!
+        (& out-decls)
+        (& origins))
       (TltestImplicitWrap out-decls out-paths))))
 
 (define (tltest-test-name-selected?
