@@ -146,6 +146,10 @@
   (physical String)
   (logical String))
 
+(defstruct TltestImplicitWrap
+  (decls ast.AstDeclList)
+  (paths ast.AstDeclPathList))
+
 (defenum ResultTestPackageTotals
   (:must-use)
   (Ok i64 i64)
@@ -937,6 +941,105 @@
       (string.eq (& target.physical) (& normalized))
       (string.eq (& target.logical) (& normalized)))))
 
+;; The implicit dotted module of a moduleless package source file. Virtual
+;; lint/test sources and files outside a package have no package identity and
+;; keep the root module.
+(define (tltest-implicit-module-id [path : (& path str)])
+  (:cold) : i64
+  (if (or
+    (= (string.string-length path) 0)
+    (not
+      (match (fs.try-file-kind path)
+        [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
+        [_ false])))
+    (tltest-empty-name-id)
+    (match (compiler_load.compiler-load-source-package-dir
+      (& compiler_load.compiler-load-active-session-state)
+      path)
+      [(compiler_load.CompilerLoadSomePath package-dir)
+        (compiler_load.compiler-load-source-name-id
+          (& compiler_load.compiler-load-active-session-state)
+          path
+          (& package-dir))]
+      [_ (tltest-empty-name-id)])))
+
+;; Give a moduleless source its implicit dotted module before macro discovery
+;; expands its declarations. The loader inserts such a marker for imported
+;; moduleless files; entry files get it here so macros, declarations and
+;; inline tests agree on one module identity.
+(define (tltest-wrap-implicit-module
+  [target : (& TltestOwnedTestTarget)]
+  [decls : ast.AstDeclList]
+  [paths : ast.AstDeclPathList]
+  [implicit-module : i64])
+  (:cold) : TltestImplicitWrap
+  (if (= implicit-module (tltest-empty-name-id))
+    (TltestImplicitWrap decls paths)
+    (let
+      [count : i64 (ast.ast-decl-list-len (& decls))]
+      [out-decls : ast.AstDeclList
+        (ast.ast-decl-list-with-capacity (+ count 1))]
+      [out-paths : ast.AstDeclPathList
+        (ast.ast-decl-path-list-with-capacity (+ count 1))]
+      [current-module : i64 (tltest-empty-name-id)]
+      ;; Copied declarations alias their parsed slots, so written-type and
+      ;; declaration spans still resolve through the wrapped list.
+      [origins : parser.CompilerParseDeclOriginAliasVec
+        (parser.compiler-parse-decl-origin-alias-vec-with-capacity count)]
+      (for [index (iterator.range 0 count)]
+        (let
+          [decl : ast.AstDecl
+            (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))]
+          [path : String (ast.ast-decl-path-list-get (& paths) index "")]
+          [owner : i64
+            (ast.ast-decl-path-list-owner-id (& paths) index current-module)]
+          [provenance : i64
+            (ast.ast-decl-path-list-provenance-id (& paths) index owner)]
+          [is-module : bool
+            (match decl
+              [(Module _) true]
+              [_ false])]
+          (when
+            (and
+              (= current-module (tltest-empty-name-id))
+              (not is-module)
+              (tltest-owned-test-path? target (& path)))
+            (set! current-module implicit-module)
+            (ast.ast-decl-list-push
+              (&mut out-decls)
+              (ast.ast-decl-module-id implicit-module))
+            (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+              (&mut out-paths)
+              (string.copy (& path))
+              implicit-module
+              provenance))
+          (parser.compiler-parse-decl-origin-alias-vec-push-key-slot!
+            (&mut origins)
+            (ast.ast-decl-list-len (& out-decls))
+            1
+            (parser.compiler-parse-decl-list-storage-key (& decls))
+            (+ decls.offset index)
+            (& decl)
+            false)
+          (ast.ast-decl-list-push-from
+            (&mut out-decls)
+            (& decls.slots)
+            (+ decls.offset index))
+          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+            (&mut out-paths)
+            path
+            (if (and (not is-module) (!= current-module (tltest-empty-name-id)))
+              current-module
+              owner)
+            provenance)
+          (match (& decl)
+            [(Module name) (set! current-module name)]
+            [_ unit])))
+      (parser.compiler-parse-decl-origin-alias-vec-register!
+        (& out-decls)
+        (& origins))
+      (TltestImplicitWrap out-decls out-paths))))
+
 (define (tltest-test-name-selected?
   [name : String]
   [invocation : (& TestInvocation)])
@@ -1040,6 +1143,7 @@
   [combined? : bool]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
+  [implicit-module : i64]
   [invocation : (& TestInvocation)])
   (:cold) : InlineCombinedCollect
   (let
@@ -1081,6 +1185,20 @@
                   (and
                     (>= file-index 0)
                     (tltest-test-name-selected? (ci.intern-str name) invocation))
+                  (when
+                    (and
+                      (= current-module (tltest-empty-name-id))
+                      (!= implicit-module (tltest-empty-name-id))
+                      (>= file-index 0))
+                    (set! current-module implicit-module)
+                    (ast.ast-decl-list-push
+                      (&mut runtime-decls)
+                      (ast.ast-decl-module-id implicit-module))
+                    (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                      (&mut runtime-paths)
+                      (string.copy (& path))
+                      implicit-module
+                      provenance))
                   (let
                     [private-name : String
                       (str_cat.str-cat
@@ -1110,6 +1228,25 @@
             [_ true])]
         (when
           keep?
+          (when
+            (and
+              (= current-module (tltest-empty-name-id))
+              (!= implicit-module (tltest-empty-name-id))
+              (not combined?)
+              (not
+                (match (ast.ast-decl-list-ref-borrowed decls index)
+                  [(Module _) true]
+                  [_ false]))
+              (tltest-owned-test-path? target (& path)))
+            (set! current-module implicit-module)
+            (ast.ast-decl-list-push
+              (&mut runtime-decls)
+              (ast.ast-decl-module-id implicit-module))
+            (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+              (&mut runtime-paths)
+              (string.copy (& path))
+              implicit-module
+              provenance))
           (parser.compiler-parse-decl-origin-alias-vec-push-key-slot!
             (&mut origins)
             (ast.ast-decl-list-len (& runtime-decls))
@@ -1125,7 +1262,14 @@
           (ast.ast-decl-path-list-push-with-owner-and-provenance-id
             (&mut runtime-paths)
             path
-            owner
+            (if (and
+              (!= current-module (tltest-empty-name-id))
+              (not
+                (match (ast.ast-decl-list-ref-borrowed decls index)
+                  [(Module _) true]
+                  [_ false])))
+              current-module
+              (ast.ast-decl-path-list-owner-id paths index current-module))
             provenance))))
     (parser.compiler-parse-decl-origin-alias-vec-register!
       (& runtime-decls)
@@ -1136,6 +1280,7 @@
   [target : (& TltestOwnedTestTarget)]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
+  [implicit-module : i64]
   [invocation : (& TestInvocation)])
   (:cold) : InlineCollect
   (match (tltest-collect-targets
@@ -1145,6 +1290,7 @@
     false
     decls
     paths
+    implicit-module
     invocation)
     [(CombinedCollect runtime-decls runtime-paths tests _)
       (tltest-shuffle-tests! (&mut tests) invocation)
@@ -1159,7 +1305,12 @@
   (:cold) : InlineCollect
   (let
     [target : TltestOwnedTestTarget (tltest-owned-test-target source roots)]
-    (tltest-collect-file-target (& target) decls paths invocation)))
+    (tltest-collect-file-target
+      (& target)
+      decls
+      paths
+      cbi.compiler-builtin-id-fix-empty
+      invocation)))
 
 (define (tltest-list-line [test : (& InlineTest)])
   (:cold) : String
@@ -2779,9 +2930,15 @@
   [target : (& TltestOwnedTestTarget)]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
+  [implicit-module : i64]
   [invocation : (& TestInvocation)])
   (:cold) : InlineHarness
-  (match (tltest-collect-file-target target decls paths invocation)
+  (match (tltest-collect-file-target
+    target
+    decls
+    paths
+    implicit-module
+    invocation)
     [(Collect runtime-decls runtime-paths tests)
       (let
         [count : i64 (array-length tests)]
@@ -2806,7 +2963,13 @@
   (:cold) : InlineHarness
   (let
     [target : TltestOwnedTestTarget (tltest-owned-test-target source roots)]
-    (tltest-build-file-harness-target source (& target) decls paths invocation)))
+    (tltest-build-file-harness-target
+      source
+      (& target)
+      decls
+      paths
+      cbi.compiler-builtin-id-fix-empty
+      invocation)))
 
 ;; Standalone tltest runs serially. Keep the active-session capture at this
 ;; outer adapter; every reachability predicate below it receives and validates
@@ -2827,10 +2990,12 @@
       (tltest-owned-test-target
         source
         (& (compiler_load.compiler-load-session-stdlib-roots-snapshot)))]
+    [implicit-module : i64 (tltest-implicit-module-id source)]
     (match (tltest-collect-file-target
       (& target)
       (& decls)
       (& paths)
+      implicit-module
       (&
         (tltest-invocation-with-paths
           (compiler_load.compiler-load-active-invocation-paths))))
@@ -2886,10 +3051,14 @@
       (compiler_load.compiler-load-dirname (& diagnostic-source.physical-path))]
     [owned-target : TltestOwnedTestTarget
       (tltest-owned-test-target source roots)]
+    [implicit-module : i64
+      (tltest-implicit-module-id (& diagnostic-source.physical-path))]
+    [wrapped : TltestImplicitWrap
+      (tltest-wrap-implicit-module (& owned-target) decls paths implicit-module)]
     (match (tltest-expand-source-for-discovery
       (& owned-target)
-      decls
-      paths
+      wrapped.decls
+      wrapped.paths
       roots
       (& source-root)
       cfgs)
@@ -2913,6 +3082,7 @@
             (& owned-target)
             (& expanded-decls)
             (& expanded-paths)
+            implicit-module
             invocation)
             [(Collect runtime-decls runtime-paths tests)
               (let
@@ -7157,10 +7327,14 @@
   (let
     [owned-target : TltestOwnedTestTarget
       (tltest-owned-test-target (& source) (& roots))]
+    [implicit-module : i64
+      (tltest-implicit-module-id (& diagnostic-source.physical-path))]
+    [wrapped : TltestImplicitWrap
+      (tltest-wrap-implicit-module (& owned-target) decls paths implicit-module)]
     (match (tltest-expand-source-for-discovery
       (& owned-target)
-      decls
-      paths
+      wrapped.decls
+      wrapped.paths
       (& roots)
       (&
         (compiler_load.compiler-load-dirname
@@ -7181,6 +7355,7 @@
             (& owned-target)
             (& expanded-decls)
             (& expanded-paths)
+            implicit-module
             invocation)
             [(Harness program harness-paths count tests)
               (when
@@ -7980,10 +8155,13 @@
       (tltest-diagnostic-source (string.copy (& source)) (& decls) (& paths))]
     [owned-target : TltestOwnedTestTarget
       (tltest-owned-test-target (& source) (& roots))]
+    [implicit-module : i64 (tltest-implicit-module-id (& source))]
+    [wrapped : TltestImplicitWrap
+      (tltest-wrap-implicit-module (& owned-target) decls paths implicit-module)]
     (match (tltest-expand-source-for-discovery
       (& owned-target)
-      decls
-      paths
+      wrapped.decls
+      wrapped.paths
       (& roots)
       (& (compiler_load.compiler-load-dirname (& source)))
       (tltest-cfgs backend-target invocation))
@@ -8002,6 +8180,7 @@
             (& owned-target)
             (& expanded-decls)
             (& expanded-paths)
+            implicit-module
             invocation)
             [(Harness program harness-paths count tests)
               (when
@@ -9106,6 +9285,7 @@
                         true
                         (& expanded-decls)
                         (& expanded-paths)
+                        cbi.compiler-builtin-id-fix-empty
                         invocation)
                         [(CombinedCollect
                             runtime-decls

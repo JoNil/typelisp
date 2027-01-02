@@ -83212,7 +83212,13 @@
                                             "function"
                                             logical-name))
                                         (when
-                                          (lower-provider-root? function-symbol)
+                                          (and
+                                            (lower-provider-root?
+                                              function-symbol)
+                                            (match (ast.ast-fn-metadata-export
+                                              (& metadata))
+                                              [(No) true]
+                                              [_ false]))
                                           (lower-push-provided-extern!
                                             (&mut cur-externs)
                                             function-symbol

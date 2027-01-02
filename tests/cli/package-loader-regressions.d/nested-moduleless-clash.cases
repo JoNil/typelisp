@@ -1,0 +1,78 @@
+# Moduleless nested files of a dependency and its consumer share
+# `src.nested.helper`; both import orders reject them with E0305 naming both
+# files through TLI builds/runs and source forced checks/expansions (#11483).
+do none
+target -
+opt -
+
+case package-nested-moduleless-clash
+each dep-first root-first
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/nested/helper.tl
+(define (v) : i64 2)
+end-file
+file dep/src/lib.tl
+(import src.nested.helper as h)
+(define (answer) : i64 (h.v))
+end-file
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/{{each}}.tl") (dependencies (dep "../dep")))
+end-file
+file app/src/nested/helper.tl
+(define (v) : i64 3)
+end-file
+file app/src/dep-first.tl
+(import dep.src.lib as d)
+(import src.nested.helper as mine)
+(define (main) : i64 (+ (* 10 (d.answer)) (mine.v)))
+end-file
+file app/src/root-first.tl
+(import src.nested.helper as mine)
+(import dep.src.lib as d)
+(define (main) : i64 (+ (* 10 (d.answer)) (mine.v)))
+end-file
+cwd {{dir}}
+step check
+run check --manifest-path app/typelisp.pkg --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'src.nested.helper' two sources
+stderr match dep[/\\]src[/\\]nested[/\\]helper[.]tl
+stderr match app[/\\]src[/\\]nested[/\\]helper[.]tl
+step check-source
+run check --manifest-path app/typelisp.pkg --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'src.nested.helper' two sources
+stderr match dep[/\\]src[/\\]nested[/\\]helper[.]tl
+stderr match app[/\\]src[/\\]nested[/\\]helper[.]tl
+step build-tli
+run build --manifest-path app/typelisp.pkg --stdlib-root "{{root}}/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'src.nested.helper' two sources
+stderr match dep[/\\]src[/\\]nested[/\\]helper[.]tl
+stderr match app[/\\]src[/\\]nested[/\\]helper[.]tl
+step run-tli
+run run --manifest-path app/typelisp.pkg --stdlib-root "{{root}}/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'src.nested.helper' two sources
+stderr match dep[/\\]src[/\\]nested[/\\]helper[.]tl
+stderr match app[/\\]src[/\\]nested[/\\]helper[.]tl
+step test-tli
+run test --check --manifest-path app/typelisp.pkg --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'src.nested.helper' two sources
+stderr match dep[/\\]src[/\\]nested[/\\]helper[.]tl
+stderr match app[/\\]src[/\\]nested[/\\]helper[.]tl
+step expand-forced-source
+run expand --manifest-path app/typelisp.pkg --dependency-macros-from-source --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'src.nested.helper' two sources
+stderr match dep[/\\]src[/\\]nested[/\\]helper[.]tl
+stderr match app[/\\]src[/\\]nested[/\\]helper[.]tl
+step expand-tli
+run expand --manifest-path app/typelisp.pkg --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'src.nested.helper' two sources
+stderr match dep[/\\]src[/\\]nested[/\\]helper[.]tl
+stderr match app[/\\]src[/\\]nested[/\\]helper[.]tl

@@ -1,0 +1,57 @@
+# Manifest lint with an explicit --stdlib-root when the working directory holds
+# a stdlib/ directory: the named root supplies stdlib while an unnamed cwd copy
+# does not (#12295).
+do none
+target -
+opt -
+
+case package-lint-explicit-stdlib-root
+file pkg-lint/typelisp.pkg
+(package
+  (name "tiny")
+  (version "0.1.0")
+  (kind "staticlib")
+  (entry "lib.tl")
+  (lint (rule redundant-begin deny)))
+end-file
+file pkg-lint/lib.tl
+(import stdlib.string)
+(define (answer) : i64 42)
+end-file
+file pkg-nolint/typelisp.pkg
+(package (name "tiny_plain") (version "0.1.0") (kind "staticlib") (entry "lib.tl"))
+end-file
+file pkg-nolint/lib.tl
+(import stdlib.string)
+(define (answer) : i64 42)
+end-file
+file bad/stdlib/string.tl
+(
+end-file
+sh mkdir -p "{{dir}}/work/other" "{{dir}}/clean"
+sh cp -R "{{root}}/stdlib" "{{dir}}/work/stdlib"
+sh cp -R "{{root}}/stdlib" "{{dir}}/work/other/stdlib"
+cwd {{dir}}/work
+step lint-cwd-with-stdlib
+run build --manifest-path "{{dir}}/pkg-lint/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/work/other/stdlib" --opt-level 0
+exit 0
+step nolint-cwd-with-stdlib
+run build --manifest-path "{{dir}}/pkg-nolint/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/work/other/stdlib" --opt-level 0
+exit 0
+step explicit-root-over-cwd
+run build --manifest-path "{{dir}}/pkg-lint/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/bad/stdlib" --opt-level 0
+exit 1
+stderr match bad[/\\]stdlib[/\\]string[.]tl
+step explicit-cwd-stdlib-root
+run build --manifest-path "{{dir}}/pkg-lint/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/work/stdlib" --opt-level 0
+exit 0
+cwd {{dir}}/clean
+step lint-cwd-without-stdlib
+run build --manifest-path "{{dir}}/pkg-lint/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/work/other/stdlib" --opt-level 0
+exit 0
+step nolint-cwd-without-stdlib
+run build --manifest-path "{{dir}}/pkg-nolint/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/work/other/stdlib" --opt-level 0
+exit 0
+step explicit-cwd-root-from-clean
+run build --manifest-path "{{dir}}/pkg-lint/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/work/other/stdlib" --opt-level 0
+exit 0

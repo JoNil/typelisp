@@ -1,0 +1,124 @@
+# A dependency archive links the source runtime-prelude helpers its functions
+# call, both bare string-concat and its sibling C-ABI exports (#12949).
+do none
+target -
+opt -
+
+case package-provider-string-concat
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string)
+
+(define (c2) : String (string-concat "a" "b"))
+(define (c3) : String (string-concat "a" (string-concat "b" "c")))
+(define (c4) : String (string-concat "a" (string-concat "b" (string-concat "c" "d"))))
+(define (c5) : String (string-concat "a" (string-concat "b" (string-concat "c" (string-concat "d" "e")))))
+(define (text) : String (string-concat "a" "b"))
+(define (sliced [s : (& text str)]) : i64 (string.string-length (string.substring-view s 0 1)))
+(define (answer) : i64 42)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (if (and
+      (= (string.string-length (& (dep.c2))) 2)
+      (and
+        (= (string.string-length (& (dep.c3))) 3)
+        (and
+          (= (string.string-length (& (dep.c4))) 4)
+          (and
+            (= (string.string-length (& (dep.c5))) 5)
+            (and (string.eq (& (dep.text)) "ab") (= (dep.sliced "abc") 1))))))
+    (dep.answer)
+    1))
+end-file
+cwd {{dir}}
+step prebuilt
+run run --manifest-path app/typelisp.pkg --opt-level 0
+exit 42
+step source-o0
+run run --manifest-path app/typelisp.pkg --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 0
+exit 42
+step source-o1
+run run --manifest-path app/typelisp.pkg --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 1
+exit 42
+
+case package-provider-runtime-exports
+hosts linux
+file dep/typelisp.pkg
+(package (name "dep17") (version "1") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string)
+
+(unsafe (extern (tl_string_concat [a : (Ptr u8)] [a-len : i64] [b : (Ptr u8)] [b-len : i64]) : String))
+(unsafe (extern (tl_string_concat3 [a : (Ptr u8)] [a-len : i64] [b : (Ptr u8)] [b-len : i64] [c : (Ptr u8)] [c-len : i64]) : String))
+(unsafe (extern (tl_string_concat4 [a : (Ptr u8)] [a-len : i64] [b : (Ptr u8)] [b-len : i64] [c : (Ptr u8)] [c-len : i64] [d : (Ptr u8)] [d-len : i64]) : String))
+(unsafe (extern (tl_string_concat5 [a : (Ptr u8)] [a-len : i64] [b : (Ptr u8)] [b-len : i64] [c : (Ptr u8)] [c-len : i64] [d : (Ptr u8)] [d-len : i64] [e : (Ptr u8)] [e-len : i64]) : String))
+(unsafe (extern (tl_int_to_string [value : i64]) : String))
+(unsafe (extern (tl_substring [src : (Ptr u8)] [start : i64] [len : i64]) : String))
+(unsafe (extern (tl_str_view [text : (& text str)] [start : i64] [len : i64]) : (Ptr u8)))
+(unsafe (extern (tl_atomic_i64_load_ptr [ptr : (Ptr i64)]) : i64))
+(unsafe (extern (tl_atomic_i64_store_ptr [ptr : (MutPtr i64)] [value : i64]) : unit))
+(unsafe (extern (tl_atomic_i64_add_ptr [ptr : (MutPtr i64)] [delta : i64]) : unit))
+(unsafe (extern (tl_atomic_i64_fetch_add_ptr [ptr : (MutPtr i64)] [delta : i64]) : i64))
+(unsafe (extern (tl_atomic_i64_cas_ptr [ptr : (MutPtr i64)] [expected : i64] [new-value : i64]) : i64))
+(unsafe (extern (tl_atomic_i32_load_ptr [ptr : (Ptr i32)]) : i32))
+(unsafe (extern (tl_atomic_i32_store_ptr [ptr : (MutPtr i32)] [value : i32]) : unit))
+(unsafe (extern (tl_atomic_i32_add_ptr [ptr : (MutPtr i32)] [delta : i32]) : unit))
+(unsafe (extern (tl_atomic_i32_fetch_add_ptr [ptr : (MutPtr i32)] [delta : i32]) : i32))
+(unsafe (extern (tl_atomic_i32_cas_ptr [ptr : (MutPtr i32)] [expected : i32] [new-value : i32]) : i32))
+
+(define (text) : String (string-concat "a" "b"))
+(unsafe
+  (define (probe-concat2) : String
+    (unsafe (tl_string_concat (ptr-null : (Ptr u8)) 0 (ptr-null : (Ptr u8)) 0))))
+(unsafe
+  (define (probe-concat3) : String
+    (unsafe (tl_string_concat3 (ptr-null : (Ptr u8)) 0 (ptr-null : (Ptr u8)) 0 (ptr-null : (Ptr u8)) 0))))
+(unsafe
+  (define (probe-concat4) : String
+    (unsafe (tl_string_concat4 (ptr-null : (Ptr u8)) 0 (ptr-null : (Ptr u8)) 0 (ptr-null : (Ptr u8)) 0 (ptr-null : (Ptr u8)) 0))))
+(unsafe
+  (define (probe-concat5) : String
+    (unsafe (tl_string_concat5 (ptr-null : (Ptr u8)) 0 (ptr-null : (Ptr u8)) 0 (ptr-null : (Ptr u8)) 0 (ptr-null : (Ptr u8)) 0 (ptr-null : (Ptr u8)) 0))))
+(unsafe (define (probe-int-to-string) : String (unsafe (tl_int_to_string 0))))
+(unsafe (define (probe-substring) : String (unsafe (tl_substring (ptr-null : (Ptr u8)) 0 0))))
+(unsafe (define (probe-str-view) : (Ptr u8) (unsafe (tl_str_view "" 0 0))))
+(unsafe (define (probe-i64-load) : i64 (unsafe (tl_atomic_i64_load_ptr (ptr-null : (Ptr i64))))))
+(unsafe (define (probe-i64-store) : unit (unsafe (tl_atomic_i64_store_ptr (ptr-null : (MutPtr i64)) 0))))
+(unsafe (define (probe-i64-add) : unit (unsafe (tl_atomic_i64_add_ptr (ptr-null : (MutPtr i64)) 0))))
+(unsafe (define (probe-i64-fetch-add) : i64 (unsafe (tl_atomic_i64_fetch_add_ptr (ptr-null : (MutPtr i64)) 0))))
+(unsafe (define (probe-i64-cas) : i64 (unsafe (tl_atomic_i64_cas_ptr (ptr-null : (MutPtr i64)) 0 0))))
+(unsafe (define (probe-i32-load) : i32 (unsafe (tl_atomic_i32_load_ptr (ptr-null : (Ptr i32))))))
+(unsafe (define (probe-i32-store) : unit (unsafe (tl_atomic_i32_store_ptr (ptr-null : (MutPtr i32)) (cast 0 : i32)))))
+(unsafe (define (probe-i32-add) : unit (unsafe (tl_atomic_i32_add_ptr (ptr-null : (MutPtr i32)) (cast 0 : i32)))))
+(unsafe (define (probe-i32-fetch-add) : i32 (unsafe (tl_atomic_i32_fetch_add_ptr (ptr-null : (MutPtr i32)) (cast 0 : i32)))))
+(unsafe (define (probe-i32-cas) : i32 (unsafe (tl_atomic_i32_cas_ptr (ptr-null : (MutPtr i32)) (cast 0 : i32) (cast 0 : i32)))))
+
+(define (answer) : i64 42)
+end-file
+file app/typelisp.pkg
+(package (name "app17") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (if (string.eq (& (dep.text)) "ab") (dep.answer) 1))
+end-file
+cwd {{dir}}
+step source-o0
+run run --manifest-path app/typelisp.pkg --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 0
+exit 42
+step source-o1
+run run --manifest-path app/typelisp.pkg --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 1
+exit 42
