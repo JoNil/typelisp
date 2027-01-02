@@ -41,15 +41,6 @@
       (unsafe
         (__tl_array-data items)))))
 
-;: Allocate the corresponding initialized canonical-key table.
-(unsafe
-  (define (format-writer-registry-make-key-table) : (MutPtr String)
-    (let
-      [items : (__tl_dyn-array String)
-        (__tl_make-array String format-writer-registry-capacity)]
-      (unsafe
-        (__tl_array-data items)))))
-
 ;: Registry state: 0 is free, 1 is active, 2 is leased by one callback, 3 is
 ;: permanently exhausted after the generation bound is reached, and 4 is a
 ;: leased slot whose owner is waiting to unregister it.
@@ -67,10 +58,15 @@
   (unsafe
     (format-writer-registry-make-i64-table)))
 
-;: Canonical nominal writer key for each active registry slot.
-(define format-writer-registry-keys : (MutPtr String)
+;: Canonical nominal writer key data pointers for each active registry slot.
+(define format-writer-registry-key-ptrs : (MutPtr i64)
   (unsafe
-    (format-writer-registry-make-key-table)))
+    (format-writer-registry-make-i64-table)))
+
+;: Canonical nominal writer key byte lengths for each active registry slot.
+(define format-writer-registry-key-lens : (MutPtr i64)
+  (unsafe
+    (format-writer-registry-make-i64-table)))
 
 ;: Slot at which the next bounded registration scan begins.
 (define format-writer-registry-next : i64
@@ -95,18 +91,81 @@
     (unsafe
       (ptr-write! (ptr-offset items index) value))))
 
-;: Read one canonical writer key. Callers own the lock and bounds proof.
+;: Compare one registered canonical writer key against `expected`.
+;: Callers own the lock and bounds proof; `slot` must be active.
 (unsafe
-  (define (format-writer-registry-key-ref [index : i64]) : String
-    (unsafe
-      (ptr-read
-        (ptr-cast (ptr-offset format-writer-registry-keys index) : (Ptr String))))))
+  (define (format-writer-registry-key-eq?
+    [slot : i64]
+    [expected : (& expected str)]) : bool
+    (let
+      [len : i64
+        (unsafe
+          (format-writer-registry-i64-ref format-writer-registry-key-lens slot))]
+      [exp-len : i64 (string.string-length expected)]
+      (if (!= len exp-len)
+        false
+        (if (= len 0)
+          true
+          (let
+            [ptr : i64
+              (unsafe
+                (format-writer-registry-i64-ref
+                  format-writer-registry-key-ptrs
+                  slot))]
+            (if (= ptr 0)
+              false
+              (let
+                [reg-data : (Ptr u8)
+                  (unsafe
+                    (int->ptr (cast ptr : u64) : (Ptr u8)))]
+                [exp-data : (Ptr u8)
+                  (unsafe
+                    (string-data expected))]
+                [i : i64 0]
+                [same : bool true]
+                (while (if same
+                  (< i len)
+                  false)
+                  (if (!=
+                    (unsafe
+                      (ptr-read (ptr-offset reg-data i)))
+                    (unsafe
+                      (ptr-read (ptr-offset exp-data i))))
+                    (set! same false)
+                    unit)
+                  (set! i (+ i 1)))
+                same))))))))
 
-;: Write one canonical writer key. Callers own the lock and bounds proof.
+;: Write one canonical writer key span. Callers own the lock and bounds proof.
 (unsafe
-  (define (format-writer-registry-key-set! [index : i64] [value : String]) : unit
+  (define (format-writer-registry-key-set!
+    [index : i64]
+    [value : (& value str)]) : unit
+    (let
+      [len : i64 (string.string-length value)]
+      [ptr : i64
+        (if (= len 0)
+          0
+          (unsafe
+            (cast (ptr->int (string-data value)) : i64)))]
+      (unsafe
+        (format-writer-registry-i64-set!
+          format-writer-registry-key-ptrs
+          index
+          ptr))
+      (unsafe
+        (format-writer-registry-i64-set!
+          format-writer-registry-key-lens
+          index
+          len)))))
+
+;: Clear one canonical writer key span. Callers own the lock and bounds proof.
+(unsafe
+  (define (format-writer-registry-key-clear! [index : i64]) : unit
     (unsafe
-      (ptr-write! (ptr-offset format-writer-registry-keys index) value))))
+      (format-writer-registry-i64-set! format-writer-registry-key-ptrs index 0))
+    (unsafe
+      (format-writer-registry-i64-set! format-writer-registry-key-lens index 0))))
 
 ;: Runtime abort entry used when every bounded registry slot is active.
 (unsafe
@@ -216,7 +275,7 @@
                   slot
                   address))
               (unsafe
-                (format-writer-registry-key-set! slot writer-key))
+                (format-writer-registry-key-set! slot (& writer-key)))
               (unsafe
                 (format-writer-registry-i64-set!
                   format-writer-registry-states
@@ -245,9 +304,6 @@
         (let
           [slot : i64 (% token format-writer-registry-capacity)]
           [generation : i64 (/ token format-writer-registry-capacity)]
-          [registered-key : String
-            (unsafe
-              (format-writer-registry-key-ref slot))]
           (when
             (and
               (> generation 0)
@@ -264,7 +320,8 @@
                     format-writer-registry-generations
                     slot))
                 generation)
-              (string.eq (& registered-key) expected-key))
+              (unsafe
+                (format-writer-registry-key-eq? slot expected-key)))
             (set!
               address
               (unsafe
@@ -312,6 +369,8 @@
                 1))
             (if (= state 4)
               (begin
+                (unsafe
+                  (format-writer-registry-key-clear! slot))
                 (unsafe
                   (format-writer-registry-i64-set!
                     format-writer-registry-addresses

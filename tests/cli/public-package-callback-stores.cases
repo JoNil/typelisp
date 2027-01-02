@@ -140,11 +140,10 @@ file m-file-chunk/src/lib.tl
 (import stdlib.arena)
 (import stdlib.io)
 (import stdlib.string)
-(define file : io.FileHandle
-  (match (io.file-open "/proc/self/exe" (OpenRead))
-    [(OkIoFile handle) handle]
-    [(ErrIoFile _) (io.panic "open")]))
-(define (store [n : i64]) : i64 (match (io.file-read-chunk (& file) 16) [(OkIoRead _) unit] [(ErrIoRead _) unit]) n)
+(define file : i64
+  (let [token (unsafe (io.file-open-status "/proc/self/exe" 0))]
+    (if (< token 0) (io.panic "open") token)))
+(define (store [n : i64]) : i64 (unsafe (io.file-read-chunk-status file 16)) n)
 (define (make) : (-> i64 i64) store)
 end-file
 file file-chunk/typelisp.pkg
@@ -323,7 +322,7 @@ exit 42
 step own-pointer
 run build --manifest-path "{{dir}}/own-pointer/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
 exit nonzero
-stderr contains `store` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains cannot pass `store` to `set-hook!`: the function may be called inside an arena scope, and `store` may store an allocation of that arena where it would outlive it (via store)
 
 case second-stdlib-root-stores
 sh if [ "{{each}}" = source ]; then CCV_route=" --no-prebuilt-stdlib"; else CCV_route=; fi

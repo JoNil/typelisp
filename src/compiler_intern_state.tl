@@ -6,6 +6,8 @@
 (import compiler_abort as abort)
 (import compiler_intern as ci)
 (import compiler_builtin_ids as cbi)
+(import stdlib.arena)
+(import stdlib.string)
 
 (defstruct InternStructuralKey
   (value i64))
@@ -646,14 +648,17 @@
         [index : i64 (- (bit-and raw (ci.intern-structural-key-index-mask)) 1)]
         [persistent : String
           (ci.intern-persistent-copy-in-arena persistent-arena name)]
-        [stored : String
-          (ci.intern-persistent-copy-in-arena persistent-arena (& persistent))]
-        (unsafe
-          (ptr-write!
-            (ptr-offset
-              (int->ptr rendered-names-address : (MutPtr String))
-              index)
-            stored))
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle persistent-arena))
+          (let
+            [stored : String (string.copy (& persistent))]
+            (unsafe
+              (ptr-write!
+                (ptr-offset
+                  (int->ptr rendered-names-address : (MutPtr String))
+                  index)
+                stored))))
         persistent))))
 
 ;; Classification-only paths should not materialize all four record lanes.

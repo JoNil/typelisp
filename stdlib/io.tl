@@ -2921,19 +2921,35 @@
           (not (io_core.io-file-acquire! handle.token))
           (return (ErrIoRead (IoUnsupported (file-read-unsupported-message)))))
         (let
-          [status : i64 (file-read-chunk-locked-status raw count)]
+          [mode : i64 (io_core.io-file-i64-ref (io_core.io-file-modes-ptr) raw)]
           [result : ResultIoRead
             (cond
-              [(= status io-status-ok)
+              [(!= mode 0)
+                (ErrIoRead (IoUnsupported (file-read-unsupported-message)))]
+              [(= count 0)
                 (OkIoRead
                   (FileRead
-                    (io_core.io-file-byte-buf-ref
-                      (io_core.io-file-last-bytes-ptr)
-                      raw)
+                    (byte_buf.new)
                     (io_core.io-file-bool-ref (io_core.io-file-eofs-ptr) raw)))]
-              [(= status io-status-unsupported)
-                (ErrIoRead (IoUnsupported (file-read-unsupported-message)))]
-              [else (ErrIoRead (error-from-label "file-read-chunk" status))])]
+              [else
+                (let
+                  [buf : (__tl_dyn-array u8) (__tl_make-array u8 count)]
+                  [fd : i64
+                    (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) raw)]
+                  [read-count : i64 (platform-read fd (array-ptr buf) count)]
+                  (if (< read-count 0)
+                    (ErrIoRead
+                      (error-from-label "file-read-chunk" (last-error-code)))
+                    (let
+                      [eof : bool (= read-count 0)]
+                      (io_core.io-file-bool-set!
+                        (io_core.io-file-eofs-ptr)
+                        raw
+                        eof)
+                      (OkIoRead
+                        (FileRead
+                          (byte_buf.from-array-prefix buf read-count)
+                          eof)))))])]
           (io_core.io-file-set-state! raw io_core.io-file-open)
           result)))))
 

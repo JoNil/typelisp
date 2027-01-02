@@ -329,10 +329,12 @@
   (:opaque)
   (buffer byte_buf.ByteBuf))
 
-;: A free slot contains one exclusive owner. Moving it out leaves an empty slot.
+;: A free slot contains one exclusive owner. Permanent slots live in
+;: `transfer-directory.home` and `free` tracks idle slot indices.
 (defstruct TransferStack
   (:opaque)
   (slots (__tl_dyn-array Transfer))
+  (free (__tl_dyn-array i64))
   (count i64)
   (issued i64))
 
@@ -377,11 +379,13 @@
 
 ;: Construct a seeded stack in the active bank arena.
 (define (seed-transfers [capacity : i64]) : TransferStack
-  (TransferStack
-    (__tl_make-array
-      (Transfer (byte_buf.from-array (__tl_make-array u8 capacity))))
-    1
-    1))
+  (let
+    [slots
+      (__tl_make-array
+        (Transfer (byte_buf.from-array (__tl_make-array u8 capacity))))]
+    [free (__tl_make-array i64 transfer-limit)]
+    (set! (array-ref free 0) 0)
+    (TransferStack slots free 1 1)))
 
 ;: Seed the permanent arena once. Only storage allocated inside it supplies the handle.
 (define (transfer-pool) : TransferPool
@@ -422,7 +426,7 @@
 
 ;: A buffer can be unavailable while all issued originals are held or replaced.
 (defenum TransferCheckout
-  (Issued Transfer)
+  (Issued Transfer i64)
   (NoTransfer))
 
 ;: Reuse an idle owner first. Charge new allocations against the lifetime cap.
@@ -430,16 +434,25 @@
   (cond
     [(> stack.count 0)
       (set! stack.count (- stack.count 1))
-      (Issued
-        (replace!
-          (array-ref stack.slots stack.count)
-          (Transfer (empty-payload))))]
+      (let
+        [slot : i64 (array-ref stack.free stack.count)]
+        (Issued
+          (unsafe
+            (ptr-read (ptr-offset (__tl_array-data stack.slots) slot)))
+          slot))]
     [(< stack.issued transfer-limit)
-      (set! stack.issued (+ stack.issued 1))
-      (Issued
-        (in-arena
-          transfer-directory.home
-          (Transfer (byte_buf.from-array (__tl_make-array u8 capacity)))))]
+      (let
+        [slot : i64 stack.issued]
+        [fresh : Transfer
+          (in-arena
+            transfer-directory.home
+            (Transfer (byte_buf.from-array (__tl_make-array u8 capacity))))]
+        (in-arena transfer-directory.home (__tl_array-push! stack.slots fresh))
+        (set! stack.issued (+ slot 1))
+        (Issued
+          (unsafe
+            (ptr-read (ptr-offset (__tl_array-data stack.slots) slot)))
+          slot))]
     [else (NoTransfer)]))
 
 ;: Move one permanent owner out of the appropriate stack. Only the lock holder
@@ -456,22 +469,27 @@
         (take-transfer! (&mut bank.datagrams) datagram-max)
         (take-transfer! (&mut bank.streams) stream-transfer-max))]
     (unsafe
-      (ptr-write! pool.bank bank))
+      (set! (deref pool.bank).datagrams bank.datagrams)
+      (set! (deref pool.bank).streams bank.streams))
     (unsafe
       (unlock-transfers!))
     transfer))
 
-;: Return an exclusive owner. Grow the free-stack descriptors in the same home.
-(define (push-transfer! [stack : (&mut TransferStack)] [transfer : Transfer]) : unit
-  (if (< stack.count (array-length stack.slots))
-    (set! (array-ref stack.slots stack.count) transfer)
-    (in-arena transfer-directory.home (__tl_array-push! stack.slots transfer)))
-  (set! stack.count (+ stack.count 1)))
+;: Return an exclusive owner by pushing its permanent slot index back onto `free`.
+(define (push-transfer! [stack : (&mut TransferStack)] [slot : i64]) : unit
+  (when
+    (and
+      (>= slot 0)
+      (< slot stack.issued)
+      (< stack.count (array-length stack.free)))
+    (set! (array-ref stack.free stack.count) slot)
+    (set! stack.count (+ stack.count 1))))
 
 ;: A receipt identifies the original program-lived backing allocation.
 (defstruct TransferReceipt
   (:opaque)
   (pool TransferPool)
+  (slot i64)
   (base u64)
   (capacity i64))
 
@@ -512,10 +530,16 @@
         (unsafe
           (ptr-read receipt.pool.bank))]
       (if (= receipt.capacity datagram-max)
-        (push-transfer! (&mut bank.datagrams) (Transfer buffer))
-        (push-transfer! (&mut bank.streams) (Transfer buffer)))
-      (unsafe
-        (ptr-write! receipt.pool.bank bank)))
+        (begin
+          (push-transfer! (&mut bank.datagrams) receipt.slot)
+          (unsafe
+            (set!
+              (deref receipt.pool.bank).datagrams.count
+              bank.datagrams.count)))
+        (begin
+          (push-transfer! (&mut bank.streams) receipt.slot)
+          (unsafe
+            (set! (deref receipt.pool.bank).streams.count bank.streams.count)))))
     (unsafe
       (unlock-transfers!))))
 
@@ -590,28 +614,16 @@
         (Err (error (Closed)))
         (begin
           (unsafe
-            (ptr-write!
-              state
-              (SocketState
-                -1
-                current.kind
-                current.family
-                current.adapter
-                (CallerBuffer)
-                current.buffer)))
+            (set! (deref state).token -1)
+            (set! (deref state).transfer-origin (CallerBuffer)))
           (let
             [reply : NetReply
               (unsafe
                 (dispatch-state state (request (Close) kind token)))]
             [step : NetStep reply.step]
             (match current.transfer-origin
-              [(CallerBuffer)
-                (unsafe
-                  (restore-buffer state reply.buffer))]
-              [(PoolBuffer receipt)
-                (unsafe
-                  (restore-buffer state (empty-payload)))
-                (return-transfer! receipt reply.buffer)])
+              [(CallerBuffer) unit]
+              [(PoolBuffer receipt) (return-transfer! receipt reply.buffer)])
             (match step
               [(Complete) (Ok)]
               [(Interrupt) (Err (error (Interrupted)))]
@@ -802,20 +814,8 @@
   (define (restore-buffer
     [state : (MutPtr SocketState)]
     [buffer : byte_buf.ByteBuf]) : unit
-    (let
-      [current : SocketState
-        (unsafe
-          (ptr-read state))]
-      (unsafe
-        (ptr-write!
-          state
-          (SocketState
-            current.token
-            current.kind
-            current.family
-            current.adapter
-            current.transfer-origin
-            buffer))))))
+    (unsafe
+      (set! (deref state).buffer buffer))))
 
 ;: Only duplication and accept may publish a resource after construction.
 (define (resource-step-valid? [operation : NetOperation] [step : NetStep]) : bool
@@ -1145,6 +1145,36 @@
     (unsafe
       (publish adapter (Datagram) 0 -1))))
 
+;: Construct a closed socket cell in caller-owned storage without heap allocation.
+(define (unopened-socket-cell [adapter : NetAdapter]) : SocketCell
+  (SocketCell
+    (SocketState -1 (Datagram) 0 adapter (CallerBuffer) (empty-payload))
+    0))
+
+;: Bind a closed datagram owner to caller-owned `cell` storage.
+;: The caller must keep `cell` alive and unmoved until cleanup completes.
+(unsafe
+  (define (unopened-datagram-in [cell : (MutPtr SocketCell)]) : UdpSocket
+    (unsafe
+      (set! (deref cell).state.kind (Datagram)))
+    (UdpSocket
+      (SocketOwner
+        (unsafe
+          (ptr-cast cell : (MutPtr SocketState)))
+        0))))
+
+;: Bind a closed stream owner to caller-owned `cell` storage.
+;: The caller must keep `cell` alive and unmoved until cleanup completes.
+(unsafe
+  (define (unopened-stream-in [cell : (MutPtr SocketCell)]) : TcpStream
+    (unsafe
+      (set! (deref cell).state.kind (Stream)))
+    (TcpStream
+      (SocketOwner
+        (unsafe
+          (ptr-cast cell : (MutPtr SocketState)))
+        0))))
+
 ;: Only an unclaimed, closed cell can adopt a new token.
 (define (open-owner!
   [owner : (&mut SocketOwner)]
@@ -1170,33 +1200,29 @@
     (match (create-token current.adapter kind address limits (&mut left))
       [(CreateError failure) (Err failure)]
       [(NewToken created)
-        (let
-          [issued
-            (match (checkout-transfer pool kind)
-              [(Issued value) value]
-              [(NoTransfer)
-                (abandon current.adapter kind created.token)
-                (return (Err (error (ResourceExhausted))))])]
-          [buffer issued.buffer]
-          [origin
-            (PoolBuffer
-              (TransferReceipt
-                pool
-                (unsafe
-                  (transfer-id (& buffer)))
-                (array-length buffer.slots)))]
-          (unsafe
-            (ptr-write!
-              owner.state
-              (SocketState
-                created.token
-                kind
-                (address-family address)
-                current.adapter
-                origin
-                buffer)))
-          (unsafe
-            (finish-create! owner.state created limits (&mut left))))])))
+        (match (checkout-transfer pool kind)
+          [(NoTransfer)
+            (abandon current.adapter kind created.token)
+            (return (Err (error (ResourceExhausted))))]
+          [(Issued issued slot)
+            (let
+              [buffer issued.buffer]
+              [origin
+                (PoolBuffer
+                  (TransferReceipt
+                    pool
+                    slot
+                    (unsafe
+                      (transfer-id (& buffer)))
+                    (array-length buffer.slots)))]
+              (unsafe
+                (set! (deref owner.state).token created.token)
+                (set! (deref owner.state).kind kind)
+                (set! (deref owner.state).family (address-family address))
+                (set! (deref owner.state).transfer-origin origin)
+                (set! (deref owner.state).buffer buffer))
+              (unsafe
+                (finish-create! owner.state created limits (&mut left))))])])))
 
 ;: Connect a fresh unopened stream. Failure leaves it closed.
 (define (open-stream!
