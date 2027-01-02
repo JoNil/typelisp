@@ -1454,6 +1454,30 @@
       "lower: comptime-error is compile-time only")
     (compiler-lower-error-ok?
       (compiler-lower-comptime-error-tail-source)
+      "lower: comptime-error is compile-time only")
+    (compiler-lower-error-ok?
+      "(import stdlib.comptime)
+(define (main [anchor : Expr]) : i64
+  (begin
+    (comptime.error-at anchor \"ordinary runtime forbidden\")
+    0))"
+      "lower: comptime-error is compile-time only")
+    (compiler-lower-error-ok?
+      "(import stdlib.comptime)
+(define (main [anchor : Expr]) : i64
+  (comptime.error-at anchor \"tail runtime forbidden\"))"
+      "lower: comptime-error is compile-time only")
+    (compiler-lower-error-ok?
+      "(import stdlib.comptime)
+(define (main [anchor : Expr]) : i64
+  (begin
+    (comptime.comptime-error-at anchor \"ordinary runtime forbidden\")
+    0))"
+      "lower: comptime-error is compile-time only")
+    (compiler-lower-error-ok?
+      "(import stdlib.comptime)
+(define (main [anchor : Expr]) : i64
+  (comptime.comptime-error-at anchor \"tail runtime forbidden\"))"
       "lower: comptime-error is compile-time only")))
 
 (test

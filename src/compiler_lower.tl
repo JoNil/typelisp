@@ -14204,7 +14204,8 @@
   (string.eq module "stdlib.comptime"))
 
 ;; Whether call-head declaration HEAD (`tc-call-head-binding`) is
-;; `stdlib.comptime.error` or `stdlib.comptime.comptime-error`.
+;; `stdlib.comptime.error`, `stdlib.comptime.comptime-error`,
+;; `stdlib.comptime.error-at`, or `stdlib.comptime.comptime-error-at`.
 (define (lower-comptime-error-head? [ctx : tc_core.TcContext] [head : i64]) : bool
   (if (< head 0)
     false
@@ -14221,7 +14222,11 @@
               (csym.compiler-symbols-decl-name-id-at-index symbols head))]
           (or
             (tc_core.tc-qualified-name-base-eq? (& decl-name) "error")
-            (tc_core.tc-qualified-name-base-eq? (& decl-name) "comptime-error")))))))
+            (tc_core.tc-qualified-name-base-eq? (& decl-name) "comptime-error")
+            (tc_core.tc-qualified-name-base-eq? (& decl-name) "error-at")
+            (tc_core.tc-qualified-name-base-eq?
+              (& decl-name)
+              "comptime-error-at")))))))
 
 (define (lower-decl-kept-by-reach-or-dispatch?
   [lower-state : CompilerLowerState]
