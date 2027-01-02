@@ -1589,8 +1589,12 @@
       (be_state.compiler-backend-state-closed-executable? state)
       (not policy.shared-object)
       (not (be_state.compiler-backend-state-archive-runtime? state))
-      (not
-        (be_state.compiler-backend-state-function-sections? state policy.target))
+      (or
+        (be_state.compiler-backend-target-coff? policy.target)
+        (not
+          (be_state.compiler-backend-state-function-sections?
+            state
+            policy.target)))
       (>=
         (mir_obj.mir-data-sink-abort-count
           (be_state.compiler-backend-state-mir-data-sink-address state))
@@ -2673,8 +2677,12 @@
       (be_state.compiler-backend-state-optimize-for-size? backend-state)]
     [o2? : bool
       (be_state.compiler-backend-state-scalar-registers-enabled? backend-state)]
+    [library-object? : bool
+      (be_state.compiler-backend-state-library-object? backend-state)]
     [closed-exec? : bool
-      (be_state.compiler-backend-state-closed-executable? backend-state)]
+      (and
+        (be_state.compiler-backend-state-closed-executable? backend-state)
+        (not library-object?))]
     [debug? : bool (be_state.compiler-backend-state-debug-info? backend-state)]
     [policy : be_state.CompilerBackendTargetPolicy
       (be_state.compiler-backend-state-emission-target-policy backend-state)]
@@ -2686,16 +2694,24 @@
       (in-arena
         shrink-arena
         (when
-          (and (!= sink 0) (mir_shrink.outline-abort-thunks! sink true))
+          (and
+            (!= sink 0)
+            (not (and closed-exec? opt-size? (not debug?)))
+            (mir_shrink.outline-abort-thunks! sink true))
           unit)
         (when
-          (be_state.compiler-backend-state-closed-link? backend-state)
+          (and
+            (be_state.compiler-backend-state-closed-link? backend-state)
+            (not library-object?))
           (mir_shrink.fold-identical-functions! sink export-hashes)
           (when
             closed-exec?
             (when
               arg-entry-gate?
               (mir_shrink.take-image-arg-entries! sink export-hashes))
+            (when
+              (and (!= sink 0) coff?)
+              (mir_shrink.cap-coff-function-sections! sink export-hashes))
             (cond
               [opt-size?
                 (mir_shrink.merge-tails! sink true true)
@@ -2705,11 +2721,18 @@
                 (mir_shrink.merge-tails! sink false true)]
               [else unit])))
         (when
-          (and (!= sink 0) (not closed-exec?) (or opt-size? o2?))
+          (and
+            (!= sink 0)
+            (not closed-exec?)
+            (not library-object?)
+            (or opt-size? o2?))
           (when
             (and arg-entry-gate? (not coff?))
             (mir_shrink.take-image-arg-entries! sink export-hashes))
-          (mir_shrink.merge-tails! sink opt-size? false))))))
+          (mir_shrink.merge-tails! sink opt-size? false))
+        (when
+          (and (!= sink 0) coff? (not closed-exec?))
+          (mir_shrink.cap-coff-function-sections! sink export-hashes))))))
 
 (define (compiler-backend-lower-mode-for-target
   [target : be_state.CompilerBackendTarget]

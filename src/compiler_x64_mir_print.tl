@@ -1337,7 +1337,17 @@
                     [nm (& (array-ref entries.slots id).name)]
                     (when
                       (> (string.string-length nm) 0)
-                      (name-map-mark! (&mut taken) nm))))))))))
+                      (name-map-mark! (&mut taken) nm)))))))))
+      ;; Tier-0 switch tables (such as COFF COMDAT switch tables laid out after
+      ;; their functions) and MIR block labels also reserve `.Lf<N>_` prefixes.
+      (for [i (iterator.range 0 object-unit.fn-syms.len)]
+        (let
+          [fn-n : i64
+            (parse-prefix-int-before
+              (& (array-ref object-unit.fn-syms.slots i))
+              ".Lf"
+              '_')]
+          (when (>= fn-n next-fn-id) (set! next-fn-id (+ fn-n 1))))))
     (LegacyFacts
       interned
       taken
@@ -1562,14 +1572,19 @@
   [out : (&mut buf.ByteBufBuilder)]
   [fn-sym : (& str)]
   [row : (& mir_obj.MirAbortRow)]
-  [site-num : i64]) : unit
+  [site-num : i64]
+  [plain-macro? : bool]) : unit
   (let
     [suffix : String (abort-site-suffix row.kind)]
     (push-str! out ".L_tl_abort_site_")
     (push-i64! out site-num)
     (push-char! out '_')
     (push-str! out (& suffix))
-    (push-str! out ":\n    .tl_abort_row ")
+    (push-str!
+      out
+      (if plain-macro?
+        ":\n    .tl_abort_row_plain "
+        ":\n    .tl_abort_row "))
     (push-str! out fn-sym)
     (push-str! out ", .L_tl_abort_site_")
     (push-i64! out site-num)
@@ -1998,6 +2013,7 @@
   [interned : (&mut name_map.Map)]
   [inline-folds : (& i64_vec.Vec)]
   [uw : (&mut Win64UnwindPrintState)]
+  [mixed-coff-abort? : bool]
   [fmt : arena.Arena]) : i64
   (let
     [coff : bool object-unit.coff]
@@ -2404,7 +2420,8 @@
                         out
                         (& fn-sym)
                         (& (array-ref object-unit.fn-rows.slots ri))
-                        (+ legacy.next-abort-site ri))
+                        (+ legacy.next-abort-site ri)
+                        (and mixed-coff-abort? (not fn-unit.function-section)))
                       (+= ri 1)))))))))
       ;; Function end: debug end, Win64 lowered .pdata/.xdata, ELF .size, backtrace.
       (when
@@ -2496,17 +2513,21 @@
         (str_map.new)
         legacy.next-seh-end
         legacy.next-xdata-id)]
+    [mixed-coff-abort? : bool false]
     (when
       (> object-unit.fn-rows.len 0)
       (let
         [fsec-rows? : bool false]
+        [plain-rows? : bool false]
         (for [i (iterator.range 0 n)]
           (let
             [fu (& (array-ref object-unit.fn-units.slots i))]
             (when
-              (and fu.function-section (> fu.row-count 0))
-              (set! fsec-rows? true)
-              (break))))
+              (> fu.row-count 0)
+              (if fu.function-section
+                (set! fsec-rows? true)
+                (set! plain-rows? true)))))
+        (set! mixed-coff-abort? (and object-unit.coff fsec-rows? plain-rows?))
         (push-str!
           out
           (&
@@ -2515,7 +2536,12 @@
                 (be_state.CompilerBackendTarget.Windows)
                 (be_state.CompilerBackendTarget.Linux))
               fsec-rows?
-              object-unit.shared-object)))))
+              object-unit.shared-object)))
+        (when
+          mixed-coff-abort?
+          (push-str!
+            out
+            "    .macro .tl_abort_row_plain fn, pc, path, text, location, kind\n    .ifndef \\path\n    .pushsection .rdata,\"dr\"\n\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n    .pushsection .rdata$TLAS\\path,\"dr\"\n    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n    .ifndef .L_tl_abort_head\\path\n.L_tl_abort_head\\path:\n    .long 1, \\path - .\n    .endif\n    .long \\pc - ., \\location\n    .popsection\n    .endm\n"))))
     (for [i (iterator.range 0 n)]
       (set! (array-ref inline-folds i) (i64_vec.new)))
     ;; Pre-classify folded functions matching `mir-emit-all-functions-tracked!`.
@@ -2557,6 +2583,7 @@
                     interned
                     (& (array-ref inline-folds i))
                     (&mut uw)
+                    mixed-coff-abort?
                     fmt)]
                 (when (< refused 0) (set! refused at))
                 (arena.rewind-safe! phase))

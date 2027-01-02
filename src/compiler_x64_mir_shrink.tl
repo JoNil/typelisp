@@ -31,6 +31,7 @@
 (import (vector.vector mir_obj.MirAbortRow core) as mir_rows)
 (import (vector.vector mir_obj.MirFunctionUnit core) as mir_fn_units)
 (import (vector.vector mir_obj.MirDataItem core) as data_items)
+(import (vector.vector mir_obj.MirDataUnit core) as data_units)
 
 ;; The sink vectors one pass reads.
 (defstruct MirShrinkView
@@ -128,7 +129,25 @@
 (define (unit-shape [fu : (& mir_obj.MirFunctionUnit)]) : i64
   (mix
     (mix
-      (mix (mix (mix fu.align fu.instr-len) fu.block-count) fu.seh-push-count)
+      (mix
+        (mix
+          (mix
+            (mix
+              fu.align
+              (+
+                (if fu.function-section
+                  1
+                  0)
+                (+
+                  (if fu.local?
+                    2
+                    0)
+                  (if fu.cold?
+                    4
+                    0))))
+            fu.instr-len)
+          fu.block-count)
+        fu.seh-push-count)
       fu.seh-stack-alloc)
     (mix (mix fu.seh-prolog-end fu.seh-at) fu.row-count)))
 
@@ -190,7 +209,20 @@
   [view : (& MirShrinkView)]
   [a : (& mir_obj.MirFunctionUnit)]
   [b : (& mir_obj.MirFunctionUnit)]) : bool
-  (when (!= (unit-shape a) (unit-shape b)) (return false))
+  (unless
+    (and
+      (= a.function-section b.function-section)
+      (= a.local? b.local?)
+      (= a.cold? b.cold?)
+      (= a.align b.align)
+      (= a.instr-len b.instr-len)
+      (= a.block-count b.block-count)
+      (= a.seh-push-count b.seh-push-count)
+      (= a.seh-stack-alloc b.seh-stack-alloc)
+      (= a.seh-prolog-end b.seh-prolog-end)
+      (= a.seh-at b.seh-at)
+      (= a.row-count b.row-count))
+    (return false))
   (for [i (iterator.range 0 a.block-count)]
     (when
       (!=
@@ -248,12 +280,21 @@
         [_ unit]))
     taken))
 
-;; Named labels (switch cases) and function sections keep a body of its own.
+;; Named labels (switch cases), ELF function sections, local (`discard`) COFF
+;; COMDATs, abort thunks, and debug/backtrace units keep bodies of their own.
+;; Non-local COFF `one_only` COMDATs fold into the keeper's COMDAT with an
+;; adjacent `.globl` alias label so PE GC and ICF see one body and one `.pdata`.
 (define (foldable?
   [view : (& MirShrinkView)]
   [fu : (& mir_obj.MirFunctionUnit)]) : bool
   (and
-    (not fu.function-section)
+    (or
+      (not fu.function-section)
+      (and
+        view.coff
+        (not fu.local?)
+        (< fu.debug-fn 0)
+        (not (string.is-string-prefix-at (& fu.symbol) "tl_abort_thunk." 0))))
     (> fu.instr-len 0)
     (not (string.eq (& fu.symbol) "__tl$c_entry"))
     (not
@@ -504,7 +545,7 @@
           ;; A debug function owns the line and call-frame rows of its code,
           ;; and some functions keep their own shape.
           (and
-            (not fu.function-section)
+            (or (and coff? cross-fn?) (not fu.function-section))
             (< fu.debug-fn 0)
             (not fu.keep-shape?)
             (or (= view.fold.len 0) (< (array-ref view.fold.slots f) 0)))
@@ -909,7 +950,7 @@
               (& view.instrs)
               fu
               (and size? (not wrap?))
-              false)
+              (and coff? (not fu.local?)))
             (if size?
               (not (runtime-or-crypto-symbol? (& fu.symbol)))
               fu.cold?))
@@ -1231,10 +1272,12 @@
                   fu
                   (&mut prolog-start-b)
                   (&mut prolog-end)))]
-            ;; An open frameless leaf (no ELF prologue, no Win64 frame).
+            ;; An open or closed-COFF non-local frameless leaf (no ELF prologue,
+            ;; no Win64 frame).
+            [comdat-ok? : bool (or open? (and coff? (not fu.local?)))]
             [start-b : i64
               (if (and
-                open?
+                comdat-ok?
                 (< framed-b 0)
                 (< prolog-start-b 0)
                 (or (not coff?) (< fu.seh-push-count 0)))
@@ -1243,7 +1286,11 @@
             (when
               (and
                 (>= start-b 0)
-                (outline-unit-check? (& view.instrs) fu (>= framed-b 0) open?))
+                (outline-unit-check?
+                  (& view.instrs)
+                  fu
+                  (>= framed-b 0)
+                  comdat-ok?))
               (for [b (iterator.range start-b fu.block-count)]
                 (let
                   [blo : i64 (array-ref view.blocks.slots (+ fu.block-start b))]
@@ -1270,10 +1317,17 @@
                               (abort-entry-index
                                 (& (array-ref view.syms.slots cins.imm)))
                               0)
-                            (string.is-string-prefix-at
-                              (& (array-ref view.syms.slots cins.imm))
-                              ".L_tl_abort_"
-                              0)))
+                            (or
+                              (string.is-string-prefix-at
+                                (& (array-ref view.syms.slots cins.imm))
+                                ".L_tl_abort_"
+                                0)
+                              (and
+                                coff?
+                                (>=
+                                  (abort-entry-index
+                                    (& (array-ref view.syms.slots cins.imm)))
+                                  0)))))
                         (let
                           [node : i64
                             (let
@@ -1511,7 +1565,22 @@
                 (let
                   [n : i64 (array-ref thunk-nodes.slots t)]
                   [len : i64 (array-ref node-len.slots n)]
-                  [handler : i64 (array-ref node-handler.slots n)]
+                  [raw-handler : i64 (array-ref node-handler.slots n)]
+                  [handler : i64
+                    (if (and
+                      coff?
+                      (>=
+                        (abort-entry-index
+                          (& (array-ref syms.slots raw-handler)))
+                        0))
+                      (let
+                        [tid : i64 syms.len]
+                        (mir_strings.push-ref!
+                          (&mut syms)
+                          (abort-thunk-target
+                            (& (array-ref syms.slots raw-handler))))
+                        tid)
+                      raw-handler)]
                   (mir_i64s.push-ref! (&mut blocks) instrs.len)
                   (when (> fold.len 0) (mir_i64s.push-ref! (&mut fold) -1))
                   (mir_fn_units.push-ref!
@@ -1931,7 +2000,12 @@
       (unsafe
         (deref ptr).fn-units)]
     [view : MirShrinkView (shrink-view ptr)]
+    [dunits : data_units.Vec
+      (unsafe
+        (deref ptr).units)]
     [gone : (__tl_dyn-array bool) (__tl_make-array bool view.instrs.len)]
+    [spilled : symbol_map.Map (symbol_map.with-capacity 16)]
+    [any-spilled? : bool false]
     (scan-arg-entries!
       (&mut view)
       (& units)
@@ -1971,7 +2045,22 @@
               (array-ref units.slots f).entry-move
               (+
                 (* 16 (arg-entry-source (array-ref best callee)))
-                (arg-entry-destination (array-ref best callee)))))))
+                (arg-entry-destination (array-ref best callee))))
+            ;; A COFF COMDAT selection symbol must remain at offset 0 of its
+            ;; section. Move a reachable multi-caller callee that gains a
+            ;; leading arg-entry stub to plain `.text` (and rewrite its
+            ;; `CoffComdatText` switch table, if any).
+            (when
+              (and view.coff (array-ref units.slots f).function-section)
+              (set! (array-ref units.slots f).function-section false)
+              (symbol_map.insert-ref!
+                (&mut spilled)
+                (string.copy (& (array-ref units.slots f).symbol))
+                1)
+              (set! any-spilled? true)))))
+      (when
+        any-spilled?
+        (coff-rewrite-spilled-switch-tables! (&mut dunits) (& spilled)))
       (scan-arg-entries!
         (&mut view)
         (& units)
@@ -2015,7 +2104,19 @@
     [n : i64 view.units.len]
     (when (= n 0) (return unit))
     (let
+      [dunits : data_units.Vec
+        (unsafe
+          (deref ptr).units)]
       [folded : (__tl_dyn-array bool) (__tl_make-array bool n)]
+      [has-coff-comdat? : bool
+        (and
+          view.coff
+          (any? [i (iterator.range 0 n)]
+            (array-ref view.units.slots i).function-section))]
+      [reachable : (__tl_dyn-array bool)
+        (if has-coff-comdat?
+          (coff-compute-reachable (& view) (& dunits) export-hashes)
+          (__tl_make-array bool 0))]
       [exported : shrink_map.Map
         (shrink_map.with-capacity
           (if view.coff
@@ -2036,10 +2137,18 @@
           (shrink_map.insert-ref! (&mut exported) (array-ref export-hashes i) 1)))
       (for [f (iterator.range 0 n)]
         (let
-          [sym (& (array-ref view.units.slots f).symbol)]
+          [fu (& (array-ref view.units.slots f))]
+          [sym (& fu.symbol)]
           (unless
             (or
               (array-ref folded f)
+              ;; Keep dead and local (`discard`) COFF COMDATs eligible for
+              ;; linker GC and COMDAT dedup; only reachable `one_only` COMDATs
+              ;; may take an arg-entry stub (and move to plain `.text`).
+              (and
+                view.coff
+                fu.function-section
+                (or fu.local? (not (array-ref reachable f))))
               (and
                 view.coff
                 (> (shrink_map.get-value-or (& exported) (sym-hash sym) 0) 0))
@@ -2060,3 +2169,437 @@
             (&mut counts)
             (&mut best)
             (&mut defined)))))))
+
+(define coff-section-reserve : i64
+  1024)
+
+(define (coff-abort-thunk-sym? [sym : (& str)]) : bool
+  (string.is-string-prefix-at sym "tl_abort_thunk." 0))
+
+(define (coff-unit-section-cost [fu : (& mir_obj.MirFunctionUnit)]) : i64
+  (+
+    1
+    (+
+      (if (>= fu.seh-push-count 0)
+        1
+        0)
+      (+
+        (if (> fu.row-count 0)
+          1
+          0)
+        (if (>= fu.debug-fn 0)
+          1
+          0)))))
+
+(define (coff-prologue-start
+  [view : (& MirShrinkView)]
+  [fu : (& mir_obj.MirFunctionUnit)]) : i64
+  (if (and (>= fu.seh-at 0) (< fu.seh-at fu.block-count))
+    (array-ref view.blocks.slots (+ fu.block-start fu.seh-at))
+    fu.instr-start))
+
+(define (coff-prologue-hash
+  [view : (& MirShrinkView)]
+  [fu : (& mir_obj.MirFunctionUnit)]) : i64
+  (let
+    [lo : i64 (coff-prologue-start view fu)]
+    [end : i64 (+ fu.instr-start fu.instr-len)]
+    [hi : i64 (+ lo fu.seh-prolog-end)]
+    [limit : i64
+      (if (< hi end)
+        hi
+        end)]
+    [h : i64 (mix (mix fu.seh-push-count fu.seh-stack-alloc) fu.seh-prolog-end)]
+    (for [k (iterator.range lo limit)]
+      (let
+        [ins : mir_obj.MirInstr (array-ref view.instrs.slots k)]
+        (set! h (mix (mix h (instr-key ins)) ins.imm))))
+    h))
+
+(define (coff-same-prologue?
+  [view : (& MirShrinkView)]
+  [a : (& mir_obj.MirFunctionUnit)]
+  [b : (& mir_obj.MirFunctionUnit)]) : bool
+  (unless
+    (and
+      (= a.seh-push-count b.seh-push-count)
+      (= a.seh-stack-alloc b.seh-stack-alloc)
+      (= a.seh-prolog-end b.seh-prolog-end))
+    (return false))
+  (let
+    [alo : i64 (coff-prologue-start view a)]
+    [blo : i64 (coff-prologue-start view b)]
+    [aend : i64 (+ a.instr-start a.instr-len)]
+    [bend : i64 (+ b.instr-start b.instr-len)]
+    [alen : i64
+      (if (< (+ alo a.seh-prolog-end) aend)
+        a.seh-prolog-end
+        (- aend alo))]
+    [blen : i64
+      (if (< (+ blo b.seh-prolog-end) bend)
+        b.seh-prolog-end
+        (- bend blo))]
+    (when (!= alen blen) (return false))
+    (for [i (iterator.range 0 alen)]
+      (let
+        [x : mir_obj.MirInstr (array-ref view.instrs.slots (+ alo i))]
+        [y : mir_obj.MirInstr (array-ref view.instrs.slots (+ blo i))]
+        (when
+          (or (!= (instr-key x) (instr-key y)) (!= x.imm y.imm))
+          (return false))))
+    true))
+
+(define (coff-count-unique-xdata
+  [view : (& MirShrinkView)]
+  [folded : (& (__tl_dyn-array bool))]) : i64
+  (let
+    [n : i64 view.units.len]
+    [heads : shrink_map.Map (shrink_map.with-capacity 2048)]
+    [chain : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [unique : i64 0]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref chain i) -1)
+      (let
+        [fu (& (array-ref view.units.slots i))]
+        (when
+          (and (not (array-ref folded i)) (>= fu.seh-push-count 0))
+          (let
+            [h : i64 (coff-prologue-hash view fu)]
+            [rep : i64 (shrink_map.get-value-or (& heads) h -1)]
+            [found? : bool false]
+            (while (and (>= rep 0) (not found?))
+              (if (coff-same-prologue?
+                view
+                (& (array-ref view.units.slots rep))
+                fu)
+                (set! found? true)
+                (set! rep (array-ref chain rep))))
+            (unless
+              found?
+              (+= unique 1)
+              (set!
+                (array-ref chain i)
+                (shrink_map.get-value-or (& heads) h -1))
+              (shrink_map.insert-ref! (&mut heads) h i))))))
+    unique))
+
+(define (coff-count-unique-abort-paths [rows : (& mir_rows.Vec)]) : i64
+  (let
+    [seen : symbol_map.Map (symbol_map.with-capacity 256)]
+    [count : i64 0]
+    (for [i (iterator.range 0 rows.len)]
+      (let
+        [path (& (array-ref rows.slots i).path)]
+        (when
+          (=
+            (symbol_map.lookup-value-or
+              (symbol_map.get-borrowed (& seen) path)
+              0)
+            0)
+          (symbol_map.insert-ref! (&mut seen) (string.copy path) 1)
+          (+= count 1))))
+    count))
+
+(define (coff-count-non-fn-comdat-data [units : (& data_units.Vec)]) : i64
+  (let
+    [count : i64 0]
+    (for [i (iterator.range 0 units.len)]
+      (match (& (array-ref units.slots i).section)
+        [(or (CoffComdatRdata _) (CoffComdatData _) (CoffComdatBss _))
+          (+= count 1)]
+        [_ unit]))
+    count))
+
+(define (coff-icf-shape-key [fu : (& mir_obj.MirFunctionUnit)]) : i64
+  (mix
+    (mix
+      (mix (mix fu.instr-len fu.block-count) fu.seh-push-count)
+      fu.seh-stack-alloc)
+    fu.row-count))
+
+(define (coff-mark-unit!
+  [canon : i64]
+  [reachable : (&mut (__tl_dyn-array bool))]
+  [work : (&mut mir_i64s.Vec)]) : unit
+  (when
+    (and (>= canon 0) (not (array-ref reachable canon)))
+    (set! (array-ref reachable canon) true)
+    (mir_i64s.push-ref! work canon)))
+
+(define (coff-mark-sym!
+  [sym-to-unit : (& symbol_map.Map)]
+  [name : (& str)]
+  [reachable : (&mut (__tl_dyn-array bool))]
+  [work : (&mut mir_i64s.Vec)]) : unit
+  (let
+    [canon : i64
+      (symbol_map.lookup-value-or (symbol_map.get-borrowed sym-to-unit name) -1)]
+    (coff-mark-unit! canon reachable work)))
+
+(define (coff-compute-reachable
+  [view : (& MirShrinkView)]
+  [dunits : (& data_units.Vec)]
+  [export-hashes : (& (__tl_dyn-array i64))]) : (__tl_dyn-array bool)
+  (let
+    [n : i64 view.units.len]
+    [sym-to-unit : symbol_map.Map (symbol_map.with-capacity (* n 2))]
+    [exports : shrink_map.Map
+      (shrink_map.with-capacity (+ (array-length export-hashes) 1))]
+    [reachable : (__tl_dyn-array bool) (__tl_make-array bool n)]
+    [work : mir_i64s.Vec (mir_i64s.with-capacity n)]
+    (for [i (iterator.range 0 (array-length export-hashes))]
+      (shrink_map.insert-ref! (&mut exports) (array-ref export-hashes i) 1))
+    (for [i (iterator.range 0 n)]
+      (let
+        [fu (& (array-ref view.units.slots i))]
+        [canon : i64
+          (if (and (< i view.fold.len) (>= (array-ref view.fold.slots i) 0))
+            (array-ref view.fold.slots i)
+            i)]
+        (when
+          (> (string.string-length (& fu.symbol)) 0)
+          (symbol_map.insert-ref!
+            (&mut sym-to-unit)
+            (string.copy (& fu.symbol))
+            canon))))
+    ;; Seed conservative roots: entry, exports, runtime/local/keep-shape
+    ;; units, and root static data references.
+    (coff-mark-sym! (& sym-to-unit) "_tl_start" (&mut reachable) (&mut work))
+    (coff-mark-sym! (& sym-to-unit) "main" (&mut reachable) (&mut work))
+    (for [i (iterator.range 0 n)]
+      (let
+        [fu (& (array-ref view.units.slots i))]
+        [sym (& fu.symbol)]
+        (when
+          (or
+            fu.local?
+            fu.keep-shape?
+            (>= fu.helper 0)
+            (coff-abort-thunk-sym? sym)
+            (string.is-string-prefix-at sym "tl_" 0)
+            (string.is-string-prefix-at sym "__tl_" 0)
+            (> (shrink_map.get-value-or (& exports) (sym-hash sym) 0) 0))
+          (let
+            [canon : i64
+              (if (and (< i view.fold.len) (>= (array-ref view.fold.slots i) 0))
+                (array-ref view.fold.slots i)
+                i)]
+            (coff-mark-unit! canon (&mut reachable) (&mut work))))))
+    (for [u (iterator.range 0 dunits.len)]
+      (let
+        [du (& (array-ref dunits.slots u))]
+        (when
+          (<= du.optional-tier 0)
+          (for [k (iterator.range du.item-start (+ du.item-start du.item-len))]
+            (match (& (array-ref view.items.slots k))
+              [(or (WordSymbol name _ _) (WordDiff name _ _))
+                (coff-mark-sym!
+                  (& sym-to-unit)
+                  name
+                  (&mut reachable)
+                  (&mut work))]
+              [(Alias name base _)
+                (coff-mark-sym!
+                  (& sym-to-unit)
+                  name
+                  (&mut reachable)
+                  (&mut work))
+                (coff-mark-sym!
+                  (& sym-to-unit)
+                  base
+                  (&mut reachable)
+                  (&mut work))]
+              [_ unit])))))
+    (let
+      [head : i64 0]
+      (while (< head work.len)
+        (let
+          [u : i64 (array-ref work.slots head)]
+          [fu (& (array-ref view.units.slots u))]
+          (+= head 1)
+          (for [k
+            (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+            (let
+              [sym : i64
+                (mir_obj.mir-instr-sym (& (array-ref view.instrs.slots k)))]
+              (when
+                (and (>= sym 0) (< sym view.syms.len))
+                (coff-mark-sym!
+                  (& sym-to-unit)
+                  (& (array-ref view.syms.slots sym))
+                  (&mut reachable)
+                  (&mut work))))))))
+    reachable))
+
+(define (coff-rewrite-spilled-switch-tables!
+  [dunits : (&mut data_units.Vec)]
+  [spilled : (& symbol_map.Map)]) : unit
+  (for [u (iterator.range 0 dunits.len)]
+    (match (& (array-ref dunits.slots u).section)
+      [(CoffComdatText key)
+        (when
+          (>
+            (symbol_map.lookup-value-or (symbol_map.get-borrowed spilled key) 0)
+            0)
+          (set!
+            (array-ref dunits.slots u).section
+            (mir_obj.MirSectionSpec.Text)))]
+      [_ unit])))
+
+;; Enforce the 32767-section regular COFF object limit across per-function
+;; COMDATs (`fu.function-section`). When an object fits within `section-limit`,
+;; nothing changes. Otherwise prioritize COMDAT slots for local (`discard`)
+;; entries, unreachable GC targets, and potential linker-ICF twins, spilling
+;; excess functions (and their `CoffComdatText` switch tables) to plain `.text`
+;; so direct COFF emission and printed assembly stay identical.
+(define (cap-coff-function-sections-with-limit!
+  [sink-address : i64]
+  [export-hashes : (& (__tl_dyn-array i64))]
+  [section-limit : i64]) : unit
+  (when (= sink-address 0) (return unit))
+  (let
+    [ptr : (MutPtr mir_obj.MirDataSinkData) (sink-ptr sink-address)]
+    [view : MirShrinkView (shrink-view ptr)]
+    [dunits : data_units.Vec
+      (unsafe
+        (deref ptr).units)]
+    [n : i64 view.units.len]
+    (when (or (not view.coff) (= n 0)) (return unit))
+    (let
+      [data-comdats : i64 (coff-count-non-fn-comdat-data (& dunits))]
+      [abort-thunks : i64 0]
+      [cheap-total : i64 (+ coff-section-reserve data-comdats)]
+      [active-count : i64 0]
+      (for [i (iterator.range 0 n)]
+        (let
+          [fu (& (array-ref view.units.slots i))]
+          [folded? : bool
+            (and (< i view.fold.len) (>= (array-ref view.fold.slots i) 0))]
+          (cond
+            [folded? unit]
+            [(>= fu.helper 0) unit]
+            [(coff-abort-thunk-sym? (& fu.symbol))
+              (+= abort-thunks 1)
+              (+= cheap-total 1)]
+            [fu.function-section
+              (+= active-count 1)
+              (+=
+                cheap-total
+                (+
+                  (coff-unit-section-cost fu)
+                  (if (>= fu.seh-push-count 0)
+                    1
+                    0)))]
+            [else unit])))
+      (when
+        (or (= active-count 0) (<= cheap-total section-limit))
+        (return unit))
+      (let
+        [folded : (__tl_dyn-array bool) (__tl_make-array bool n)]
+        [active : (__tl_dyn-array bool) (__tl_make-array bool n)]
+        [cost : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [exact-fn-cost : i64 0]
+        (for [i (iterator.range 0 n)]
+          (let
+            [fu (& (array-ref view.units.slots i))]
+            [is-folded? : bool
+              (and (< i view.fold.len) (>= (array-ref view.fold.slots i) 0))]
+            (set! (array-ref folded i) is-folded?)
+            (when
+              (and
+                (not is-folded?)
+                (< fu.helper 0)
+                (not (coff-abort-thunk-sym? (& fu.symbol)))
+                fu.function-section)
+              (let
+                [c : i64 (coff-unit-section-cost fu)]
+                (set! (array-ref active i) true)
+                (set! (array-ref cost i) c)
+                (+= exact-fn-cost c)))))
+        (let
+          [unique-xdata : i64 (coff-count-unique-xdata (& view) (& folded))]
+          [unique-paths : i64 (coff-count-unique-abort-paths (& view.rows))]
+          [fixed : i64
+            (+
+              coff-section-reserve
+              (+ data-comdats (+ abort-thunks (+ unique-xdata unique-paths))))]
+          [budget : i64
+            (if (> section-limit fixed)
+              (- section-limit fixed)
+              0)]
+          (when (<= exact-fn-cost budget) (return unit))
+          (let
+            [reachable : (__tl_dyn-array bool)
+              (coff-compute-reachable (& view) (& dunits) export-hashes)]
+            [shape-counts : shrink_map.Map (shrink_map.with-capacity (* n 2))]
+            [kept : (__tl_dyn-array bool) (__tl_make-array bool n)]
+            [used : i64 0]
+            ;; Count shape buckets over active reachable units to spot linker
+            ;; ICF candidates.
+            (for [i (iterator.range 0 n)]
+              (when
+                (and (array-ref active i) (array-ref reachable i))
+                (let
+                  [sk : i64
+                    (coff-icf-shape-key (& (array-ref view.units.slots i)))]
+                  (shrink_map.insert-ref!
+                    (&mut shape-counts)
+                    sk
+                    (+ (shrink_map.get-value-or (& shape-counts) sk 0) 1)))))
+            ;; Pass 0: local (`discard`) COMDATs; Pass 1: unreachable GC
+            ;; targets; Pass 2: reachable ICF-shape duplicates; Pass 3:
+            ;; remaining reachable units without abort rows (spilling unique
+            ;; reachable abort-row units to plain `.text` lets
+            ;; `compiler_asm_abort_rows` delta-pack their `.rdata$TLAS.*`).
+            (for [tier (iterator.range 0 4)]
+              (for [i (iterator.range 0 n)]
+                (when
+                  (and (array-ref active i) (not (array-ref kept i)))
+                  (let
+                    [fu (& (array-ref view.units.slots i))]
+                    [take? : bool
+                      (cond
+                        [(= tier 0) fu.local?]
+                        [(= tier 1) (not (array-ref reachable i))]
+                        [(= tier 2)
+                          (>
+                            (shrink_map.get-value-or
+                              (& shape-counts)
+                              (coff-icf-shape-key fu)
+                              0)
+                            1)]
+                        [else (= fu.row-count 0)])]
+                    (when
+                      (and take? (<= (+ used (array-ref cost i)) budget))
+                      (set! (array-ref kept i) true)
+                      (+= used (array-ref cost i)))))))
+            ;; Spill every non-admitted active unit (and its folded twins and
+            ;; `CoffComdatText` switch tables) to plain `.text`.
+            (let
+              [spilled : symbol_map.Map (symbol_map.with-capacity n)]
+              (for [i (iterator.range 0 n)]
+                (when
+                  (and (array-ref active i) (not (array-ref kept i)))
+                  (set! (array-ref view.units.slots i).function-section false)
+                  (symbol_map.insert-ref!
+                    (&mut spilled)
+                    (string.copy (& (array-ref view.units.slots i).symbol))
+                    1)))
+              (for [i (iterator.range 0 n)]
+                (when
+                  (array-ref folded i)
+                  (let
+                    [k : i64 (array-ref view.fold.slots i)]
+                    (when
+                      (and
+                        (>= k 0)
+                        (not (array-ref view.units.slots k).function-section))
+                      (set!
+                        (array-ref view.units.slots i).function-section
+                        false)))))
+              (coff-rewrite-spilled-switch-tables! (&mut dunits) (& spilled)))))))))
+
+(define (cap-coff-function-sections!
+  [sink-address : i64]
+  [export-hashes : (& (__tl_dyn-array i64))]) : unit
+  (cap-coff-function-sections-with-limit! sink-address export-hashes 32767))

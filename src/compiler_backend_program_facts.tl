@@ -1971,17 +1971,26 @@
                               absolute
                               compact?)]
                           [_ unit]))]))
-                (mir_obj.mir-data-sink-end-unit!
-                  sink
-                  (&
+                (let
+                  [sw-section
                     (compiler-backend-switch-table-section
                       program-index
                       target
                       name
                       sectioned?
-                      (or absolute compact?)))
-                  -1
-                  start))])]))))
+                      (or absolute compact?))]
+                  ;; A COFF COMDAT switch table shares the function's `.text`
+                  ;; COMDAT; emit it at tier 0 (after functions) so the COMDAT
+                  ;; key symbol stays at offset 0 of its section.
+                  [sw-tier : i64
+                    (match (& sw-section)
+                      [(CoffComdatText _) 0]
+                      [_ -1])]
+                  (mir_obj.mir-data-sink-end-unit!
+                    sink
+                    (& sw-section)
+                    sw-tier
+                    start)))])]))))
 
 (define (compiler-backend-emit-closure-descriptors!
   [sink : mir_obj.MirDataSinkHandle]

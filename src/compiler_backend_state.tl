@@ -700,18 +700,18 @@
       compiler-backend-coff-sections-per-function
       compiler-backend-coff-sections-per-closure-entry)))
 
-;; A closed executable image also keeps one `.text`: there the compiler owns
-;; the whole text and folds identical functions into one body
-;; (mir_shrink.fold-identical-functions!), which only ordinary `.text` can
-;; share.
+;; Closed Windows executables (-O2/-Os) always opt into per-function COFF
+;; COMDATs so PE section GC and ICF can drop dead code and fold twins;
+;; `mir_shrink.cap-coff-function-sections!` spills excess functions to plain
+;; `.text` when a huge object would exceed the 32767-section COFF limit.
 (define (compiler-backend-state-set-function-sections!
   [state : CompilerBackendState]
   [function-count : i64]) : unit
   (unsafe
     (set!
       (deref (compiler-backend-state-ptr state)).function-sections
-      (and
-        (not (compiler-backend-state-closed-executable? state))
+      (or
+        (compiler-backend-state-closed-executable? state)
         (<= function-count compiler-backend-coff-function-section-limit)))))
 
 (define (compiler-backend-state-set-library-object!
