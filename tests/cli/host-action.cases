@@ -336,8 +336,8 @@ stdout contains Built {{dir}}/pkg/vendor/math/target/release/stage1_math.tlci
 stdout not-contains stage1_pkg.tlci
 in file {{dir}}/pkg/target/release/stage1_pkg.s
 contains main:
-contains .extern _tl___tl_package_stage1_5fmath_2fsrc_2flib_2etl_3a_3alib_2fadd_2done
-not-contains _tl___tl_package_stage1_5fmath_2fsrc_2flib_2etl_3a_3alib_2fadd_2done:
+contains .extern _tl___tl_package_stage1_5fmath_2fsrc_2flib_2etl_3a_3astage1_5fmath_2esrc_2elib_2fadd_2done
+not-contains _tl___tl_package_stage1_5fmath_2fsrc_2flib_2etl_3a_3astage1_5fmath_2esrc_2elib_2fadd_2done:
 step producer-identity
 run --producer-identity
 stdout capture producer ^([0-9a-f]{40})$
@@ -357,7 +357,7 @@ stdout not-contains   (none)
 # (the native producer, tlci loader, embedded stdlib image and CTFE): this step
 # is most of the gate's cost, and that cost is inherent.
 step package-tlci-native-verify
-run run "{{root}}/src/tests/compiler_tlci_native_producer_smoke.tl" --stdlib-root "{{root}}/stdlib" --stdlib-root "{{root}}/src" -- "{{dir}}/pkg/vendor/math/target/release/stage1_math.tlci" macros/add-one-macro math.add-one macros/all-macro macros/unsupported-macro
+run run "{{root}}/src/tests/compiler_tlci_native_producer_smoke.tl" --stdlib-root "{{root}}/stdlib" --stdlib-root "{{root}}/src" -- "{{dir}}/pkg/vendor/math/target/release/stage1_math.tlci" stage1_math.src.macros/add-one-macro math.add-one stage1_math.src.macros/all-macro stage1_math.src.macros/unsupported-macro
 stdout empty
 stderr empty
 step build-package-repeat

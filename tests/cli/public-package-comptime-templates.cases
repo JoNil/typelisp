@@ -232,7 +232,7 @@ file app/src/main.tl
 end-file
 file offline.tl
 (import picks.src.lib as p)
-(import helper as h)
+(import picks.src.helper as h)
 
 (define (main) : i64
   (if (= (h.pick 2 40) 7)
