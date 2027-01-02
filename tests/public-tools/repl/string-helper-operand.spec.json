@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stdout_exact": "TypeLisp REPL. Type .help for commands.\ntl> Loaded tests/public-tools/repl/string-helper.tl\ntl> bool\ntl> true\ntl> tl> ",
+  "stderr_exact": "error[E0201]: typecheck: unbound name string-length\n  --> <repl>:1:7\n   |\n 1 | (pad (string-length \"Pair\") 3)\n   |       ^\n   = help: string-length is provided by stdlib.string — add (import stdlib.string)\n"
+}

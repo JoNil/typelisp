@@ -1,0 +1,15 @@
+# Safety corpus cases: mutable borrowed enum match binding owned payloads as &mut (#10993).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+mut_borrowed_enum_match_ok|check-ok|tests/safety/mut_borrowed_enum_match_ok.tl|-|-
+mut_borrowed_enum_nested_non_copy_reject|check-fail|tests/safety/mut_borrowed_enum_nested_non_copy_reject.tl|tests/safety/mut_borrowed_enum_nested_non_copy_reject.tl:13:6|error[E0213]: typecheck: a mutable borrowed enum pattern binds a non-Copy payload only to a name or `_`
+mut_borrowed_enum_move_out_reject|check-fail|tests/safety/mut_borrowed_enum_move_out_reject.tl|tests/safety/mut_borrowed_enum_move_out_reject.tl:13:20|error[E0208]: typecheck: cannot move a `String` out of a mutable reference
+mut_borrowed_enum_alias_place_reject|check-fail|tests/safety/mut_borrowed_enum_alias_place_reject.tl|tests/safety/mut_borrowed_enum_alias_place_reject.tl:17:28|error[E0207]: typecheck: cannot immutably borrow mutably borrowed place `w`
+mut_borrowed_enum_alias_scrutinee_reject|check-fail|tests/safety/mut_borrowed_enum_alias_scrutinee_reject.tl|tests/safety/mut_borrowed_enum_alias_scrutinee_reject.tl:15:26|error[E0207]: typecheck: cannot mutably borrow borrowed place `w`
+mut_borrowed_enum_shared_scrutinee_reject|check-fail|tests/safety/mut_borrowed_enum_shared_scrutinee_reject.tl|tests/safety/mut_borrowed_enum_shared_scrutinee_reject.tl:9:3|error[E0207]: typecheck: set! deref requires mutable access
+mut_borrowed_enum_shared_view_reject|check-fail|tests/safety/mut_borrowed_enum_shared_view_reject.tl|tests/safety/mut_borrowed_enum_shared_view_reject.tl:13:10|error[E0208]: typecheck: cannot move a `(&mut b Wrap)` out of a shared reference
+mut_borrowed_enum_escape_local_reject|check-fail|tests/safety/mut_borrowed_enum_escape_local_reject.tl|tests/safety/mut_borrowed_enum_escape_local_reject.tl:10:3|error[E0210]: typecheck: match arm result type mismatch: expected (&mut a String), found (&mut w String)
+mut_borrowed_enum_nested_mutref_escape_reject|check-fail|tests/safety/mut_borrowed_enum_nested_mutref_escape_reject.tl|tests/safety/mut_borrowed_enum_nested_mutref_escape_reject.tl:7:3|error[E0210]: typecheck: match arm result type mismatch: expected (&mut a i64), found (&mut b i64)
+mut_borrowed_enum_nested_mutref_store_reject|check-fail|tests/safety/mut_borrowed_enum_nested_mutref_store_reject.tl|tests/safety/mut_borrowed_enum_nested_mutref_store_reject.tl:19:25|error[E0210]: typecheck: call `put!` argument 2 (parameter `v`) type mismatch: expected (&mut a Cell), found (&mut local Cell)
+mut_borrowed_enum_guard_move_out_reject|check-fail|tests/safety/mut_borrowed_enum_guard_move_out_reject.tl|tests/safety/mut_borrowed_enum_guard_move_out_reject.tl:14:23|error[E0208]: typecheck: cannot move a `String` out of a mutable reference
+mut_borrowed_enum_guard_alias_reject|check-fail|tests/safety/mut_borrowed_enum_guard_alias_reject.tl|tests/safety/mut_borrowed_enum_guard_alias_reject.tl:18:26|error[E0207]: typecheck: cannot immutably borrow mutably borrowed place `w`

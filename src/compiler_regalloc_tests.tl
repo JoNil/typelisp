@@ -21080,78 +21080,6 @@
         (and (= count 5) (= mask 87))
         "only vars 0, 1, 2, 4, and 6 conflict with either component member"))))
 
-(test
-  regalloc-ep-segments-pair-matches-separate
-  (let
-    [func : ir.CompilerIrFunction
-      (irt.func
-        "function @ep_pair_test(p=%0:i64) -> i64 vars 6 {
-          entry:
-            %1 = mov 0 : i64
-            jump loop
-          loop:
-            %2 = phi [%1, entry], [%4, loop] : i64
-            %3 = add %2, %0 : i64
-            %4 = add %3, 1 : i64
-            %5 = lt %4, 10 : bool
-            branch %5, loop, exit
-          exit:
-            return %4
-        }")]
-    [liveness : live.CompilerFunctionLiveness
-      (live.compiler-live-analyze-function-edge-precise (& func))]
-    [mask : (__tl_dyn-array i64) (__tl_make-array i64 6)]
-    (set! (array-ref mask 1) 1)
-    (set! (array-ref mask 2) 1)
-    (set! (array-ref mask 4) 1)
-    (let
-      [co-sep : (__tl_dyn-array reg.CompilerRegIntervalSeq)
-        (reg.compiler-reg-live-interval-selection-ep-segments
-          (& func)
-          (& liveness)
-          (& mask)
-          false)]
-      [al-sep : (__tl_dyn-array reg.CompilerRegIntervalSeq)
-        (reg.compiler-reg-live-interval-selection-ep-segments
-          (& func)
-          (& liveness)
-          (& mask)
-          true)]
-      [pair : reg.CompilerRegEpSegsPair
-        (reg.compiler-reg-live-interval-selection-ep-segments-pair
-          (& func)
-          (& liveness)
-          (& mask))]
-      [ok : bool true]
-      (for [v (iterator.range 0 6)]
-        (let
-          [c1 : i64 (array-ref co-sep v).len]
-          [c2 : i64 (array-ref pair.coalesce v).len]
-          [a1 : i64 (array-ref al-sep v).len]
-          [a2 : i64 (array-ref pair.alloc v).len]
-          (when (or (!= c1 c2) (!= a1 a2)) (set! ok false))
-          (when
-            (= c1 c2)
-            (for [i (iterator.range 0 c1)]
-              (let
-                [xs : i32 (array-ref (array-ref co-sep v).slots i).start]
-                [xe : i32 (array-ref (array-ref co-sep v).slots i).end]
-                [ys : i32 (array-ref (array-ref pair.coalesce v).slots i).start]
-                [ye : i32 (array-ref (array-ref pair.coalesce v).slots i).end]
-                (when (or (!= xs ys) (!= xe ye)) (set! ok false)))))
-          (when
-            (= a1 a2)
-            (for [i (iterator.range 0 a1)]
-              (let
-                [xs : i32 (array-ref (array-ref al-sep v).slots i).start]
-                [xe : i32 (array-ref (array-ref al-sep v).slots i).end]
-                [ys : i32 (array-ref (array-ref pair.alloc v).slots i).start]
-                [ye : i32 (array-ref (array-ref pair.alloc v).slots i).end]
-                (when (or (!= xs ys) (!= xe ye)) (set! ok false)))))))
-      (test.assert-true
-        ok
-        "fused ep-segments-pair must match separate no-live-in and live-in passes"))))
-
 ;; ---------------------------------------------------------------------------
 ;; Scalar arguments of an Internal call that also passes a register group.
 ;; ---------------------------------------------------------------------------
@@ -22317,11 +22245,12 @@
       [_fill : unit
         (for [v (iterator.range 0 6)]
           (set! (array-ref mask v) 1))]
-      [ep-pair : reg.CompilerRegEpSegsPair
-        (reg.compiler-reg-live-interval-selection-ep-segments-pair
+      [ep-segs : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+        (reg.compiler-reg-live-interval-selection-ep-segments
           (& func)
           (& ep-liveness)
-          (& mask))]
+          (& mask)
+          true)]
       [plan : reg.CompilerRegPlan
         (compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
       [merge-entry : i64 12]
@@ -22352,25 +22281,15 @@
               (= (array-ref idx.ends 3) (+ merge-entry 1))
               (= (array-ref idx.starts 4) merge-entry)
               (> (array-ref idx.ends 4) (+ merge-entry 1)))])]
-      [ep-pair-ok? : bool
+      [ep-segs-ok? : bool
         (let
-          [co2
-            (reg.compiler-reg-interval-seq-ref (array-ref ep-pair.coalesce 2) 0)]
-          [co4
-            (reg.compiler-reg-interval-seq-ref (array-ref ep-pair.coalesce 4) 0)]
-          [al2
-            (reg.compiler-reg-interval-seq-ref (array-ref ep-pair.alloc 2) 0)]
-          [al4
-            (reg.compiler-reg-interval-seq-ref (array-ref ep-pair.alloc 4) 0)]
+          [ep2 (reg.compiler-reg-interval-seq-ref (array-ref ep-segs 2) 0)]
+          [ep4 (reg.compiler-reg-interval-seq-ref (array-ref ep-segs 4) 0)]
           (and
-            (= co2.start merge-entry)
-            (= co2.end (+ merge-entry 1))
-            (= co4.start merge-entry)
-            (reg.compiler-reg-interval-overlap? co2 co4)
-            (= al2.start merge-entry)
-            (= al2.end (+ merge-entry 1))
-            (= al4.start merge-entry)
-            (reg.compiler-reg-interval-overlap? al2 al4)))]
+            (= ep2.start merge-entry)
+            (= ep2.end (+ merge-entry 1))
+            (= ep4.start merge-entry)
+            (reg.compiler-reg-interval-overlap? ep2 ep4)))]
       [plan-ok? : bool
         (match plan
           [(Plan assignments _ _ _ _ _)
@@ -22387,7 +22306,7 @@
                       [(No) false])]
                   [(No) false])]
               [(No) false])])]
-      (and hull-ok? ep-sel-ok? ep-pair-ok? plan-ok?))))
+      (and hull-ok? ep-sel-ok? ep-segs-ok? plan-ok?))))
 
 (cfg
   test
@@ -22434,6 +22353,93 @@
   (test.assert-true
     (compiler-reg-parallel-phi-backedge-swap-ok? Windows)
     "Win64: dead phi before backedge-swap phis gets a distinct home from all live loop phis"))
+
+;; `dead` starts with a result nobody reads (%8) while the loop carry %2 is
+;; live through the block. Sharing a home would overwrite %2, even though the
+;; operation could reuse its operand's register were %2 to die there. %2 ends in
+;; `live`, laid out just before, so a live segment of %2 opens at `dead`.
+(cfg
+  test
+  (define (compiler-reg-dead-result-apart?
+    [target-abi : cabi.CompilerRegTargetAbi]
+    [ty : (& str)]
+    [op : (& str)]) : bool
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          (str_cat.str-cat
+            "function @dead_result(n=%0:i64, x=%1:"
+            ty
+            ", y=%10:"
+            ty
+            ") -> "
+            ty
+            " vars 11 {
+             entry:
+               jump header
+             header:
+               %2 = phi [%1, entry], [%3, merge] : "
+            ty
+            "
+               %4 = phi [0, entry], [%5, merge] : i64
+               %6 = lt %4, %0 : i64
+               branch %6, body, exit
+             body:
+               %7 = eq %4, 3 : i64
+               branch %7, dead, live
+             live:
+               %9 = add %2, %10 : "
+            ty
+            "
+               jump merge
+             dead:
+               %8 = "
+            op
+            " : "
+            ty
+            "
+               jump merge
+             merge:
+               %3 = phi [%2, dead], [%9, live] : "
+            ty
+            "
+               %5 = add %4, 1 : i64
+               jump header
+             exit:
+               return %2
+             }"))]
+      (match (compiler-reg-plan-function-scalar-for-abi target-abi (& func))
+        [(Plan assignments _ _ _ _ _)
+          (match (reg.compiler-reg-assignment-lookup assignments 2)
+            [(Some live-home)
+              (match (reg.compiler-reg-assignment-lookup assignments 8)
+                [(Some dead-home)
+                  (not
+                    (reg.compiler-reg-location-eq? (& live-home) (& dead-home)))]
+                [(No) true])]
+            [(No) false])]))))
+
+(cfg
+  test
+  (define (compiler-reg-dead-result-check! [ty : (& str)] [op : (& str)]) : unit
+    (test.assert-true (compiler-reg-dead-result-apart? Linux ty op) "Linux")
+    (test.assert-true (compiler-reg-dead-result-apart? Windows ty op) "Win64")))
+
+(test
+  regalloc-dead-integer-result-keeps-off-live-operand
+  (compiler-reg-dead-result-check! "i64" "add %2, 3"))
+
+(test
+  regalloc-dead-float-result-keeps-off-live-operand
+  (compiler-reg-dead-result-check! "f64" "mul %2, %10"))
+
+(test
+  regalloc-dead-mul-add-result-keeps-off-live-operand
+  (compiler-reg-dead-result-check! "f64" "float_mul_add %2, %10, %10"))
+
+(test
+  regalloc-dead-float-select-result-keeps-off-live-operand
+  (compiler-reg-dead-result-check! "f64" "select %7, %2, %10 lanes 0"))
 
 ;; Differential verification of sparse `compiler-live-after` vs `(cfg test)`
 ;; dense `compiler-live-block-instr-after` across every block & instruction,
@@ -24932,7 +24938,7 @@
 (cfg
   test
   (define (compiler-reg-reads-at-use?
-    [ty : String]
+    [ty : (& str)]
     [between : String]
     [use : String]
     [frozen? : bool]) : bool
@@ -25117,7 +25123,7 @@ entry:
   (define (compiler-reg-reads-at-every-use?
     [globals : String]
     [others : String]
-    [ty : String]
+    [ty : (& str)]
     [written? : bool]
     [body : String]) : bool
     (match (irt.program

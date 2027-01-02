@@ -590,6 +590,9 @@
         [out : EventRecord (begin-record "command-status")]
         (string-field (&mut out) "command" command)
         (int-field (&mut out) "exit_code" status)
+        (when
+          (compiler-telemetry?)
+          (int-field (&mut out) "peak_rss_kib" (peak-rss-kib 0)))
         (finish-record! out))))
   (if (= event-write-status 0)
     status

@@ -19,6 +19,7 @@
 ;# ```typelisp
 ;# (import stdlib.byte_buf)
 ;# (import stdlib.crypto_sha512)
+;# (import stdlib.string)
 ;# (define (main) : i64
 ;#   (let
 ;#     [text : String "abc"]
@@ -73,7 +74,8 @@
 
 ;: Exact public SHA-512 digest bytes in network order.
 (defstruct Sha512Digest
-  (octets (Array u8 64)))
+  (:align 8)
+  (octets (Array u8 64) (:align 8)))
 
 ;: Exact public SHA-384 digest bytes in network order.
 (defstruct Sha384Digest

@@ -145,7 +145,10 @@
         [p (ptr-offset (string-data text) start)]
         (while (<= (+ i 8) n)
           (let
-            [w (ptr-read (ptr-cast (ptr-offset p i) : (Ptr u64)))]
+            [w : u64 0]
+            (ptr-write!
+              (ptr-cast (ptr-addr-of w) : (MutPtr (Array u8 8)))
+              (ptr-read (ptr-cast (ptr-offset p i) : (Ptr (Array u8 8)))))
             (set! h (* (bit-xor h w) m1)))
           (+= i 8))
         (while (< i n)

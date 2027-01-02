@@ -770,9 +770,13 @@
 ;; The unaligned word load is used only when it lies entirely in the payload.
 (define (compiler-lzss-read-word [input : (Ptr u8)] [pos : i64] [size : i64]) : u64
   (if (= size 8)
-    (compiler-lzss-swap-word
+    (let
+      [raw : u64 0]
       (unsafe
-        (ptr-read (ptr-cast (ptr-offset input pos) : (Ptr u64)))))
+        (ptr-write!
+          (ptr-cast (ptr-addr-of raw) : (MutPtr (Array u8 8)))
+          (ptr-read (ptr-cast (ptr-offset input pos) : (Ptr (Array u8 8))))))
+      (compiler-lzss-swap-word raw))
     (let
       [word : u64 0]
       [end : i64 (+ pos size)]
@@ -808,14 +812,14 @@
       [start : i64 (- ,pos (shr (+ ,count 7) 3))]
       [left : i64 (- ,limit start)]
       (if (>= left 8)
-        (begin
-          (set!
-            ,buf
-            (shl
-              (compiler-lzss-swap-word
-                (unsafe
-                  (ptr-read (ptr-cast (ptr-offset ,input start) : (Ptr u64)))))
-              skip))
+        (let
+          [raw : u64 0]
+          (unsafe
+            (ptr-write!
+              (ptr-cast (ptr-addr-of raw) : (MutPtr (Array u8 8)))
+              (ptr-read
+                (ptr-cast (ptr-offset ,input start) : (Ptr (Array u8 8))))))
+          (set! ,buf (shl (compiler-lzss-swap-word raw) skip))
           (set! ,pos (+ start 8))
           (set! ,count (- 64 skip)))
         (begin
@@ -950,28 +954,30 @@
         (while (< copied last)
           (unsafe
             (ptr-write!
-              (ptr-cast (ptr-offset dst copied) : (MutPtr i64))
-              (ptr-read (ptr-cast (ptr-offset src copied) : (Ptr i64)))))
+              (ptr-cast (ptr-offset dst copied) : (MutPtr (Array u8 8)))
+              (ptr-read (ptr-cast (ptr-offset src copied) : (Ptr (Array u8 8))))))
           (+= copied 8))
         (unsafe
           (ptr-write!
-            (ptr-cast (ptr-offset dst last) : (MutPtr i64))
-            (ptr-read (ptr-cast (ptr-offset src last) : (Ptr i64))))))
+            (ptr-cast (ptr-offset dst last) : (MutPtr (Array u8 8)))
+            (ptr-read (ptr-cast (ptr-offset src last) : (Ptr (Array u8 8)))))))
       (if (and (>= ,distance 8) (>= ,length 4))
         ;; Four to seven bytes from a source that ends before `dst`: the
         ;; first and last four bytes, which may overlap each other.
         (let
           [last : i64 (- ,length 4)]
-          [head : u32
+          [head : (Array u8 4)
             (unsafe
-              (ptr-read (ptr-cast src : (Ptr u32))))]
-          [tail : u32
+              (ptr-read (ptr-cast src : (Ptr (Array u8 4)))))]
+          [tail : (Array u8 4)
             (unsafe
-              (ptr-read (ptr-cast (ptr-offset src last) : (Ptr u32))))]
+              (ptr-read (ptr-cast (ptr-offset src last) : (Ptr (Array u8 4)))))]
           (unsafe
-            (ptr-write! (ptr-cast dst : (MutPtr u32)) head))
+            (ptr-write! (ptr-cast dst : (MutPtr (Array u8 4))) head))
           (unsafe
-            (ptr-write! (ptr-cast (ptr-offset dst last) : (MutPtr u32)) tail)))
+            (ptr-write!
+              (ptr-cast (ptr-offset dst last) : (MutPtr (Array u8 4)))
+              tail)))
         (while (< copied ,length)
           (unsafe
             (ptr-write!
@@ -1254,8 +1260,13 @@
 
 ;; Unaligned 8-byte read; the caller keeps `index + 8` inside the source.
 (define (compiler-lzss-word [data : (Ptr u8)] [index : i64]) : i64
-  (unsafe
-    (ptr-read (ptr-cast (ptr-offset data index) : (Ptr i64)))))
+  (let
+    [word : i64 0]
+    (unsafe
+      (ptr-write!
+        (ptr-cast (ptr-addr-of word) : (MutPtr (Array u8 8)))
+        (ptr-read (ptr-cast (ptr-offset data index) : (Ptr (Array u8 8))))))
+    word))
 
 ;; One product hashes a word for all three head tables, since its bits below
 ;; 8k depend on the low k bytes alone: the top 16 bits stand for eight bytes
@@ -1874,43 +1885,13 @@
         capacity
         model))))
 
-;; Copy `count` bytes from `src` to the disjoint `dst`, a word at a time.
+;; Copy `count` bytes from `src` to the disjoint `dst`.
 (define (compiler-lzss-copy-bytes!
   [dst : (MutPtr u8)]
   [src : (Ptr u8)]
   [count : i64]) : unit
-  (let
-    [copied : i64 0]
-    [blocks : i64 (- count 31)]
-    [words : i64 (- count 7)]
-    ;; Four words per step, then single words, then the last bytes.
-    (while (< copied blocks)
-      (let
-        [to : (MutPtr i64)
-          (unsafe
-            (ptr-cast (ptr-offset dst copied) : (MutPtr i64)))]
-        [from : (Ptr i64)
-          (unsafe
-            (ptr-cast (ptr-offset src copied) : (Ptr i64)))]
-        (unsafe
-          (ptr-write! to (ptr-read from)))
-        (unsafe
-          (ptr-write! (ptr-offset to 1) (ptr-read (ptr-offset from 1))))
-        (unsafe
-          (ptr-write! (ptr-offset to 2) (ptr-read (ptr-offset from 2))))
-        (unsafe
-          (ptr-write! (ptr-offset to 3) (ptr-read (ptr-offset from 3)))))
-      (set! copied (+ copied 32)))
-    (while (< copied words)
-      (unsafe
-        (ptr-write!
-          (ptr-cast (ptr-offset dst copied) : (MutPtr i64))
-          (ptr-read (ptr-cast (ptr-offset src copied) : (Ptr i64)))))
-      (set! copied (+ copied 8)))
-    (while (< copied count)
-      (unsafe
-        (ptr-write! (ptr-offset dst copied) (ptr-read (ptr-offset src copied))))
-      (set! copied (+ copied 1)))))
+  (unsafe
+    (string.str-copy-bytes-into src dst 0 count)))
 
 ;; Decode `raw-len` bytes that follow the preset window `history` (empty for
 ;; none): matches may reach back into it, and the literal context of the first

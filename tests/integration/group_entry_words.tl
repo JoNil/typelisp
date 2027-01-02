@@ -1,5 +1,6 @@
 (import stdlib.io)
 (import stdlib.byte_buf)
+(import stdlib.string)
 
 ;; Distinct coefficients catch swapped words, including the scalar argument
 ;; between the two pairs. Recursion keeps an emitted function boundary.

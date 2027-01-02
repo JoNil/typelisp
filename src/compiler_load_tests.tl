@@ -389,7 +389,6 @@
         (load.CompilerLoadTraversalContext
           importer-path-id
           importer-decl-owner-id
-          importer-decl-owner-id
           (& scan-decls))
         decls
         importer-path
