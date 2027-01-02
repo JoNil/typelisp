@@ -14450,9 +14450,7 @@
         (lower.lower-bootstrap-runtime-builtin-id?
           cbi.compiler-builtin-id-tl-private-string-to-int)))
     (not (lower.lower-string-runtime-builtin? "substring"))
-    (not (lower.lower-string-runtime-builtin? "string-slice"))
-    (not (lower.lower-string-runtime-builtin? "string-append"))
-    (not (lower.lower-string-runtime-builtin? "string-concat"))))
+    (not (lower.lower-string-runtime-builtin? "string-slice"))))
 
 (define (compiler-lower-cpu-builtin-shape-ok?) : bool
   (unless

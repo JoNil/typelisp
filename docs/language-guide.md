@@ -372,8 +372,8 @@ use the end-state forms:
   `(import stdlib.string)` and `(string.eq left right)`. Legacy string-path
   imports have been removed: replace `(import "stdlib/string.tl")` with
   `(import stdlib.string)`.
-- Prefer qualified short stdlib names such as `string.append`; flat
-  module-prefixed names such as `string-append` are transitional.
+- Prefer qualified short stdlib names such as `string.append`; the retired
+  bare `string-append`/`string-concat` spellings are unbound in runtime code.
 - Use the prelude spellings `when`, `unless`, `and`, `or`, scalar `for`,
   `any?`, `all?`, `+=`, `-=`, and bracket-arm `cond`:
   `(cond [test expr ...] ... [else fallback ...])`.
@@ -384,8 +384,9 @@ use the end-state forms:
 - Write a body sequence directly in a body position, including `match` and
   `cond` arms, rather than wrapping it in `begin`; `typelisp lint
   --redundant-begin` reports and fixes the wrappers.
-- Build strings with `str-cat` or `text_buf`; do not add
-  `string-append`/`string-concat` chains.
+- Build strings with `str-cat` or `text_buf`; the retired
+  `string-append`/`string-concat` spellings are unbound in runtime code, while
+  macro transformers use `comptime.string-append`.
 - Use `ByteBuf` and borrowed `bytes` views for mutable binary storage, not
   mutable `str` or compiler-private dynamic buffers.
 - Use fixed `(Array T N)` values for fixed storage and vector/slice APIs for

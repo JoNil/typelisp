@@ -1468,8 +1468,7 @@
 ;: ranges may overlap each other; the fresh destination overlaps none of them.
 ;: Concatenate two such byte ranges into a fresh active-arena string.
 (unsafe
-  ;; lint-allow: deprecated-string-concat
-  (define (string-concat
+  (define (string-concat2
     [a : (Ptr u8)]
     [a-len : i64]
     [b : (Ptr u8)]

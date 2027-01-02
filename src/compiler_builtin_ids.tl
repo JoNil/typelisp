@@ -239,8 +239,6 @@
           (id compiler-builtin-id-string-eq 46 "string-eq")
           (id compiler-builtin-id-string-eq-question 47 "string=?")
           (id compiler-builtin-id-eq 192 "eq")
-          (id compiler-builtin-id-string-append 193 "string-append")
-          (id compiler-builtin-id-string-concat 194 "string-concat")
           (id compiler-builtin-id-string-to-int 48 ">int")
           (id compiler-builtin-id-string-ref 49 "string-ref")
           (id compiler-builtin-id-char-at 50 "char-at")
@@ -488,6 +486,7 @@
           (id compiler-builtin-id-runtime-int-to-string 210 "int-to-string")
           (id compiler-builtin-id-runtime-substring 211 "substring")
           (id compiler-builtin-id-runtime-str-view 212 "str-view")
+          (id compiler-builtin-id-runtime-string-concat2 340 "string-concat2")
           (id compiler-builtin-id-runtime-string-concat3 213 "string-concat3")
           (id compiler-builtin-id-runtime-string-concat4 214 "string-concat4")
           (id compiler-builtin-id-runtime-string-concat5 215 "string-concat5")
@@ -552,10 +551,6 @@
             230
             "tl_bytes_mut_view_from_bytes_parts")
           (id compiler-builtin-id-core-macros-module 231 "stdlib.core_macros")
-          (id
-            compiler-builtin-id-core-macros-legacy-module
-            232
-            "stdlib.core-macros")
           (id compiler-builtin-id-fix-slots 233 "slots")
           ;; The checker's hidden environment markers (`tc-*` rows) share the
           ;; environment with user names, so each spelling starts with a newline,
@@ -692,7 +687,6 @@
           (ctfe 12 "__tl_string_to_int")
           (ctfe 13 ">int")
           (ctfe 14 "string-append")
-          (ctfe 15 "string-concat")
           (ctfe 16 "int->string")
           (ctfe 17 "comptime-error")
           (ctfe 18 "error")
@@ -2379,12 +2373,10 @@
       compiler-builtin-id-string-ref
       compiler-builtin-id-char-at
       compiler-builtin-id-eq)
-    (compiler-builtin-id-any4?
+    (compiler-builtin-id-any2?
       name-id
       compiler-builtin-id-string-eq
-      compiler-builtin-id-string-eq-question
-      compiler-builtin-id-string-append
-      compiler-builtin-id-string-concat)))
+      compiler-builtin-id-string-eq-question)))
 
 (cfg
   test
@@ -2405,10 +2397,6 @@
           compiler-builtin-id-string-eq)
         (compiler-builtin-typecheck-stdlib-string-bare-helper-id?
           compiler-builtin-id-string-eq-question)
-        (compiler-builtin-typecheck-stdlib-string-bare-helper-id?
-          compiler-builtin-id-string-append)
-        (compiler-builtin-typecheck-stdlib-string-bare-helper-id?
-          compiler-builtin-id-string-concat)
         (not
           (compiler-builtin-typecheck-stdlib-string-bare-helper-id?
             compiler-builtin-id-string-to-int))

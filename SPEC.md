@@ -1985,9 +1985,9 @@ module:
   (let
     [name : Expr
       (expr-var
-        (string-append
-          (string-append
-            (string-append "generated.codec." (module-name format))
+        (comptime.string-append
+          (comptime.string-append
+            (comptime.string-append "generated.codec." (module-name format))
             ".")
           (type-key T)))]
     `(begin
@@ -4185,7 +4185,7 @@ When a package build has a fetched package, even an unused or test-only one, an
 names with `:link-lib`, and may have `:link-search` or `:link-arg` rows only
 when the `extern` form, every macro in its expansion chain, and the row's string
 literal all originate as literal syntax outside every fetched package. Strings
-computed at compile time (including `expr-string`, `string-append`, and
+computed at compile time (including `expr-string`, `comptime.string-append`, and
 reflection), strings from fetched files, or rows without a known non-fetched
 source origin are refused.
 
@@ -10238,13 +10238,14 @@ sites.
 helpers for two to five operands and expands longer calls to an internal
 `string.concat-all` call over a borrowed native `Slice String` view of one
 compiler-private packed buffer, so long calls allocate no chunk intermediates.
-The deprecated `string-append` and
-`string-concat` names remain staged lint targets for old source, while
-`tl_string_concat*` remains a runtime-plan compatibility ABI documented below.
-They are bare builtin spellings only: `stdlib.string` does not export them, so a
-module-qualified `string.string-append` or `string.string-concat` (through any
-alias or the full module path) is rejected as an unbound name, like any other
-name a module does not declare.
+The bare runtime `string-append` and `string-concat` spellings are removed and
+unbound in runtime code, whether or not `stdlib.string` is imported. Use
+`str-cat`, `stdlib.string`'s `append`/`concat`, or `stdlib.text_buf` instead;
+macro transformers use `comptime.string-append`. `tl_string_concat*` remains a
+runtime-plan compatibility ABI documented below. `stdlib.string` exports
+neither spelling, so a module-qualified `string.string-append` or
+`string.string-concat` (through any alias or the full module path) is likewise
+rejected as an unbound name, like any other name a module does not declare.
 
 **Literal formatting and nominal display.** `stdlib.format` owns the literal
 `args`, `format`, `write!`, and `writeln!` macros, their template scanner, all

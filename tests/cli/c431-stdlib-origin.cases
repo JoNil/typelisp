@@ -650,11 +650,11 @@ file eq.tl
 end-file
 file append.tl
 (import stdlib.string)
-(define (main) : i64 (* 6 (length (string-append "abc" "defg"))))
+(define (main) : i64 (* 6 (length (string.append "abc" "defg"))))
 end-file
 file concat.tl
 (import stdlib.string)
-(define (main) : i64 (* 6 (length (string-concat "abc" "defg"))))
+(define (main) : i64 (* 6 (length (string.concat "abc" "defg"))))
 end-file
 file eq-alias.tl
 (import stdlib.string as s)
@@ -853,7 +853,7 @@ end-file
 file other.tl
 (module other)
 (import stdlib.string)
-(define (go) : i64 (if (string-eq "ab" "ab") (+ (string.string-length "ab") (length (string-append "a" "b"))) 99))
+(define (go) : i64 (if (string-eq "ab" "ab") (+ (string.string-length "ab") (length (string.append "a" "b"))) 99))
 end-file
 file emit_first.tl
 (import other)

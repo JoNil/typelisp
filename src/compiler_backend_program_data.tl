@@ -1183,7 +1183,7 @@
 
 ;; Single header pass over `functions` recording which stdlib/runtime string
 ;; helpers are defined in this program:
-;;   bit 0: substring, bit 1: str-view, bit 2: string-concat[3|4|5],
+;;   bit 0: substring, bit 1: str-view, bit 2: string-concat[2|3|4|5],
 ;;   bit 3: int-to-string.
 (define (compiler-backend-runtime-prelude-helpers-mask
   [backend-state : be_state.CompilerBackendState]
@@ -1224,7 +1224,7 @@
                         (& text)
                         start
                         leaf-len
-                        "string-concat")
+                        "string-concat2")
                       (compiler-backend-runtime-prelude-leaf-eq?
                         (& text)
                         start

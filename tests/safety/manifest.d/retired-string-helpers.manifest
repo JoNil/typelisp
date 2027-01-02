@@ -1,0 +1,7 @@
+# Safety corpus cases: retired bare string concat spellings and the legacy core-macros module name.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+retired_bare_string_append_unimported_reject|check-fail|tests/safety/retired_bare_string_append_unimported_reject.tl|-|typecheck: unbound name string-append
+retired_bare_string_append_imported_reject|check-fail|tests/safety/retired_bare_string_append_imported_reject.tl|-|typecheck: unbound name string-append
+retired_bare_string_concat_imported_reject|check-fail|tests/safety/retired_bare_string_concat_imported_reject.tl|-|typecheck: unbound name string-concat
+retired_core_macros_legacy_import_reject|check-fail|tests/safety/retired_core_macros_legacy_import_reject.tl|-|cannot read import stdlib/core-macros.tl

@@ -5905,7 +5905,7 @@
           (tuple "string.eq" "string-eq")
           (tuple "stdlib.string.eq" "string-eq")
           (tuple "string.append" "string-append")
-          (tuple "string.concat" "string-concat")
+          (tuple "string.concat" "string-append")
           (tuple "string.char-at" "string-ref")
           (tuple "comptime.expr-int" "expr-int")
           (tuple "comptime.error" "comptime-error")

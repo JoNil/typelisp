@@ -80,8 +80,8 @@
       (let
         [seed-name : Expr
           (expr-var
-            (string-concat base (string-append "-seed" (int->string 0))))]
-        [new-name : Expr (expr-var (string-concat base "-new"))]
+            (string-append base (string-append "-seed" (int->string 0))))]
+        [new-name : Expr (expr-var (string-append base "-new"))]
         [push-name : Expr (expr-var (string-append base "-push"))]
         `(begin
           (define ,seed-name : i64

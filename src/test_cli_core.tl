@@ -1971,7 +1971,7 @@
     (= name-id cbi.compiler-builtin-id-runtime-int-to-string)
     (= name-id cbi.compiler-builtin-id-runtime-substring)
     (= name-id cbi.compiler-builtin-id-runtime-str-view)
-    (= name-id cbi.compiler-builtin-id-string-concat)
+    (= name-id cbi.compiler-builtin-id-runtime-string-concat2)
     (= name-id cbi.compiler-builtin-id-runtime-string-concat3)
     (= name-id cbi.compiler-builtin-id-runtime-string-concat4)
     (= name-id cbi.compiler-builtin-id-runtime-string-concat5)
