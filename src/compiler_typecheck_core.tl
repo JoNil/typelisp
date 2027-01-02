@@ -24581,7 +24581,6 @@
         (= info.arm 2)
         (= info.arm 7)
         (= info.arm 15)
-        (= info.arm 16)
         (and
           (= info.arm 5)
           (not (cbi.compiler-builtin-typecheck-array-length-id? info.name-id))))
@@ -46296,14 +46295,12 @@
 ;; id, `a` also its comptime helper aliases), then one type per parameter and
 ;; the result type, each one character of `tc-macro-helper-type-codes`. A table
 ;; instead of one binding call per row keeps this cold, cached setup small.
-(define tc-macro-helper-slots : (Array i64 137)
+(define tc-macro-helper-slots : (Array i64 135)
   (array
     (cbi.compiler-builtin-ctfe-slot "expr-string?")
     (cbi.compiler-builtin-ctfe-slot "expr-string-value")
     (cbi.compiler-builtin-ctfe-slot "string-append")
     (cbi.compiler-builtin-ctfe-slot "string-append")
-    (cbi.compiler-builtin-ctfe-slot "string-concat")
-    (cbi.compiler-builtin-ctfe-slot "string-concat")
     (cbi.compiler-builtin-ctfe-slot "string-length")
     (cbi.compiler-builtin-ctfe-slot "length")
     (cbi.compiler-builtin-ctfe-slot "string-ref")
@@ -46436,7 +46433,7 @@
     (cbi.compiler-builtin-ctfe-slot "expr-binding-clause-list->expr-list")
     (cbi.compiler-builtin-ctfe-slot "expr-binding-clause-list->expr-list")))
 (define tc-macro-helper-signatures : String
-  "aeb|aes|isss|asss|isss|asss|isi|isi|isic|isic|issb|issb|isi|asi|iis|ais|ibe|abe|iie|aie|ase|ise|ase|iese|aese|ieie|aeie|iesee|aesee|iee|aee|iexe|aexe|ieee|ieeee|ieeeee|ix|ax|iexx|aexx|ieeee|aeeee|ip|isp|isPp|iP|ipPP|isiP|ipem|iM|imMM|ieMe|iee|aee|iee|aee|aee|aet|ass|assb|isse|asse|assb|aesex|asse|asse|aeeb|aeee|iee|aee|asn|isn|ies|ies|ieb|ies|ies|ies|iei|ieis|ieie|iei|ieii|iei|ieis|ieii|ieiie|iee|iee|aee|iei|ieb|iei|ieie|iei|ieie|iee|ieb|aeb|ieb|aeb|ieb|aeb|iee|aee|iee|aee|iee|aee|ixi|axi|ixie|axie|iCe|aCe|iCe|aCe|iDi|aDi|iDiC|aDiC|iDx|aDx|iBs|aBs|iBb|aBb|iBe|aBe|iBe|aBe|iFi|aFi|iFiB|aFiB|iFx|aFx|")
+  "aeb|aes|isss|asss|isi|isi|isic|isic|issb|issb|isi|asi|iis|ais|ibe|abe|iie|aie|ase|ise|ase|iese|aese|ieie|aeie|iesee|aesee|iee|aee|iexe|aexe|ieee|ieeee|ieeeee|ix|ax|iexx|aexx|ieeee|aeeee|ip|isp|isPp|iP|ipPP|isiP|ipem|iM|imMM|ieMe|iee|aee|iee|aee|aee|aet|ass|assb|isse|asse|assb|aesex|asse|asse|aeeb|aeee|iee|aee|asn|isn|ies|ies|ieb|ies|ies|ies|iei|ieis|ieie|iei|ieii|iei|ieis|ieii|ieiie|iee|iee|aee|iei|ieb|iei|ieie|iei|ieie|iee|ieb|aeb|ieb|aeb|ieb|aeb|iee|aee|iee|aee|iee|aee|ixi|axi|ixie|axie|iCe|aCe|iCe|aCe|iDi|aDi|iDiC|aDiC|iDx|aDx|iBs|aBs|iBb|aBb|iBe|aBe|iBe|aBe|iFi|aFi|iFiB|aFiB|iFx|aFx|")
 
 ;; e Expr, x ExprList, s String, i i64, b bool, c char, n Never, C clause,
 ;; D clause list, B binding clause, F binding clause list, p pattern,
@@ -46472,7 +46469,7 @@
   [found : (&mut ast.AstMaybeType)]) : TcTypeEnv
   (let
     [pos : i64 0]
-    (for [row (iterator.range 0 136)]
+    (for [row (iterator.range 0 135)]
       (let
         [end (+ pos 1)]
         [id
@@ -52695,16 +52692,11 @@
                   (tc-str-ref-type? (& a0))
                   (tc-type-eq a1 (I64))
                   (tc-type-eq r (Char)))]
-              [(= kind 1)
+              [else
                 (and
                   (tc-string-handle-type? (& a0))
                   (tc-string-handle-type? (& a1))
-                  (tc-type-eq r (Bool)))]
-              [else
-                (and
-                  (tc-str-ref-type? (& a0))
-                  (tc-str-ref-type? (& a1))
-                  (tc-type-eq r (String)))]))
+                  (tc-type-eq r (Bool)))]))
           false))]
     [_ false]))
 
@@ -52713,9 +52705,6 @@
 
 (define (tc-stdlib-string-eq-wrapper-type? [ty : ast.AstType]) : bool
   (tc-stdlib-string-wrapper-type? ty 1))
-
-(define (tc-stdlib-string-copy-wrapper-type? [ty : ast.AstType]) : bool
-  (tc-stdlib-string-wrapper-type? ty 2))
 
 (define (tc-stdlib-string-helper-wrapper-type?
   [base : (& str)]
@@ -52737,8 +52726,6 @@
     [(string.eq base "eq") (tc-stdlib-string-eq-wrapper-type? ty)]
     [(string.eq base "string-eq") (tc-stdlib-string-eq-wrapper-type? ty)]
     [(string.eq base "string=?") (tc-stdlib-string-eq-wrapper-type? ty)]
-    [(string.eq base "string-append") (tc-stdlib-string-copy-wrapper-type? ty)]
-    [(string.eq base "string-concat") (tc-stdlib-string-copy-wrapper-type? ty)]
     [(string.eq base ">int")
       (match (tc-type-strip-region ty)
         [(Func args ret)
@@ -52753,20 +52740,15 @@
         [_ false])]
     [else false]))
 
-(define (tc-stdlib-string-wrapper-decl?
+(define (tc-stdlib-string-ref-wrapper-decl?
   [ctx : TcContext]
   [base : (& str)]
-  [decl : (& ast.AstDecl)]
-  [copy? : bool]) : bool
+  [decl : (& ast.AstDecl)]) : bool
   (match decl
     [(DefFn _ name params ret _ _)
       (and
         (string.eq (tc-env-key-name-text name) base)
-        (tc-type-eq
-          (tc-resolve-type ctx ret)
-          (if copy?
-            (String)
-            (Char)))
+        (tc-type-eq (tc-resolve-type ctx ret) (Char))
         (= (ast.ast-param-list-len params) 2)
         (match (ast.ast-param-list-get params 0 (ast.ast-param-fallback))
           [(Param _ p0 _)
@@ -52774,22 +52756,8 @@
               [(Param _ p1 _)
                 (and
                   (tc-str-ref-type? (& (tc-resolve-type ctx p0)))
-                  (if copy?
-                    (tc-str-ref-type? (& (tc-resolve-type ctx p1)))
-                    (tc-type-eq (tc-resolve-type ctx p1) (I64))))])]))]
+                  (tc-type-eq (tc-resolve-type ctx p1) (I64)))])]))]
     [_ false]))
-
-(define (tc-stdlib-string-ref-wrapper-decl?
-  [ctx : TcContext]
-  [base : (& str)]
-  [decl : (& ast.AstDecl)]) : bool
-  (tc-stdlib-string-wrapper-decl? ctx base decl false))
-
-(define (tc-stdlib-string-copy-wrapper-decl?
-  [ctx : TcContext]
-  [base : (& str)]
-  [decl : (& ast.AstDecl)]) : bool
-  (tc-stdlib-string-wrapper-decl? ctx base decl true))
 
 (define (tc-stdlib-string-helper-declaration-wrapper?
   [ctx : TcContext]
@@ -52856,21 +52824,16 @@
                             (and
                               (tc-str-ref-type? (& (tc-resolve-type ctx left)))
                               (tc-str-ref-type? (& (tc-resolve-type ctx right))))])]))]
-                [(string.eq base "string-append")
-                  (tc-stdlib-string-copy-wrapper-decl? ctx base decl)]
-                [(string.eq base "string-concat")
-                  (tc-stdlib-string-copy-wrapper-decl? ctx base decl)]
                 [else false])]
             [_ false]))))
     false))
 
 ;; The builtin string helpers a module-qualified `stdlib.string` call may
-;; reach: exactly the helper names stdlib.string exports. `string-append`,
-;; `string-concat` and `string-eq` are bare-only spellings with no stdlib.string
-;; export, so `string.string-append`, `string.string-concat` and
-;; `string.string-eq` fall through to ordinary resolution and are reported
-;; unbound. Treating them as builtins made them typecheck and then fail at link
-;; against a module symbol that does not exist (#7883). The set is fixed by the
+;; reach: exactly the helper names stdlib.string exports. `string-eq` is a
+;; bare-only spelling with no stdlib.string export, so `string.string-eq` falls
+;; through to ordinary resolution and is reported unbound. Treating such names
+;; as builtins made them typecheck and then fail at link against a module symbol
+;; that does not exist (#7883). The set is fixed by the
 ;; module's source rather than read from the environment, so every path that
 ;; types a qualified call (the loader's and the single-program lowering
 ;; fixtures', which bind module-qualified imports differently) routes the same
@@ -71297,9 +71260,7 @@
                 (string.eq name "string-ref")
                 (string.eq name "char-at")
                 (string.eq name "string-eq")
-                (string.eq name "string=?")
-                (string.eq name "string-append")
-                (string.eq name "string-concat"))
+                (string.eq name "string=?"))
               "stdlib.string"]
             [else ""])]
         (if (> (string.string-length provider) 0)
@@ -77232,10 +77193,6 @@
                       (tc-sync-variant-name-reaches-cleanup? ctx name)]
                     [else true]))
                 (cond
-                  [(or
-                      (= name cbi.compiler-builtin-id-string-append)
-                      (= name cbi.compiler-builtin-id-string-concat))
-                    false]
                   [(>= leading 0)
                     (tc-sync-variant-name-reaches-cleanup? ctx name)]
                   [else true])))))]
@@ -78339,12 +78296,6 @@
                         (& arg-origins))]
                     [else 0]))
                 (cond
-                  [(or
-                      (= name cbi.compiler-builtin-id-string-append)
-                      (= name cbi.compiler-builtin-id-string-concat))
-                    (if in-caller-arena?
-                      2
-                      0)]
                   [(and in-return-pos? (>= state.ret-enum-id 0))
                     (tc-sync-ret-enum-variant-origin
                       ctx
@@ -79653,6 +79604,7 @@
             name
             name)))]
     [found : ast.AstMaybeType ast.AstMaybeType.No]
+    (when (< helper 0) (return (Err message)))
     (when
       (and
         (or
@@ -79660,7 +79612,8 @@
           ;; Only bare length has an import-free builtin signature.
           (and (= helper cbi.compiler-builtin-id-length) (!= name helper))
           (= helper cbi.compiler-builtin-id-string-to-int)
-          (ctfe_support.ctfe-builtin-int-to-string-id? helper))
+          (ctfe_support.ctfe-builtin-int-to-string-id? helper)
+          (ctfe_support.ctfe-builtin-string-build-id? helper))
         (ctfe_support.ctfe-call-targets-checked? kinds))
       ;; Specialization reports the error before the body suggestion pass.
       (return (Err (tc-unbound-finalize-located-error message))))
@@ -80119,29 +80072,6 @@
       lookup-id
       cbi.compiler-builtin-id-string-eq-question
       "string=?")))
-
-(define (tc-string-copy-helper-call-id?
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [source-id : i64]
-  [lookup-id : i64]) : bool
-  (or
-    (tc-stdlib-string-helper-visible-or-wrapper-id?
-      ctx
-      env
-      source-id
-      (= source-id cbi.compiler-builtin-id-string-append)
-      lookup-id
-      cbi.compiler-builtin-id-string-append
-      "string-append")
-    (tc-stdlib-string-helper-visible-or-wrapper-id?
-      ctx
-      env
-      source-id
-      (= source-id cbi.compiler-builtin-id-string-concat)
-      lookup-id
-      cbi.compiler-builtin-id-string-concat
-      "string-concat")))
 
 ;; Typecheck the private `(__tl_string_ref s i)` intrinsic: a String plus any
 ;; integer index, yielding `char`. Public `string-ref` and `char-at` live in
@@ -80668,7 +80598,7 @@
   (cbi.compiler-builtin-refresh!)
   (let
     [rows
-      "size-of|align-of|offset-of|__tl_string_length|string-length|array-length|length|__tl_array-length|slice-view|slice-mut-view|slice-split-at|slice-split-at-mut|__tl_bytes-view|__tl_bytes-mut-view|__tl_string_ref|string-ref|char-at|atomic-load|atomic-store!|atomic-add!|atomic-fetch-add!|atomic-cas!|volatile-load|volatile-store!|arena-make-atomic|arena-make|make-atomic|make|tls-current-arena|tls-current-arena-set!|__tl_string_eq|__tl_string_to_int|eq|string-eq|string=?|string-append|string-concat|__tl_float_sqrt|__tl_float_to_bits|__tl_float_from_bits|__tl_float_mul_add|c-fn-check|cpuid-eax|cpuid-ebx|cpuid-ecx|cpuid-edx|xgetbv|program-argc|program-argv|program-envp|syscall|append|concat|>int|error|comptime-error|borrowed-owner-hook|module-value?|module-value-type|type-info|type-kind|type-key|type-nominal-module|type-nominal-name|struct-field-count|enum-variant-count|array-element-type|array-dynamic?|tuple-element-count|function-param-count|function-return-type|box-element-type|reference-element-type|type-expr|type-cleanup-owning?|type-cleanup-function|type-declared-align|struct-field-name|struct-field-type|enum-variant-name|enum-variant-payload-count|enum-variant-payload-type|tuple-element-type|function-param-type|struct-field-declared-align"]
+      "size-of|align-of|offset-of|__tl_string_length|string-length|array-length|length|__tl_array-length|slice-view|slice-mut-view|slice-split-at|slice-split-at-mut|__tl_bytes-view|__tl_bytes-mut-view|__tl_string_ref|string-ref|char-at|atomic-load|atomic-store!|atomic-add!|atomic-fetch-add!|atomic-cas!|volatile-load|volatile-store!|arena-make-atomic|arena-make|make-atomic|make|tls-current-arena|tls-current-arena-set!|__tl_string_eq|__tl_string_to_int|eq|string-eq|string=?|__tl_float_sqrt|__tl_float_to_bits|__tl_float_from_bits|__tl_float_mul_add|c-fn-check|cpuid-eax|cpuid-ebx|cpuid-ecx|cpuid-edx|xgetbv|program-argc|program-argv|program-envp|syscall|append|concat|>int|error|comptime-error|borrowed-owner-hook|module-value?|module-value-type|type-info|type-kind|type-key|type-nominal-module|type-nominal-name|struct-field-count|enum-variant-count|array-element-type|array-dynamic?|tuple-element-count|function-param-count|function-return-type|box-element-type|reference-element-type|type-expr|type-cleanup-owning?|type-cleanup-function|type-declared-align|struct-field-name|struct-field-type|enum-variant-name|enum-variant-payload-count|enum-variant-payload-type|tuple-element-type|function-param-type|struct-field-declared-align"]
     (unsafe
       (when
         (= addr 0)
@@ -80931,10 +80861,6 @@
                 (tc-string-eq-helper-call-id? ctx env name-id lookup-id))
               15]
             [(and
-                builtin?
-                (tc-string-copy-helper-call-id? ctx env name-id lookup-id))
-              16]
-            [(and
                 (cbi.compiler-builtin-typecheck-string-to-int-id? lookup-id)
                 (tc-private-intrinsic-unshadowed-id? ctx env lookup-id))
               17]
@@ -81172,7 +81098,6 @@
                   (= arm 6)
                   (= arm 7)
                   (= arm 15)
-                  (= arm 16)
                   (and
                     (= arm 14)
                     (cbi.compiler-builtin-typecheck-string-eq-id? name-id)))
@@ -81379,7 +81304,7 @@
               (Ok
                 (tc-tag-active-region
                   env
-                  (cond [(= arm 16) (String)] [(= arity 2) (Bool)] [else (I64)]))))
+                  (cond [(= arity 2) (Bool)] [else (I64)]))))
             (tc-builtin-argument-error
               ctx
               func
@@ -140911,9 +140836,7 @@
           (csym.compiler-symbol-root-module-id? macro-name.template-module-id))))))
 
 (define (macro-hygiene-prelude-macro-module? [module-id : i64]) : bool
-  (or
-    (= module-id cbi.compiler-builtin-id-core-macros-module)
-    (= module-id cbi.compiler-builtin-id-core-macros-legacy-module)))
+  (= module-id cbi.compiler-builtin-id-core-macros-module))
 
 ;; A name with no user binding can denote a builtin or a runtime declaration.
 (define (macro-hygiene-definition-builtin-id
@@ -144751,24 +144674,13 @@
             [else raw-handle])])]
     (if (= handle -2)
       handle
-      (let
-        [prelude-handle : i64
-          (if (csym.compiler-symbols-handle-found? handle)
-            handle
-            (csym.compiler-symbols-lookup-macro-in-module-id-or
-              symbols
-              cbi.compiler-builtin-id-core-macros-module
-              name-id
-              missing))]
-        (if (csym.compiler-symbols-handle-found? prelude-handle)
-          prelude-handle
-          ;; Compatibility fallback for sources loaded with the old module
-          ;; identity before the core_macros spelling migration.
-          (csym.compiler-symbols-lookup-macro-in-module-id-or
-            symbols
-            cbi.compiler-builtin-id-core-macros-legacy-module
-            name-id
-            missing))))))
+      (if (csym.compiler-symbols-handle-found? handle)
+        handle
+        (csym.compiler-symbols-lookup-macro-in-module-id-or
+          symbols
+          cbi.compiler-builtin-id-core-macros-module
+          name-id
+          missing)))))
 
 (defstruct TcMacroResultIdentityStateData
   (table-id i64)
@@ -163055,9 +162967,7 @@
           (when
             (and
               (< provenance-id 0)
-              (or
-                (= next cbi.compiler-builtin-id-core-macros-module)
-                (= next cbi.compiler-builtin-id-core-macros-legacy-module)))
+              (= next cbi.compiler-builtin-id-core-macros-module))
             (return true))]
         [_ unit])
       (when

@@ -343,8 +343,6 @@ end
     (eq \"a\" \"b\")
     (string-eq \"a\" \"b\")
     (string=? \"a\" \"b\")
-    (string-append \"a\" \"b\")
-    (string-concat \"a\" \"b\")
     42))")
           0)
         44]

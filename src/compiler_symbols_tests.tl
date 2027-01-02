@@ -2152,12 +2152,6 @@
                     (cbi.compiler-builtin-ctfe "string-append")))
                 1)
               (=
-                (compiler-symbols-miss-score
-                  (csym.compiler-symbols-lookup-value-id
-                    symbols
-                    (cbi.compiler-builtin-ctfe "string-concat")))
-                1)
-              (=
                 (compiler-symbol-lookup-score
                   (csym.compiler-symbols-lookup-value-id
                     symbols

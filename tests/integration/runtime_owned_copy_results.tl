@@ -11,7 +11,7 @@
         [a : (Ptr u8) (ptr-cast (__tl_array-data source) : (Ptr u8))]
         [b : (Ptr u8) (ptr-offset a 1)]
         [sub : String (runtime.substring a 1 1)]
-        [two : String (runtime.string-concat a 2 b 1)]
+        [two : String (runtime.string-concat2 a 2 b 1)]
         [three : String (runtime.string-concat3 a 1 b 0 a 2)]
         [four : String (runtime.string-concat4 b 1 a 0 a 1 a 2)]
         [five : String (runtime.string-concat5 a 0 b 1 a 1 b 0 a 2)]

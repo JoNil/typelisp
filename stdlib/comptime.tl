@@ -252,12 +252,6 @@
   (expr-mut-call2 callee place first second))
 
 ;: Concatenate two strings during macro CTFE.
-;; lint-allow: deprecated-string-concat
-(define (string-concat [left : String] [_right : String]) : String
-  left)
-
-;: Alias for `string-concat` during macro CTFE.
-;; lint-allow: deprecated-string-concat
 (define (string-append [left : String] [_right : String]) : String
   left)
 
@@ -512,8 +506,8 @@
 ;: Build an expression that calls a macro hook exported by a module strategy.
 (define (module-hook [module : String] [name : String]) : Expr
   (expr-var
-    (stdlib.comptime.string-concat
-      (stdlib.comptime.string-concat module ".")
+    (stdlib.comptime.string-append
+      (stdlib.comptime.string-append module ".")
       name)))
 
 ;: Return true when an expression is a bool literal.

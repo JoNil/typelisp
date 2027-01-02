@@ -571,10 +571,7 @@
     (ctfe-builtin ">int")))
 
 (define (ctfe-builtin-string-build-id? [name-id : i64]) : bool
-  (ctfe-builtin-id-any2?
-    name-id
-    (ctfe-builtin "string-append")
-    (ctfe-builtin "string-concat")))
+  (= name-id (ctfe-builtin "string-append")))
 
 (define (ctfe-builtin-int-to-string-id? [name-id : i64]) : bool
   (= name-id (ctfe-builtin "int->string")))
@@ -7720,9 +7717,15 @@
     [(= module-id cbi.compiler-builtin-id-fix-stdlib_dot_string)
       (cond
         [(= name-id (ctfe-builtin "append")) (ctfe-builtin "string-append")]
-        [(= name-id (ctfe-builtin "concat")) (ctfe-builtin "string-concat")]
+        [(= name-id (ctfe-builtin "concat")) (ctfe-builtin "string-append")]
         [(= name-id cbi.compiler-builtin-id-eq) (ctfe-builtin "string-eq")]
-        [else name-id])]
+        [(or
+            (= name-id (ctfe-builtin "string-length"))
+            (= name-id (ctfe-builtin "string-ref"))
+            (= name-id (ctfe-builtin ">int"))
+            (= name-id (ctfe-builtin "int->string")))
+          name-id]
+        [else -1])]
     [(and
         (= module-id cbi.compiler-builtin-id-fix-stdlib_dot_comptime)
         (= name-id (ctfe-builtin "error")))

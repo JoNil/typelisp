@@ -16,7 +16,7 @@
 
 (define (raw-concat2 [a : (Ptr u8)] [a-len : i64] [b : (Ptr u8)] [b-len : i64]) : String
   (unsafe
-    (runtime.string-concat a a-len b b-len)))
+    (runtime.string-concat2 a a-len b b-len)))
 
 (define (raw-concat3
   [a : (Ptr u8)]

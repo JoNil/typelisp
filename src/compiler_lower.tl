@@ -12098,7 +12098,7 @@
       [(= base-id cbi.compiler-builtin-id-tl-str-view)
         cbi.compiler-builtin-id-runtime-str-view]
       [(= base-id cbi.compiler-builtin-id-tl-string-concat)
-        cbi.compiler-builtin-id-string-concat]
+        cbi.compiler-builtin-id-runtime-string-concat2]
       [(= base-id cbi.compiler-builtin-id-tl-string-concat3)
         cbi.compiler-builtin-id-runtime-string-concat3]
       [(= base-id cbi.compiler-builtin-id-tl-string-concat4)
@@ -12263,22 +12263,6 @@
     state
     cbi.compiler-builtin-id-tl-string-concat5))
 
-(define (lower-reach-legacy-string-concat-source-id?
-  [session : cis.InternStructuralSessionHandle]
-  [source-id : i64]) : bool
-  (let
-    [raw-id : i64
-      (tc_core.macro-hygiene-global-source-name-id-or
-        session
-        source-id
-        source-id)]
-    ;; These legacy intrinsics have no source definition to resolve. A user
-    ;; definition with the same spelling can retain unused runtime exports,
-    ;; but it cannot change the source program's behavior.
-    (or
-      (= raw-id cbi.compiler-builtin-id-string-append)
-      (= raw-id cbi.compiler-builtin-id-string-concat))))
-
 (define (lower-reach-stdlib-string-concat-logical-id?
   [names : (& names LowerNameCache)]
   [logical-id : i64]) : bool
@@ -12427,11 +12411,7 @@
               (ast.ast-expr-segment-bases-get bases callee-box)]
             (match (ast.ast-expr-unspan-owned-with-segment-bases bases callee)
               [(Var name)
-                (or
-                  (lower-reach-legacy-string-concat-source-id?
-                    (lower-name-cache-structural-session names)
-                    name)
-                  (lower-reach-public-string-concat-source-id? names name))]
+                (lower-reach-public-string-concat-source-id? names name)]
               [_ false])))]
       [_ false])))
 
@@ -12723,24 +12703,20 @@
                           state
                           name))
                       (when
-                        (or
-                          (lower-reach-legacy-string-concat-source-id?
-                            (lower-name-cache-structural-session names)
+                        (and
+                          (= args.len 2)
+                          (lower-reach-public-string-concat-source-id?
+                            names
                             name)
-                          (and
-                            (= args.len 2)
-                            (lower-reach-public-string-concat-source-id?
+                          (or
+                            (lower-reach-string-concat-call?
+                              state.bases
                               names
-                              name)
-                            (or
-                              (lower-reach-string-concat-call?
-                                state.bases
-                                names
-                                (ast.ast-expr-list-get args 0 0))
-                              (lower-reach-string-concat-call?
-                                state.bases
-                                names
-                                (ast.ast-expr-list-get args 1 0)))))
+                              (ast.ast-expr-list-get args 0 0))
+                            (lower-reach-string-concat-call?
+                              state.bases
+                              names
+                              (ast.ast-expr-list-get args 1 0))))
                         (lower-reach-add-string-concat-runtime!
                           all-functions
                           names
@@ -20847,42 +20823,6 @@
   [ty : (& ast.AstType)]) : bool
   (or (lower-string-handle-type? ctx ty) (lower-bytes-handle-type? ctx ty)))
 
-;; A deprecated bare concat spelling (`string-append`, `string-concat`) lowers
-;; to the runtime concat ABI wherever it is not shadowed: as a plain builtin,
-;; or as the stdlib.string helper that typecheck gave the two-String-handle
-;; type (`tc-string-copy-helper-call-id?`, asked through the visibility test it
-;; shares, as for the eq family). The runtime prelude's own `string-concat`
-;; definition does not count as a shadow (see
-;; `lower-stdlib-string-helper-unshadowed-id?`). The spelling is tested by id
-;; first, so other calls pay only two comparisons.
-(define (lower-string-concat-legacy-call-id?
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
-  [type-env : tc_core.TcTypeEnv]
-  [source-id : i64]
-  [name-id : i64]) : bool
-  (and
-    (or
-      (= source-id cbi.compiler-builtin-id-string-append)
-      (= source-id cbi.compiler-builtin-id-string-concat))
-    (or
-      (lower-builtin-call-available-id?
-        (LowerExprScope ctx env type-env)
-        name-id)
-      (and
-        (tc_core.tc-stdlib-string-helper-visible-or-wrapper-id?
-          ctx
-          type-env
-          source-id
-          true
-          name-id
-          source-id
-          (if (= source-id cbi.compiler-builtin-id-string-append)
-            "string-append"
-            "string-concat"))
-        (lower-stdlib-string-helper-unshadowed-id? ctx env state name-id)))))
-
 ;; Whether NAME, a resolved `module/function` key of module MODULE, is declared
 ;; by the stdlib: a user module may have the module's name (#12654).
 (define (lower-stdlib-target?
@@ -20995,35 +20935,17 @@
 (define (lower-string-concat-call-source?
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
-  [type-env : tc_core.TcTypeEnv]
   [written-id : i64]) : bool
   (let
     [name-id : i64 (lower-declaration-key ctx env written-id)]
-    [source-id : i64
-      (tc_core.macro-hygiene-global-source-name-id-or
-        (tc_core.tc-context-structural-session ctx)
-        name-id
-        name-id)]
     (and
       (not (tc_core.macro-hygiene-global-user-binding-id? ctx name-id))
-      (or
-        (lower-string-concat-legacy-call-id?
-          ctx
-          env
-          state
-          type-env
-          source-id
-          name-id)
-        (and
-          (not (lower-own-declaration? ctx written-id))
-          (lower-string-concat-public-key? ctx name-id))))))
+      (not (lower-own-declaration? ctx written-id))
+      (lower-string-concat-public-key? ctx name-id))))
 
 (define (lower-string-concat-call-parts
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
-  [type-env : tc_core.TcTypeEnv]
   [expr : ast.AstExpr]) : LowerMaybeStringConcatCall
   (let
     [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
@@ -21035,29 +20957,14 @@
           [(Var written)
             (let
               [name : i64 (lower-declaration-key ctx env written)]
-              [raw-name-id : i64
-                (tc_core.macro-hygiene-global-source-name-id-or
-                  (tc_core.tc-context-structural-session ctx)
-                  name
-                  name)]
               (if (and
                 (= args.len 2)
-                (not (tc_core.macro-hygiene-global-user-binding-id? ctx name)))
-                (if (or
-                  (lower-string-concat-legacy-call-id?
-                    ctx
-                    env
-                    state
-                    type-env
-                    raw-name-id
-                    name)
-                  (and
-                    (not (lower-own-declaration? ctx written))
-                    (lower-string-concat-public-key? ctx name)))
-                  (Some
-                    (ast.ast-expr-list-get (& args) 0 0)
-                    (ast.ast-expr-list-get (& args) 1 0))
-                  (No))
+                (not (tc_core.macro-hygiene-global-user-binding-id? ctx name))
+                (not (lower-own-declaration? ctx written))
+                (lower-string-concat-public-key? ctx name))
+                (Some
+                  (ast.ast-expr-list-get (& args) 0 0)
+                  (ast.ast-expr-list-get (& args) 1 0))
                 (No)))]
           [_ (No)])]
       [_ (No)])))
@@ -21077,8 +20984,6 @@
 (define (lower-string-concat-exprs-all
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
-  [type-env : tc_core.TcTypeEnv]
   [exprs : (& exprs ast.AstExprList)]) : ast.AstExprList
   (let
     [pending : ast.AstExprList (ast.ast-expr-list-with-capacity 16)]
@@ -21093,7 +20998,7 @@
       (let
         [expr-id : i64 (lower-string-concat-work-pop (&mut pending))]
         [expr : ast.AstExpr (tc_core.tc-context-expr-get ctx expr-id)]
-        (match (lower-string-concat-call-parts ctx env state type-env expr)
+        (match (lower-string-concat-call-parts ctx env expr)
           [(Some nested-left nested-right)
             (ast.ast-expr-list-push (&mut pending) nested-right)
             (ast.ast-expr-list-push (&mut pending) nested-left)]
@@ -27757,12 +27662,12 @@
   (csym.compiler-symbols-handle-found?
     (lower-top-level-value-handle-id ctx name-id)))
 
-;; A bare `stdlib.string` helper spelling (`string-concat`, `string-eq`, ...)
-;; is shadowed only by a local or by the definition an ordinary call of that
+;; A bare `stdlib.string` helper spelling (`string-eq`, `string=?`, `eq`) is
+;; shadowed only by a local or by the definition an ordinary call of that
 ;; spelling reaches through the lowering name cache: one the current module
 ;; declares, or one it imports unqualified (`m.*`, `m.item`), which resolves to
 ;; that module's key.
-;; The runtime prelude's private helpers (its `string-concat` implements the
+;; The runtime prelude's private helpers (its `string-concat2` implements the
 ;; `tl_string_concat` ABI) and stdlib.string's own definitions are what the
 ;; spelling names, not shadows of it. An unresolved bare name in the root file
 ;; also reaches other modules' bare alias keys; the root can name those
@@ -37167,16 +37072,10 @@
   [origin : i64]) : ResultLowerExpr
   (let
     [exprs : ast.AstExprList
-      (lower-string-concat-exprs-all
-        scope.ctx
-        scope.env
-        state
-        scope.type-env
-        args)]
+      (lower-string-concat-exprs-all scope.ctx scope.env args)]
     ;; A single public stdlib wrapper call already has compact, stable codegen.
     ;; Keep it on the ordinary direct-call path; only a nested public tree needs
-    ;; the fused runtime batches. Legacy intrinsics have always used the runtime
-    ;; path, including their two-leaf form.
+    ;; the fused runtime batches.
     (if (and
       (lower-string-concat-public-target? scope.ctx name)
       (= exprs.len 2))
@@ -42834,15 +42733,7 @@
                           result-ty
                           origin)]
                       [(and
-                          (or
-                            (lower-string-concat-public-target? scope.ctx name)
-                            (lower-string-concat-legacy-call-id?
-                              scope.ctx
-                              scope.env
-                              state
-                              scope.type-env
-                              source-id
-                              name-id))
+                          (lower-string-concat-public-target? scope.ctx name)
                           (not
                             (lower-call-args-borrow-temporary? scope (& args))))
                         (lower-string-concat-call
@@ -76992,12 +76883,7 @@
                   "lower: comptime-error is compile-time only"))]
             [(and
                 unshadowed
-                (lower-string-concat-call-source?
-                  scope.ctx
-                  scope.env
-                  state
-                  scope.type-env
-                  name))
+                (lower-string-concat-call-source? scope.ctx scope.env name))
               (lower-return-expr scope state origin-id ret-ty sret-var)]
             [(and
                 unshadowed

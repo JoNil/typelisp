@@ -114620,7 +114620,7 @@
         [(opt-symbol-leaf-matches-from? source-name start "tl_str_view")
           (Some "str-view" 4)]
         [(opt-symbol-leaf-matches-from? source-name start "tl_string_concat")
-          (Some "string-concat" 8)]
+          (Some "string-concat2" 8)]
         [(opt-symbol-leaf-matches-from? source-name start "tl_string_concat3")
           (Some "string-concat3" 16)]
         [(opt-symbol-leaf-matches-from? source-name start "tl_string_concat4")
@@ -123188,7 +123188,7 @@
       [(opt-symbol-leaf-matches-from? name start "int-to-string") true]
       [(opt-symbol-leaf-matches-from? name start "substring") true]
       [(opt-symbol-leaf-matches-from? name start "str-view") true]
-      [(opt-symbol-leaf-matches-from? name start "string-concat") true]
+      [(opt-symbol-leaf-matches-from? name start "string-concat2") true]
       [(opt-symbol-leaf-matches-from? name start "string-concat3") true]
       [(opt-symbol-leaf-matches-from? name start "string-concat4") true]
       [(opt-symbol-leaf-matches-from? name start "string-concat5") true]

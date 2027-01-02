@@ -5435,24 +5435,6 @@
         (= kind (csym.compiler-symbol-kind-defstruct)))]
     [else (= kind (csym.compiler-symbol-kind-defmacro))]))
 
-(define (map-has-module-macro?
-  [map : (& map csym.CompilerSymbolMap)]
-  [module-id : i64])
-  (:cold) : bool
-  (for [slot (iterator.range 0 (shr (array-length map.slots) 1))]
-    (let
-      [at : i64 (shl slot 1)]
-      [stored-key : i64 (array-ref map.slots at)]
-      (when
-        (and
-          (> stored-key 0)
-          (>= (map-key-name-for-module (- stored-key 1) module-id) 0)
-          (=
-            (csym.compiler-symbol-handle-kind (array-ref map.slots (+ at 1)))
-            (csym.compiler-symbol-kind-defmacro)))
-        (return true))))
-  false)
-
 (define (top-candidate-before?
   [left : CompilerSemanticTopCandidateRef]
   [right : CompilerSemanticTopCandidateRef]
@@ -5693,12 +5675,6 @@
         [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
         [session : cis.InternStructuralSessionHandle
           (tc.tc-context-structural-session ctx)]
-        [core-module-id : i64
-          (if (map-has-module-macro?
-            macros
-            cbi.compiler-builtin-id-core-macros-module)
-            cbi.compiler-builtin-id-core-macros-module
-            cbi.compiler-builtin-id-core-macros-legacy-module)]
         (top-map-walk!
           session
           symbols
@@ -5738,7 +5714,7 @@
         (core-macro-walk!
           session
           macros
-          core-module-id
+          cbi.compiler-builtin-id-core-macros-module
           modules
           module-len
           decl-record-indices

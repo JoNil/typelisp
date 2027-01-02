@@ -2,7 +2,7 @@
 (defmacro (reserve [suffix : Expr]) : Decls
   (match suffix
     [(Expr.Var tail)
-      (let [name (expr-var (string-concat "__tl_repl_" tail))]
+      (let [name (expr-var (string-append "__tl_repl_" tail))]
         `(define ,name : i64 7))]
     [_ `(begin)]))
 (reserve probe)

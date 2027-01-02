@@ -429,18 +429,18 @@ run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
 exit 1
 end-if
 
-case entry-string-concat-not-fused-under-wildcard
+case entry-concat-not-fused-under-wildcard
 file g.tl
 (defmacro (mk [v : Expr]) : Module
   `(begin
     (module made)
     (import stdlib.string.*)
-    (define (get) : i64 (string-length (string-concat ,v "c")))))
+    (define (get) : i64 (string-length (concat ,v "c")))))
 end-file
 file main.tl
 (import g)
-(define (string-concat [_a : String] [_b : String]) : String "CUSTOM")
-(defmacro (mine) : String `(string-concat "a" "b"))
+(define (concat [_a : String] [_b : String]) : String "CUSTOM")
+(defmacro (mine) : String `(concat "a" "b"))
 (import (g.mk (mine)) as m)
 (define (main) : i64 (m.get))
 end-file
@@ -453,18 +453,18 @@ exit 7
 run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
 exit 7
 
-case nonroot-string-concat-not-fused-under-wildcard
+case nonroot-concat-not-fused-under-wildcard
 file g.tl
 (defmacro (mk [v : Expr]) : Module
   `(begin
     (module made)
     (import stdlib.string.*)
-    (define (get) : i64 (string-length (string-concat ,v "c")))))
+    (define (get) : i64 (string-length (concat ,v "c")))))
 end-file
 file user.tl
 (import g)
-(define (string-concat [_a : String] [_b : String]) : String "CUSTOM")
-(defmacro (mine) : String `(string-concat "a" "b"))
+(define (concat [_a : String] [_b : String]) : String "CUSTOM")
+(defmacro (mine) : String `(concat "a" "b"))
 (import (g.mk (mine)) as m)
 (define (go) : i64 (m.get))
 end-file

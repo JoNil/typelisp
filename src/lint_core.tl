@@ -1532,9 +1532,7 @@
 
 (define (lint-deprecated-string-concat-name? [name : (& name str)]) : bool
   (or
-    (string.eq name "string-append")
     (string.eq name "string.append")
-    (string.eq name "string-concat")
     (string.eq name "string.concat")
     (string.eq name "string.concat3")
     (string.eq name "string.concat4")

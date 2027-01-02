@@ -103,7 +103,7 @@
   (match prefix
     [(comptime.Expr.Var base)
       (comptime.expr-var
-        (comptime.string-concat
+        (comptime.string-append
           (comptime.string-append base (comptime.int->string 0))
           "-value"))]
     [_ (comptime.expr-int 0)]))

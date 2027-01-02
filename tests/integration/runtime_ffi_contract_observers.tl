@@ -11,7 +11,7 @@
       [b : (Ptr u8) (ptr-offset a 1)]
       (and
         (string.eq (runtime.substring a 1 2) "bc")
-        (string.eq (runtime.string-concat a 2 b 2) "abbc")
+        (string.eq (runtime.string-concat2 a 2 b 2) "abbc")
         (string.eq (runtime.string-concat3 a 1 b 1 a 1) "aba")
         (string.eq (runtime.string-concat4 a 1 b 1 a 1 b 1) "abab")
         (string.eq (runtime.string-concat5 a 1 b 1 a 1 b 1 a 1) "ababa")))))

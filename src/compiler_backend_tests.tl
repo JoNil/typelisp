@@ -11646,7 +11646,7 @@ entry:
             "stdlib/runtime.tl::stdlib.runtime/str-view")
           (ir.compiler-ir-function-seq-prepend
             (compiler-backend-runtime-prelude-test-function
-              "stdlib/runtime.tl::stdlib.runtime/string-concat")
+              "stdlib/runtime.tl::stdlib.runtime/string-concat2")
             (ir.compiler-ir-function-seq-prepend
               (compiler-backend-runtime-prelude-test-function
                 "stdlib/runtime.tl::stdlib.runtime/int-to-string")
