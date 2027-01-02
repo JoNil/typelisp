@@ -2577,7 +2577,6 @@
             (load.compiler-load-serial-test-session-state)]
           (match (compiler_driver_core.compiler-driver-open-tli-catalog-for-session!
             (& load-state)
-            false
             target-cfg
             (& stdlib-roots)
             emit-cfgs

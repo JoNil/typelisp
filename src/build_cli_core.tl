@@ -10801,7 +10801,6 @@
           (load.clone-compiler-pkg-kind (& request.kind)))]
       [req-target : be_state.CompilerBackendTarget
         (be_state.clone-compiler-backend-target (& request.target))]
-      (set! scope.state.debug-stdlib request.root-debug)
       (match (compiler_driver_core.compiler-driver-package-runtime-open-tli!
         (& scope)
         (& request.entry-path)

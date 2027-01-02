@@ -158,6 +158,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-cross-command.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
                 tests/cli/public-prebuilt-debug.cases \
+                tests/cli/public-prebuilt-generated-hydration.cases \
                 tests/cli/public-comptime-purity-effects.cases \
                 tests/cli/public-prebuilt-function-demand.cases \
                 tests/cli/public-prebuilt-spent-macros.cases \
