@@ -170,7 +170,8 @@
   (ProcessInvalidCommand String)
   (ProcessSpawnFailed String)
   (ProcessWaitFailed String)
-  (ProcessUnsupported String))
+  (ProcessUnsupported String)
+  (ProcessImageChanged String))
 
 ;: Action taken when either stream grows beyond its configured byte limit.
 (defenum ProcessCaptureExceedAction
@@ -943,7 +944,8 @@
     [(ProcessInvalidCommand message) message]
     [(ProcessSpawnFailed message) message]
     [(ProcessWaitFailed message) message]
-    [(ProcessUnsupported message) message]))
+    [(ProcessUnsupported message) message]
+    [(ProcessImageChanged message) message]))
 
 ;: Return true when `error` is a command validation diagnostic.
 (define (error-invalid-command? [error : ProcessError]) : bool
@@ -967,6 +969,12 @@
 (define (error-unsupported? [error : ProcessError]) : bool
   (match (error-normalize error)
     [(ProcessUnsupported _) true]
+    [_ false]))
+
+;: Return true when a sealed image path no longer names its pinned file.
+(define (error-image-changed? [error : ProcessError]) : bool
+  (match (error-normalize error)
+    [(ProcessImageChanged _) true]
     [_ false]))
 
 ;: Return the first argv validation error, or `ProcessNoString`.
@@ -1238,6 +1246,7 @@
     [(= kind 1) (ProcessSpawnFailed message)]
     [(= kind 2) (ProcessWaitFailed message)]
     [(= kind 3) (ProcessUnsupported message)]
+    [(= kind 4) (ProcessImageChanged message)]
     [else (ProcessInvalidCommand message)]))
 
 ;: Convert public argv storage to the runtime module's no-cycle representation,
@@ -1470,7 +1479,9 @@
           [(process_runtime.ProcessRuntimeWaitFailed message)
             (ProcessWaitFailed message)]
           [(process_runtime.ProcessRuntimeUnsupported message)
-            (ProcessUnsupported message)]))]))
+            (ProcessUnsupported message)]
+          [(process_runtime.ProcessRuntimeImageChanged message)
+            (ProcessImageChanged message)]))]))
 
 ;: Borrow a child started with capture limits and sample both live lengths
 ;: without consuming its authority or reading its output.
@@ -1505,6 +1516,22 @@
   (ProcessImageScript)
   (ProcessImageIo String))
 
+;: File identity captured directly from the opened descriptor or handle at
+;: `seal-image` time with no extra path lookup. Linux records `fstat`
+;: device, inode (`file-high` is 0), and byte size; Windows records
+;: `FILE_ID_INFO` volume serial, 128-bit file ID, and `GetFileSizeEx` size.
+(defstruct ProcessImageIdentity
+  (device u64)
+  (file-low u64)
+  (file-high u64)
+  (size i64))
+
+;: Start mode for launching a sealed executable image.
+(defenum ProcessImageStartMode
+  (ProcessImagePlain)
+  (ProcessImageContained)
+  (ProcessImageBounded ProcessCaptureLimits))
+
 ;: Immutable launch image of one executable file. On Linux it is a sealed
 ;: executable memfd copy (write, grow, shrink, exec and seal seals); on
 ;: Windows it is a read handle that denies write and delete sharing, on a
@@ -1516,7 +1543,8 @@
   (:cleanup cleanup-process-sealed-image)
   (handle i64 (:opaque) (:cleanup process-sealed-image-handle-cleanup))
   ;; The sealed path. Windows launches only this path, while the handle pins it.
-  (path String (:opaque)))
+  (path String (:opaque))
+  (identity ProcessImageIdentity (:opaque)))
 
 ;: Release a sealed image's native handle.
 (define (process-sealed-image-handle-cleanup [handle : i64]) : unit
@@ -1587,9 +1615,25 @@
             (process_runtime.image-seal path max-bytes))]
         (if (= image.failure process_runtime.process-image-ok)
           (OkProcessSealedImage
-            (ProcessSealedImage image.handle (string.copy path)))
+            (ProcessSealedImage
+              image.handle
+              (string.copy path)
+              (ProcessImageIdentity
+                image.device
+                image.file-low
+                image.file-high
+                image.size)))
           (ErrProcessSealedImage
             (image-failure-public image.failure image.code))))]))
+
+;: Return the file identity captured from the opened descriptor or handle when
+;: `image` was sealed, with no path lookup.
+(define (sealed-image-identity [image : (& ProcessSealedImage)]) : ProcessImageIdentity
+  (ProcessImageIdentity
+    image.identity.device
+    image.identity.file-low
+    image.identity.file-high
+    image.identity.size))
 
 ;: Read up to `count` bytes of the sealed image at `offset`, for digesting
 ;: exactly the bytes a launch executes. Fewer bytes mean the end of the image.
@@ -1616,19 +1660,19 @@
   (unsafe
     (process_runtime.image-path-current? image.handle (& image.path))))
 
-;: Start a contained, capture-limited tree that executes the sealed `image`
-;: instead of reopening a path. `command.executable` is the child's
-;: `argv[0]`, so the caller passes the selected logical path. Windows
-;: `CreateProcess` resolves that path again, so it must be the sealed path,
-;: and the launch is refused unless `sealed-image-names-path?` holds
-;: immediately before it. The path can still be swapped between that check
-;: and `CreateProcess`; a caller that needs the launched bytes rechecks
-;: `sealed-image-names-path?` after the child exits and rejects the run
-;: otherwise. A replacement undone between the two checks is not detected.
-(define (start-bounded-image
+;: Start a child process that executes the sealed `image` instead of
+;: reopening a path, using the requested `mode` (plain, contained, or bounded
+;: capture). `command.executable` is the child's `argv[0]`, so the caller
+;: passes the selected logical path. Linux runs `execveat(fd, "", AT_EMPTY_PATH)`
+;: in every mode. Windows `CreateProcess` resolves that path again, so it must
+;: equal the sealed path, and the launch returns `ProcessImageChanged` if
+;: `sealed-image-names-path?` no longer holds immediately before or inside the
+;: launch path. A caller that needs the launched bytes rechecks
+;: `sealed-image-names-path?` after the child exits.
+(define (start-image
   [command : ProcessCommand]
   [image : (& ProcessSealedImage)]
-  [limits : (& ProcessCaptureLimits)]) : ResultProcessChild
+  [mode : (& ProcessImageStartMode)]) : ResultProcessChild
   (let
     [validation : ProcessMaybeString (command-validation-error command)]
     [info : ProcessMaybeStringInfo (maybe-string-info validation)]
@@ -1644,18 +1688,28 @@
             "process: a Windows sealed image launches only its own path"))]
       [(not (sealed-image-names-path? image))
         (child-error-public
-          (ProcessInvalidCommand
+          (ProcessImageChanged
             "process: the sealed image path no longer names the pinned file"))]
       [else
         (let
           [runtime : process_runtime.ProcessRuntimeCommand
             (runtime-command command)]
           (set! runtime.exec-image image.handle)
-          (apply-capture-limits
-            (child-from-runtime
-              (unsafe
-                (process_runtime.start-contained-command runtime)))
-            limits))])))
+          (match mode
+            [(ProcessImagePlain)
+              (child-from-runtime
+                (unsafe
+                  (process_runtime.tl_process_start runtime)))]
+            [(ProcessImageContained)
+              (child-from-runtime
+                (unsafe
+                  (process_runtime.start-contained-command runtime)))]
+            [(ProcessImageBounded limits)
+              (apply-capture-limits
+                (child-from-runtime
+                  (unsafe
+                    (process_runtime.start-contained-command runtime)))
+                limits)]))])))
 
 ;: Attach validated stdout and stderr capture limits to a started contained child.
 (define (apply-capture-limits

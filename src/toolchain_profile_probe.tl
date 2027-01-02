@@ -5,7 +5,7 @@
 ;# identity. Every probe launches that identity with an exact argv vector, an
 ;# exact enumerated environment, finite stdin, an explicit admitted working
 ;# directory, a deadline and independent stdout/stderr caps, inside the
-;# contained process tree of `stdlib.process.start-bounded-image`. The
+;# contained process tree of `stdlib.process.start-image`. The
 ;# selected path is `argv[0]`, so installation-relative driver lookup stays
 ;# stable.
 ;#
@@ -840,8 +840,8 @@
 (define (launch
   [session : (& ProbeSession)]
   [request : (& ProbeRequest)]
-  [capture : (& process.ProcessCaptureLimits)]) : process.ResultProcessChild
-  (process.start-bounded-image
+  [capture : process.ProcessCaptureLimits]) : process.ResultProcessChild
+  (process.start-image
     (process.ProcessCommand
       (string.copy (& session.pinned.path))
       (process.ProcessStringList (string-list (& request.argv)))
@@ -854,7 +854,7 @@
       false
       false)
     (& session.image)
-    capture))
+    (& (process.ProcessImageBounded capture))))
 
 (define (now-ms) : i64
   (time.ms-or (time.monotonic-ms) -1))
@@ -1065,7 +1065,7 @@
         [(ErrProcessCaptureLimits _)
           (ProbeErr (ProbeInvalidPolicy "probe: capture limits are invalid"))]
         [(OkProcessCaptureLimits capture)
-          (match (launch session request (& capture))
+          (match (launch session request capture)
             [(ErrProcessChild _)
               (ProbeErr
                 (ProbeSpawnFailed "probe: executable could not be started"))]

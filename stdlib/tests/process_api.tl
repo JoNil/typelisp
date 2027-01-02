@@ -1033,6 +1033,64 @@
     (test.assert-true
       (process.error-wait-failed? (ProcessWaitFailed "wait failed"))
       "process wait predicate")
+    (test.assert-true
+      (process.error-image-changed? (ProcessImageChanged "image changed"))
+      "process image changed predicate")
+    (test.assert-false
+      (process.error-invalid-command? (ProcessImageChanged "image changed"))
+      "image changed is distinct from invalid command")
+    (test.assert-false
+      (process.error-spawn-failed? (ProcessImageChanged "image changed"))
+      "image changed is distinct from spawn failed")
+    (assert-owned-string-eq
+      (& (process.error-message (ProcessImageChanged "image changed")))
+      "image changed"
+      "process image changed message")
+    (test.assert-true
+      (process.error-image-changed?
+        (process.error-from-runtime-kind 4 "image changed"))
+      "runtime kind 4 maps to ProcessImageChanged")
+    (let
+      [identity : process.ProcessImageIdentity
+        (process.ProcessImageIdentity
+          (cast 1 : u64)
+          (cast 2 : u64)
+          (cast 3 : u64)
+          4)]
+      (test.assert-i64-eq identity.size 4 "process image identity size"))
+    (let
+      [plain-mode : process.ProcessImageStartMode (process.ProcessImagePlain)]
+      [contained-mode : process.ProcessImageStartMode
+        (process.ProcessImageContained)]
+      (match (process.capture-limits 1024 1024 (process.FailAndTerminate))
+        [(process.OkProcessCaptureLimits limits)
+          (let
+            [bounded-mode : process.ProcessImageStartMode
+              (process.ProcessImageBounded limits)]
+            (test.assert-true
+              (match (& plain-mode)
+                [(process.ProcessImagePlain) true]
+                [_ false])
+              "plain image mode")
+            (test.assert-true
+              (match (& contained-mode)
+                [(process.ProcessImageContained) true]
+                [_ false])
+              "contained image mode")
+            (test.assert-true
+              (match (& bounded-mode)
+                [(process.ProcessImageBounded _) true]
+                [_ false])
+              "bounded image mode"))]
+        [(process.ErrProcessCaptureLimits _)
+          (io.panic "capture limits for image mode test")]))
+    (with
+      ([changed
+          (process.ErrProcessChild (ProcessImageChanged "changed"))
+          process.cleanup-result-process-child])
+      (test.assert-false
+        (process.child-started? (& changed))
+        "process child image changed predicate"))
     (with
       ([started
           (process.OkProcessChild (process.ProcessChild (box 0)))
