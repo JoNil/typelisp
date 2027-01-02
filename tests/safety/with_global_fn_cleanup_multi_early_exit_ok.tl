@@ -3,9 +3,12 @@
 ;; snapshot top-level function variables on binding entry and dispatch
 ;; indirectly on exit.
 (import stdlib.comptime)
+(import stdlib.string)
 
+;; Not `Copy`, so that a call moves it out of its scope.
 (defstruct Handle
-  (id i64))
+  (id i64)
+  (name String))
 
 (define log : i64
   0)
@@ -65,7 +68,7 @@
 
 (define (move-aware-case [move? : bool]) : i64
   (with-move-global
-    [h (Handle 9)]
+    [h (Handle 9 (string.int->string 9))]
     (if move?
       (consume-handle h)
       0)))
