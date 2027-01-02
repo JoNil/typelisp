@@ -6355,7 +6355,11 @@
       (not (tc_core.tc-cleanup-owner-active-id? shadow-layer resource-id))
       (tc_core.tc-ordinary-arena-owner-active-id? shadow-layer arena-id)
       (tc_core.tc-atomic-arena-owner-active-id? shadow-layer atomic-arena-id)
-      (tc_core.tc-region-outlives-or-matches deep arena-id arena-id)
+      (tc_core.tc-region-outlives-or-matches
+        (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0)
+        deep
+        arena-id
+        arena-id)
       (match (tc_core.tc-active-region below-base)
         [(No) true]
         [_ false])
