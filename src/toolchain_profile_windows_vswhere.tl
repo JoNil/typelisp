@@ -3,19 +3,19 @@
 ;# The fixed argument list asks for every product (so Build Tools is
 ;# included), JSON with packages, and exactly the compiler-owned component
 ;# IDs. The parser admits a capped schema only: duplicate keys, instances,
-;# paths or packages, wrong types, malformed paths or versions and cap
-;# overflow all reject the whole document. Selection never picks the newest:
+;# paths, wrong types, malformed paths or versions and cap overflow all reject
+;# the whole document. Packages may repeat an id (Setup keys them by id,
+;# version, chip and language), while every package object still needs unique
+;# keys and a non-empty string id. Selection never picks the newest:
 ;# zero candidates and several unnamed candidates are both errors.
 (import toolchain_profile_windows_import_types as t)
 (import toolchain_profile_windows_import_core as wi)
 (import stdlib.iterator)
 (import stdlib.json)
-(import stdlib.sort)
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
-(import (sort.vec String) as id_sort)
 
 (define max-document-bytes : i64
   8388608)
@@ -227,8 +227,9 @@
 (define (fail [text : String]) : ResultVsInstances
   (ErrVsInstances (str_cat.str-cat "vswhere: " text)))
 
-;; Every package id once; returns whether each required component is present
-;; in `found`, or an error text.
+;; Every package object in turn; returns whether each required component is
+;; present in `found`, or an error text. Repeated ids are the norm in Setup
+;; JSON, which keys packages by id, version, chip and language.
 (define (check-packages
   [members : (& m json.JsonMemberSeq)]
   [required : (& r (Array String 2))]
@@ -241,36 +242,23 @@
         (when
           (> packages.len max-packages)
           (return "packages exceed their cap"))
-        (let
-          [ids : svec.Vec (svec.new)]
-          (for [i (iterator.range 0 packages.len)]
-            (match (& (array-ref packages.slots i))
-              [(json.JsonObject package)
+        (for [i (iterator.range 0 packages.len)]
+          (match (& (array-ref packages.slots i))
+            [(json.JsonObject package)
+              (when
+                (not (unique-keys? package))
+                (return "package has duplicate keys"))
+              (let
+                [id : String (text-of package "id")]
                 (when
-                  (not (unique-keys? package))
-                  (return "package has duplicate keys"))
-                (let
-                  [id : String (text-of package "id")]
+                  (= (string.string-length (& id)) 0)
+                  (return "package lacks a string id"))
+                (for [k (iterator.range 0 2)]
                   (when
-                    (= (string.string-length (& id)) 0)
-                    (return "package lacks a string id"))
-                  (for [k (iterator.range 0 2)]
-                    (when
-                      (string.eq (& id) (& (array-ref required k)))
-                      (set! (array-ref (deref found) k) true)))
-                  (svec.push-ref! (&mut ids) id))]
-              [_ (return "package is not an object")]))
-          (id_sort.sort! (&mut ids))
-          (for [i (iterator.range 1 (svec.len (& ids)))]
-            (when
-              (string.eq
-                (& (svec.get (& ids) (- i 1) ""))
-                (& (svec.get (& ids) i "")))
-              (return
-                (str_cat.str-cat
-                  "duplicate package id "
-                  (svec.get (& ids) i "")))))
-          "")]
+                    (string.eq (& id) (& (array-ref required k)))
+                    (set! (array-ref (deref found) k) true))))]
+            [_ (return "package is not an object")]))
+        ""]
       [_ "packages is not an array"])))
 
 ;: Parse vswhere JSON into the admitted candidates for `family`. Incomplete,

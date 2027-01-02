@@ -1,0 +1,40 @@
+# Real-host Windows discovery, KitsRoot10 registry lookup, CRT probes,
+# persist/reopen/revalidate/consume, and clang-cl.exe CRT probe check (#11254).
+hosts windows
+do none
+target -
+opt -
+
+case discover-windows-real-host
+file hello.tl
+(define (main) : i64
+  7)
+end-file
+sh mkdir -p "{{dir}}/scratch" "{{dir}}/empty-bin"
+sh CCV_vswhere_unix="$(cygpath -F 42)/Microsoft Visual Studio/Installer/vswhere.exe"
+sh test -f "{{vswhere_unix}}" || { echo "missing vswhere.exe at {{vswhere_unix}}" >&2; exit 1; }
+sh CCV_vswhere=$(cygpath -aw "{{vswhere_unix}}")
+sh CCV_vsroot_raw=$("{{vswhere_unix}}" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | tr -d '\r')
+sh test -n "{{vsroot_raw}}" || { echo "vswhere found no VS installation" >&2; exit 1; }
+sh CCV_vsroot_unix=$(cygpath -u "{{vsroot_raw}}")
+sh CCV_clang_cl=""
+sh if [ -f "{{vsroot_unix}}/VC/Tools/Llvm/x64/bin/clang-cl.exe" ]; then CCV_clang_cl=$(cygpath -aw "{{vsroot_unix}}/VC/Tools/Llvm/x64/bin/clang-cl.exe"); elif [ -f "C:/Program Files/LLVM/bin/clang-cl.exe" ]; then CCV_clang_cl=$(cygpath -aw "C:/Program Files/LLVM/bin/clang-cl.exe"); elif command -v clang-cl >/dev/null 2>&1; then CCV_clang_cl=$(cygpath -aw "$(command -v clang-cl)"); else echo "missing clang-cl.exe (checked VS VC/Tools/Llvm/x64/bin, C:/Program Files/LLVM/bin, PATH)" >&2; exit 1; fi
+exec env APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain discover-windows --vswhere "{{vswhere}}" --scratch "{{native-dir}}/scratch" --family msvc --probe-crt --profile-id ci-discover-msvc --store --select md.console
+exit 0
+stderr contains toolchain: metrics probes 5 output-bytes 
+stdout contains profile ci-discover-msvc.md.console bytes
+stdout contains selected ci-discover-msvc.md.console
+exec env APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain show --machine
+exit 0
+stdout contains ci-discover-msvc.md.console
+exec env APPDATA="{{native-dir}}/config" TYPELISP_WINDOWS_LINK="{{native-dir}}/missing-link.exe" LIB="{{native-dir}}/missing" PATH="{{native-dir}}/empty-bin" "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{{native-dir}}/hello.exe" --stdlib-root "{{native-root}}/stdlib" --link-lib user32 --link-explain "{{native-dir}}/hello.explain"
+exit 0
+exec "{{native-dir}}/hello.exe"
+exit 7
+exec env APPDATA="{{native-dir}}/config" "{{compiler}}" config show "{{native-dir}}/hello.tl" --stdlib-root "{{native-root}}/stdlib" --format json
+exit 0
+stdout contains "key":"linker","value":"<redacted>","origin":"user","reason":"toolchain profile ci-discover-msvc.md.console (toolchain select)"
+sh if command -v llvm-readobj >/dev/null 2>&1; then llvm-readobj --coff-imports "{{compiler}}" | grep -qi 'advapi32\.dll' && { echo "compiler statically imports advapi32.dll" >&2; exit 1; }; llvm-readobj --coff-imports "{{dir}}/hello.exe" | grep -qi 'advapi32\.dll' && { echo "generated executable statically imports advapi32.dll" >&2; exit 1; }; fi; true
+exec "{{compiler}}" run "{{native-root}}/tests/toolchain/windows/clang_cl_probe.tl" --stdlib-root "{{native-root}}/stdlib" --stdlib-root "{{native-root}}/src" -- "{{clang_cl}}" "{{native-dir}}/scratch"
+exit 0
+stdout contains ok clang-cl 4 modes

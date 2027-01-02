@@ -66,6 +66,12 @@
     "true"
     false))
 
+(define (with-packages [packages : String]) : String
+  (str_cat.str-cat
+    "{\"instanceId\":\"a1\",\"installationPath\":\"C:\\\\VS\",\"installationVersion\":\"17.1.2.3\",\"productId\":\"p\",\"isComplete\":true,\"isLaunchable\":true,\"isPrerelease\":false,\"packages\":["
+    packages
+    "]}"))
+
 (define (parse [text : String] [llvm : bool] [prerelease : bool]) : vswhere.ResultVsInstances
   (vswhere.parse-instances
     (& text)
@@ -155,6 +161,20 @@
     "vswhere: the named instance is not an admitted candidate"))
 
 (test
+  windows-vswhere-accepts-repeated-package-ids
+  (expect
+    (select
+      (str_cat.str-cat
+        "["
+        (with-packages
+          "{\"id\":\"Microsoft.VisualStudio.Component.VC.Tools.x86.x64\",\"version\":\"17.14.36301\",\"chip\":\"x86\"},{\"id\":\"Microsoft.VisualStudio.Component.VC.Tools.x86.x64\",\"version\":\"17.14.36301\",\"chip\":\"x64\"},{\"id\":\"Microsoft.AspNetCore.SharedFramework.10.0.10.0.16\",\"version\":\"10.0.10\",\"chip\":\"x64\"},{\"id\":\"Microsoft.AspNetCore.SharedFramework.10.0.10.0.16\",\"version\":\"10.0.10\",\"chip\":\"x86\"}")
+        "]")
+      false
+      false
+      "")
+    "selected a1"))
+
+(test
   windows-vswhere-rejects-malformed-documents
   (rejects "{}" "not an array")
   (rejects "[" "truncated")
@@ -197,8 +217,15 @@
     "[{\"instanceId\":\"a1\",\"installationPath\":\"C:\\\\VS\",\"installationVersion\":\"17.1.2.3\",\"productId\":\"p\",\"isComplete\":true,\"isLaunchable\":true,\"isPrerelease\":false}]"
     "missing packages")
   (rejects
-    "[{\"instanceId\":\"a1\",\"installationPath\":\"C:\\\\VS\",\"installationVersion\":\"17.1.2.3\",\"productId\":\"p\",\"isComplete\":true,\"isLaunchable\":true,\"isPrerelease\":false,\"packages\":[{\"id\":\"x\"},{\"id\":\"x\"}]}]"
-    "duplicate package")
+    (str_cat.str-cat "[" (with-packages "{\"id\":\"x\",\"id\":\"y\"}") "]")
+    "package duplicate keys")
+  (rejects
+    (str_cat.str-cat "[" (with-packages "{\"id\":\"\"}") "]")
+    "empty package id")
+  (rejects
+    (str_cat.str-cat "[" (with-packages "{\"id\":1}") "]")
+    "non-string package id")
+  (rejects (str_cat.str-cat "[" (with-packages "42") "]") "package not object")
   (rejects "[[[[[[[[1]]]]]]]]" "nesting cap"))
 
 (test
@@ -538,3 +565,185 @@
                   "\\"))))
           "remove backslash root"))
       (remove-fixture (& root)))))
+
+(define (kits-result [v64 : String] [v32 : String]) : String
+  (match (discovery.resolve-kits-roots (& v64) (& v32))
+    [(OkKitsRoot path) (str_cat.str-cat "ok:" path)]
+    [(ErrKitsRoot message) (str_cat.str-cat "err:" message)]))
+
+(test
+  windows-kits-root-resolution-rejects-missing-and-conflicting-views
+  (expect
+    (kits-result "" "")
+    "err:Windows Kits KitsRoot10 is not registered; pass --sdk-root <dir>")
+  (expect
+    (kits-result "C:\\Program Files (x86)\\Windows Kits\\10\\" "")
+    "ok:C:\\Program Files (x86)\\Windows Kits\\10\\")
+  (expect
+    (kits-result "" "C:\\Program Files (x86)\\Windows Kits\\10\\")
+    "ok:C:\\Program Files (x86)\\Windows Kits\\10\\")
+  (expect
+    (kits-result
+      "C:\\Program Files (x86)\\Windows Kits\\10\\"
+      "c:/program files (x86)/windows kits/10")
+    "ok:C:\\Program Files (x86)\\Windows Kits\\10\\")
+  (expect
+    (kits-result "C:\\Kits\\10\\" "D:\\OtherKits\\10\\")
+    "err:conflicting Windows Kits KitsRoot10 registry roots across 64-bit and 32-bit views; pass --sdk-root <dir>")
+  (expect
+    (kits-result "relative\\kits\\10" "")
+    "err:Windows Kits 64-bit KitsRoot10 value is not a valid absolute path")
+  (expect
+    (kits-result "" "C:\\Kits\\..\\escape")
+    "err:Windows Kits 32-bit KitsRoot10 value is not a valid absolute path"))
+
+(test
+  windows-import-reports-hashed-file-metrics
+  (let
+    [root : String (fixture-root)]
+    (match (discovery.import-layout
+      (&
+        (discovery.WindowsLayout
+          (t.FamilyMsvc)
+          "14.44.35207"
+          "10.0.26100.0"
+          (fs.path-join (& root) "vc")
+          (fs.path-join (& root) "ucrt")
+          (fs.path-join (& root) "um")
+          (array (fs.path-join (& root) "bin/cl.exe") "" "" "")))
+      (& (array true false false false))
+      (__tl_make-array t.WindowsDirectiveEvidence 0)
+      (& (probe.image-failure ""))
+      "metrics"
+      false
+      (clone.deep (profiles.freestanding-profile (n.WindowsX86_64)).hardening))
+      [(ErrImport message) (io.panic message)]
+      [(OkImport imported)
+        (test.assert-true
+          (= imported.files-hashed 10)
+          "five pinned files are hashed before and after import")
+        (test.assert-true
+          (> imported.bytes-hashed (cast 0 : u64))
+          "hashed byte count is positive")])
+    (remove-fixture (& root))))
+
+(define (vswhere-env-summary
+  [program-data : String]
+  [system-root : String]
+  [require-program-data : bool]) : String
+  (match (discovery.build-vswhere-env
+    (& program-data)
+    (& system-root)
+    require-program-data)
+    [(ErrVswhereEnv message) (str_cat.str-cat "err:" message)]
+    [(OkVswhereEnv venv)
+      (begin
+        (test.assert-true
+          (probe.extra-env-names-valid? (& venv.extra-env-names))
+          "vswhere extra-env-names pass probe admission")
+        (let
+          [out : String "ok:"]
+          (for [i (iterator.range 0 (svec.len (& venv.env-names)))]
+            (let
+              [name : String (svec.get (& venv.env-names) i "")]
+              [val : String (svec.get (& venv.env-values) i "")]
+              [extra : String (svec.get (& venv.extra-env-names) i "")]
+              (test.assert-true
+                (string.eq (& name) (& extra))
+                "extra-env-names matches env-names")
+              (test.assert-true
+                (and
+                  (not (string.eq (& name) "PATH"))
+                  (and
+                    (not (string.eq (& name) "LIB"))
+                    (not (string.eq (& name) "INCLUDE"))))
+                "vswhere never forwards PATH, LIB, or INCLUDE")
+              (set! out (str_cat.str-cat out name "=" val ";"))))
+          out))]))
+
+(test
+  windows-vswhere-env-forwards-only-program-data-and-system-root
+  (expect
+    (vswhere-env-summary "C:\\ProgramData" "C:\\Windows" true)
+    "ok:ProgramData=C:\\ProgramData;SystemRoot=C:\\Windows;")
+  (expect
+    (vswhere-env-summary "C:\\ProgramData" "" true)
+    "ok:ProgramData=C:\\ProgramData;")
+  (expect
+    (vswhere-env-summary "" "C:\\Windows" true)
+    "err:vswhere requires non-empty ProgramData environment variable")
+  (expect
+    (vswhere-env-summary "" "" true)
+    "err:vswhere requires non-empty ProgramData environment variable")
+  (expect (vswhere-env-summary "" "" false) "ok:")
+  (expect
+    (vswhere-env-summary "" "C:\\Windows" false)
+    "ok:SystemRoot=C:\\Windows;"))
+
+(define (probe-env-summary [temp-dir : String] [system-root : String]) : String
+  (let
+    [penv : discovery.ProbeEnv
+      (discovery.build-probe-env (& temp-dir) (& system-root))]
+    (begin
+      (test.assert-true
+        (probe.extra-env-names-valid? (& penv.extra-env-names))
+        "probe extra-env-names pass probe admission")
+      (let
+        [out : String "ok:"]
+        (for [i (iterator.range 0 (svec.len (& penv.env-names)))]
+          (let
+            [name : String (svec.get (& penv.env-names) i "")]
+            [val : String (svec.get (& penv.env-values) i "")]
+            [extra : String (svec.get (& penv.extra-env-names) i "")]
+            (test.assert-true
+              (string.eq (& name) (& extra))
+              "extra-env-names matches env-names")
+            (test.assert-true
+              (and
+                (not (string.eq (& name) "PATH"))
+                (and
+                  (not (string.eq (& name) "INCLUDE"))
+                  (and
+                    (not (string.eq (& name) "LIB"))
+                    (and
+                      (not (string.eq (& name) "CL"))
+                      (not (string.is-string-prefix-at (& name) "VS" 0))))))
+              "probe env never forwards PATH, INCLUDE, LIB, CL, or VS*")
+            (set! out (str_cat.str-cat out name "=" val ";"))))
+        out))))
+
+(test
+  windows-probe-env-forwards-temp-and-system-root
+  (expect
+    (probe-env-summary "C:/scratch/typelisp-crt-probe-1/tmp" "C:\\Windows")
+    "ok:TMP=C:\\scratch\\typelisp-crt-probe-1\\tmp;TEMP=C:\\scratch\\typelisp-crt-probe-1\\tmp;SystemRoot=C:\\Windows;")
+  (expect
+    (probe-env-summary "C:\\scratch\\tmp" "")
+    "ok:TMP=C:\\scratch\\tmp;TEMP=C:\\scratch\\tmp;"))
+
+(define (argv-summary [argv : (& svec.Vec)]) : String
+  (let
+    [out : String ""]
+    (for [i (iterator.range 0 (svec.len argv))]
+      (when (> i 0) (set! out (str_cat.str-cat out " ")))
+      (set! out (str_cat.str-cat out (svec.get argv i ""))))
+    out))
+
+(test
+  windows-crt-probe-argv-normalizes-paths
+  (expect
+    (argv-summary
+      (&
+        (discovery.probe-mode-argv
+          0
+          (& "C:/scratch/private/md.obj")
+          (& "C:/scratch/private/probe.c"))))
+    "/c /nologo /TC /MD /FoC:\\scratch\\private\\md.obj C:\\scratch\\private\\probe.c")
+  (expect
+    (argv-summary
+      (&
+        (discovery.probe-mode-argv
+          3
+          (& "C:\\scratch\\private\\mtd.obj")
+          (& "C:\\scratch\\private\\probe.c"))))
+    "/c /nologo /TC /MTd /FoC:\\scratch\\private\\mtd.obj C:\\scratch\\private\\probe.c"))

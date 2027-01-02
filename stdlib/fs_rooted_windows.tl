@@ -1070,6 +1070,15 @@
       [name : (MutPtr u16)]
       [units : u32]) : i32 (:symbol "GetVolumeInformationByHandleW"))))
 
+;: True only for an exact NUL-terminated `NTFS` filesystem name.
+(define (ntfs-volume-name? [name : (& (Array u16 16))]) : bool
+  (and
+    (= (array-ref (deref name) 4) 0)
+    (= (array-ref (deref name) 0) 78)
+    (= (array-ref (deref name) 1) 84)
+    (= (array-ref (deref name) 2) 70)
+    (= (array-ref (deref name) 3) 83)))
+
 (cfg
   windows
   (unsafe
@@ -1090,18 +1099,7 @@
                 (ptr-addr-of (array-ref name 0))
                 (cast 16 : u32))
               0)
-            (= (array-ref name 4) 0)
-            (or
-              (and
-                (= (array-ref name 0) 78)
-                (= (array-ref name 1) 84)
-                (= (array-ref name 2) 70)
-                (= (array-ref name 3) 83))
-              (and
-                (= (array-ref name 0) 82)
-                (= (array-ref name 1) 101)
-                (= (array-ref name 2) 70)
-                (= (array-ref name 3) 83)))))))))
+            (ntfs-volume-name? (& name))))))))
 
 ;; The private rooted rename boundary accepts only FileRenameInformationEx (65).
 (cfg
@@ -1288,7 +1286,7 @@
       [else Unsupported])))
 
 ;: Whether `dir` can hold a rooted publication: renames are admitted only on a
-;: local NTFS or ReFS volume, so a live directory on a network share, FAT,
+;: local NTFS volume, so a live directory on a network share, ReFS, FAT,
 ;: exFAT or any other file system is Unsupported. A closed handle is Closed.
 (cfg
   windows

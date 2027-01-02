@@ -537,6 +537,8 @@ if [ "$HOST_OS" = windows ]; then
         assert_ntdll_imports "$exe" NtCreateFile NtSetInformationFile
         powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -aw "$ROOT/scripts/verify-fs-rooted-windows.ps1")" \
             -Executable "$(cygpath -aw "$exe")" -Directory "$(cygpath -aw "$WORKDIR/rooted-tree-$route")"
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -aw "$ROOT/scripts/verify-fs-rooted-windows.ps1")" \
+            -Executable "$(cygpath -aw "$exe")" -Directory "$(cygpath -aw "$WORKDIR/publish-kill-tree-$route")" -Scenario publish-kill
     done
     "$CLANG" --target=x86_64-pc-windows-msvc -c "$WORKDIR/rooted_portable.forced.s" -o "$WORKDIR/rooted_portable.forced.obj"
     for route in direct forced; do

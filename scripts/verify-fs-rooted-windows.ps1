@@ -3,10 +3,110 @@
 param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$Directory,
-    [ValidateSet('leaf', 'directory', 'file', 'race')][string]$Scenario = 'leaf'
+    [ValidateSet('leaf', 'directory', 'file', 'race', 'publish-kill')][string]$Scenario = 'leaf'
 )
 $ErrorActionPreference = 'Stop'
 $root = (New-Item -ItemType Directory -Path $Directory).FullName
+if ($Scenario -eq 'publish-kill') {
+    # Deterministically kill a publishing process at each pause point:
+    #   1: after stage write and flush, before rename (target must stay old-entry)
+    #   2: after replace-rename, before cleanup (target must be new-entry)
+    #   3: after remove-file! marks and closes cleanup temp, before exit (target must be new-entry, temp gone)
+    #   4: let the full sequence finish cleanly (exit 42, target new-entry, stage/temp gone)
+    $go = [byte[]](0x67, 0x6f, 0x0a)
+    foreach ($killAt in @(1, 2, 3, 4)) {
+        $caseDir = (New-Item -ItemType Directory -Path (Join-Path $root "case-$killAt")).FullName
+        $outside = (New-Item -ItemType Directory -Path (Join-Path $caseDir 'outside')).FullName
+        $sentinel = Join-Path $outside 'sentinel'
+        [IO.File]::WriteAllText($sentinel, 'outside-sentinel')
+        $stamp = [IO.File]::GetLastWriteTimeUtc($sentinel)
+        $target = Join-Path $caseDir 'target'
+        $foreign = Join-Path $caseDir 'foreign'
+        $stage = Join-Path $caseDir 'stage'
+        $temp = Join-Path $caseDir 'temp'
+        [IO.File]::WriteAllText($target, 'old-entry')
+        [IO.File]::WriteAllText($foreign, 'foreign-data')
+
+        $info = New-Object Diagnostics.ProcessStartInfo
+        $info.FileName = $Executable
+        $info.Arguments = 'publish-kill'
+        $info.WorkingDirectory = $caseDir
+        $info.UseShellExecute = $false
+        $info.RedirectStandardInput = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $process = [Diagnostics.Process]::Start($info)
+        $stderr = $process.StandardError.ReadToEndAsync()
+        try {
+            $maxSync = if ($killAt -le 3) { $killAt } else { 3 }
+            for ($n = 1; $n -le $maxSync; $n++) {
+                $read = $process.StandardOutput.ReadLineAsync()
+                if (-not $read.Wait(60000)) { throw "publish-kill case $killAt did not reach sync $n" }
+                if ($read.Result -ne "sync $n") {
+                    $null = $process.WaitForExit(60000)
+                    $null = $stderr.Wait(10000)
+                    throw "publish-kill case $killAt stopped before sync $n with $($process.ExitCode): '$($read.Result)' $($stderr.Result)"
+                }
+                if ($n -eq $killAt) {
+                    $process.Kill()
+                    if (-not $process.WaitForExit(60000)) { throw "publish-kill case $killAt did not exit after kill" }
+                    break
+                }
+                $process.StandardInput.BaseStream.Write($go, 0, $go.Length)
+                $process.StandardInput.BaseStream.Flush()
+            }
+            if ($killAt -eq 4) {
+                if (-not $process.WaitForExit(60000)) { throw 'publish-kill normal case timed out' }
+                if ($process.ExitCode -ne 42) {
+                    $null = $stderr.Wait(10000)
+                    throw "publish-kill normal case failed with $($process.ExitCode) $($stderr.Result)"
+                }
+            }
+        } finally {
+            if (-not $process.HasExited) {
+                $process.Kill()
+                $null = $process.WaitForExit(60000)
+            }
+            $process.Dispose()
+        }
+
+        if ($killAt -eq 1) {
+            if ([IO.File]::ReadAllText($target) -cne 'old-entry') {
+                throw "publish-kill case 1 corrupted target before rename"
+            }
+            if (-not (Test-Path -LiteralPath $stage) -or [IO.File]::ReadAllText($stage) -cne 'new-entry') {
+                throw "publish-kill case 1 missing expected flushed stage"
+            }
+            Remove-Item -LiteralPath $stage -Force
+        } else {
+            if ([IO.File]::ReadAllText($target) -cne 'new-entry') {
+                throw "publish-kill case $killAt did not preserve new-entry after rename"
+            }
+            if (Test-Path -LiteralPath $stage) {
+                throw "publish-kill case $killAt left stage behind after rename"
+            }
+            if ($killAt -eq 2) {
+                if (-not (Test-Path -LiteralPath $temp)) {
+                    throw "publish-kill case 2 missing expected temp entry"
+                }
+                Remove-Item -LiteralPath $temp -Force
+            } elseif (Test-Path -LiteralPath $temp) {
+                throw "publish-kill case $killAt left disposition-marked temp behind after exit"
+            }
+        }
+        if ([IO.File]::ReadAllText($foreign) -cne 'foreign-data') {
+            throw "publish-kill case $killAt touched foreign entry"
+        }
+        $entries = @(Get-ChildItem -LiteralPath $outside -Force | ForEach-Object Name)
+        if (($entries -join '|') -cne 'sentinel' -or
+            [IO.File]::ReadAllText($sentinel) -cne 'outside-sentinel' -or
+            [IO.File]::GetLastWriteTimeUtc($sentinel) -ne $stamp) {
+            throw "publish-kill case $killAt reached outside sentinel"
+        }
+    }
+    Write-Output "Verified deterministic publish-kill across stage-write, post-rename, cleanup and normal exit in $Executable"
+    return
+}
 if ($Scenario -eq 'race') {
     # At boundary N, rename an object with no open descendants (NTFS refuses to
     # rename a directory below which a handle is open), put a reparse point to the

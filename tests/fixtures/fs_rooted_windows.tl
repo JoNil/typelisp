@@ -3,6 +3,7 @@
 (import stdlib.fs_rooted_windows as rooted)
 (import stdlib.byte_buf)
 (import stdlib.fs)
+(import stdlib.io)
 (import stdlib.string)
 (import stdlib.iterator)
 
@@ -797,7 +798,98 @@
         [(not (rooted.status-success? removed)) 69]
         [else 0]))))
 
+(define (sync-kill [n : i64]) : bool
+  (io.println "sync {}" n)
+  (io.stdout-flush)
+  (let
+    [line : byte_buf.ByteBuf (io.stdin-read-buffer (io.stdin-read-line))]
+    [count : i64 (byte_buf.len (& line))]
+    [skip : i64
+      (if (and
+        (>= count 3)
+        (= (byte_buf.get (& line) 0 (cast 0 : u8)) (cast 0xEF : u8))
+        (= (byte_buf.get (& line) 1 (cast 0 : u8)) (cast 0xBB : u8))
+        (= (byte_buf.get (& line) 2 (cast 0 : u8)) (cast 0xBF : u8)))
+        3
+        0)]
+    (and
+      (= (- count skip) 2)
+      (= (byte_buf.get (& line) skip (cast 0 : u8)) (cast 103 : u8))
+      (= (byte_buf.get (& line) (+ skip 1) (cast 0 : u8)) (cast 111 : u8)))))
+
+(define (volume-name-tests) : bool
+  (let
+    [ntfs : (Array u16 16) (make-array u16 16)]
+    [refs : (Array u16 16) (make-array u16 16)]
+    [fat32 : (Array u16 16) (make-array u16 16)]
+    [ntfsx : (Array u16 16) (make-array u16 16)]
+    (set! (array-ref ntfs 0) (cast 78 : u16))
+    (set! (array-ref ntfs 1) (cast 84 : u16))
+    (set! (array-ref ntfs 2) (cast 70 : u16))
+    (set! (array-ref ntfs 3) (cast 83 : u16))
+    (set! (array-ref refs 0) (cast 82 : u16))
+    (set! (array-ref refs 1) (cast 101 : u16))
+    (set! (array-ref refs 2) (cast 70 : u16))
+    (set! (array-ref refs 3) (cast 83 : u16))
+    (set! (array-ref fat32 0) (cast 70 : u16))
+    (set! (array-ref fat32 1) (cast 65 : u16))
+    (set! (array-ref fat32 2) (cast 84 : u16))
+    (set! (array-ref fat32 3) (cast 51 : u16))
+    (set! (array-ref fat32 4) (cast 50 : u16))
+    (set! (array-ref ntfsx 0) (cast 78 : u16))
+    (set! (array-ref ntfsx 1) (cast 84 : u16))
+    (set! (array-ref ntfsx 2) (cast 70 : u16))
+    (set! (array-ref ntfsx 3) (cast 83 : u16))
+    (set! (array-ref ntfsx 4) (cast 88 : u16))
+    (and
+      (rooted.ntfs-volume-name? (& ntfs))
+      (not (rooted.ntfs-volume-name? (& refs)))
+      (not (rooted.ntfs-volume-name? (& fat32)))
+      (not (rooted.ntfs-volume-name? (& ntfsx))))))
+
+(define (publish-kill) : i64
+  (with
+    ([dir (rooted.open-root "." never) rooted.drop-directory])
+    (unless (ok? (rooted.directory-status (& dir)).operation) (return 80))
+    (with
+      ([stage (rooted.create-file (& dir) "stage" 255 never) rooted.drop-file])
+      (let
+        [payload : String "new-entry"]
+        (unless (ok? (rooted.file-status (& stage)).operation) (return 81))
+        (unless
+          (ok?
+            (rooted.write-file!
+              (&mut stage)
+              (byte_buf.str-as-bytes (& payload))
+              9
+              true
+              never))
+          (return 82))
+        (unless (sync-kill 1) (return 83))
+        (unless
+          (ok?
+            (rooted.rename-file!
+              (&mut stage)
+              (& dir)
+              "target"
+              255
+              rooted.ReplaceExisting
+              rooted.FileData
+              never).operation)
+          (return 84))
+        (with
+          ([temp (rooted.create-file (& dir) "temp" 255 never) rooted.drop-file])
+          (unless (ok? (rooted.file-status (& temp)).operation) (return 85))
+          (unless (sync-kill 2) (return 86))
+          (unless (marked? (rooted.remove-file! (&mut temp) never)) (return 87))
+          (unless (sync-kill 3) (return 88)))))
+    42))
+
 (define (main) : i64
+  (when
+    (and (>= (io.arg-count) 2) (string.eq (& (io.arg 1)) "publish-kill"))
+    (return (publish-kill)))
+  (unless (volume-name-tests) (return 79))
   (with
     ([dir (rooted.open-root "." never) rooted.drop-directory])
     (unless (ok? (rooted.directory-status (& dir)).operation) (return 1))

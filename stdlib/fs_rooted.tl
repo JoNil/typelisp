@@ -717,7 +717,7 @@
     (linux-outcome (native.linux-rooted-directory-control (& dir.owner)))))
 
 ;: Report whether `dir` is on a volume that admits rooted directory publication.
-;: Windows requires a local NTFS or ReFS volume; Linux checks directory control.
+;: Windows requires a local NTFS volume; Linux checks directory control.
 (define (publication-volume [dir : (& Directory)]) : Outcome
   (cfg
     windows

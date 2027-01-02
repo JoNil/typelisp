@@ -30,6 +30,7 @@
 (import build_artifact_generation as gen)
 (import toolchain_profile_show as show)
 (import stdlib.text_buf)
+(import stdlib.time)
 (import compiler_allocation_profile as allocation)
 (import stdlib.arena)
 (import stdlib.clone)
@@ -355,6 +356,28 @@
         [_ unit]))
     true))
 
+(define (windows-metrics-text
+  [metrics : (& windows.WindowsMetrics)]
+  [start-bytes : i64]) : String
+  (str_cat.str-cat
+    "toolchain: metrics probes "
+    (string.int->string metrics.probes)
+    " output-bytes "
+    (string.int->string metrics.output-bytes)
+    " elapsed-ms "
+    (string.int->string metrics.elapsed-ms)
+    " files-hashed "
+    (string.int->string metrics.files-hashed)
+    " bytes-hashed "
+    (string.int->string (cast metrics.bytes-hashed : i64))
+    " peak-rss-kib "
+    (string.int->string (events.peak-rss-kib 0))
+    " child-peak-rss-kib "
+    (string.int->string (events.peak-rss-kib -1))
+    " alloc-bytes "
+    (string.int->string (- (arena-bytes) start-bytes))
+    "\n"))
+
 ;: Options shared by `import-windows` and `discover-windows`; `""` is unset.
 (defstruct WindowsOptions
   (values (Array String 17))
@@ -385,7 +408,7 @@
 (define import-windows-specs : String
   "--vc-lib <dir> --ucrt-lib <dir> --um-lib <dir> --linker <path> --archiver <path> --compiler <path> --assembler <path> --family <msvc|llvm> --toolset-version <v> --sdk-version <v> --crt-modes <md,mdd,mt,mtd> --profile-id <id>")
 (define discover-windows-specs : String
-  "--sdk-root <dir> --vs-root <dir> --vswhere <path> --scratch <dir> --instance <id|path> --family <msvc|llvm> --toolset-version <v> --sdk-version <v> --crt-modes <md,mdd,mt,mtd> --profile-id <id>")
+  "--vs-root <dir> --vswhere <path> --scratch <dir> --sdk-root <dir> --instance <id|path> --family <msvc|llvm> --toolset-version <v> --sdk-version <v> --crt-modes <md,mdd,mt,mtd> --profile-id <id>")
 
 (defenum WindowsConfig
   (WindowsOk WindowsOptions)
@@ -455,23 +478,23 @@
             "toolchain: unsupported architecture "
             arch
             ": only x64 host and target are admitted"))))
-    (let
-      [required : (Array i64 5)
-        (if discover
-          (array 13 13 13 13 13)
-          (array 0 1 2 4 5))]
-      (for [k (iterator.range 0 5)]
-        (when
-          (=
-            (string.string-length (& (array-ref values (array-ref required k))))
-            0)
-          (return
-            (WindowsErr
-              (str_cat.str-cat
-                "toolchain: "
-                (string.copy
-                  (& (array-ref windows-flags (array-ref required k))))
-                " is required"))))))
+    (when
+      (not discover)
+      (let
+        [required : (Array i64 5) (array 0 1 2 4 5)]
+        (for [k (iterator.range 0 5)]
+          (when
+            (=
+              (string.string-length
+                (& (array-ref values (array-ref required k))))
+              0)
+            (return
+              (WindowsErr
+                (str_cat.str-cat
+                  "toolchain: "
+                  (string.copy
+                    (& (array-ref windows-flags (array-ref required k))))
+                  " is required")))))))
     (when
       (and
         (not discover)
@@ -581,6 +604,9 @@
           (__tl_make-array wt.WindowsDirectiveEvidence 0)]
         [probed : probe.ImageFacts (probe.image-failure "")]
         [observed : store.Observed (observe-store)]
+        [start-bytes : i64 (arena-bytes)]
+        [start-ms : i64 (time.ms-or (time.monotonic-ms) 0)]
+        [metrics : windows.WindowsMetrics (windows.empty-metrics)]
         (when
           (not (family-of (& (array-ref values 7)) (&mut family)))
           (return (fail-windows "--family must be msvc or llvm")))
@@ -594,6 +620,7 @@
             (if discover
               (let
                 [vs-root : String (string.copy (& (array-ref values 12)))]
+                [sdk-root : String (string.copy (& (array-ref values 13)))]
                 (when
                   (> (string.string-length (& (array-ref values 14))) 0)
                   (match (windows.run-vswhere
@@ -603,11 +630,22 @@
                     (& family)
                     options.prerelease
                     (& (array-ref values 15)))
-                    [(ErrVsInstance message) (return (fail-windows message))]
-                    [(OkVsInstance chosen) (set! vs-root chosen.path)]))
+                    [(ErrVsDiscovery message) (return (fail-windows message))]
+                    [(OkVsDiscovery chosen vs-probes vs-bytes vs-ms)
+                      (set! vs-root chosen.path)
+                      (set! metrics.probes (+ metrics.probes vs-probes))
+                      (set!
+                        metrics.output-bytes
+                        (+ metrics.output-bytes vs-bytes))
+                      (set! metrics.elapsed-ms (+ metrics.elapsed-ms vs-ms))]))
+                (when
+                  (= (string.string-length (& sdk-root)) 0)
+                  (match (windows.query-kits-root10)
+                    [(ErrKitsRoot message) (return (fail-windows message))]
+                    [(OkKitsRoot found) (set! sdk-root found)]))
                 (match (windows.vs-layout
                   (& vs-root)
-                  (& (array-ref values 13))
+                  (& sdk-root)
                   (& (array-ref values 8))
                   (& (array-ref values 9))
                   (clone.deep family)
@@ -638,9 +676,12 @@
               (& (array-ref values 16))
               (& modes))
               [(ErrEvidenceRows message) (return (fail-windows message))]
-              [(OkEvidenceRows rows compiler)
+              [(OkEvidenceRows rows compiler crt-probes crt-bytes crt-ms)
                 (set! evidence rows)
-                (set! probed compiler)]))
+                (set! probed compiler)
+                (set! metrics.probes (+ metrics.probes crt-probes))
+                (set! metrics.output-bytes (+ metrics.output-bytes crt-bytes))
+                (set! metrics.elapsed-ms (+ metrics.elapsed-ms crt-ms))]))
           (match (windows.import-layout
             (& layout)
             (& modes)
@@ -652,6 +693,18 @@
               (profiles.freestanding-profile (n.WindowsX86_64)).hardening))
             [(ErrImport message) (fail-windows message)]
             [(OkImport value)
+              (set! metrics.files-hashed value.files-hashed)
+              (set! metrics.bytes-hashed value.bytes-hashed)
+              (let
+                [total-ms : i64
+                  (- (time.ms-or (time.monotonic-ms) start-ms) start-ms)]
+                (when
+                  (> total-ms metrics.elapsed-ms)
+                  (set! metrics.elapsed-ms total-ms)))
+              (when
+                discover
+                (io.print-error
+                  (& (windows-metrics-text (& metrics) start-bytes))))
               (let
                 [problem : String (windows.import-error (& value))]
                 (if (> (string.string-length (& problem)) 0)
