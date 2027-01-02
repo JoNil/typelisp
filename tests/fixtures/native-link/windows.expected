@@ -1328,6 +1328,10 @@ native-link-v1 {
     "imports": [
       {
         "dll": "kernel32.dll",
+        "symbol": "AcquireSRWLockExclusive"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "AllocConsole"
       },
       {
@@ -1741,6 +1745,10 @@ native-link-v1 {
       {
         "dll": "kernel32.dll",
         "symbol": "ReadFile"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "ReleaseSRWLockExclusive"
       },
       {
         "dll": "kernel32.dll",
