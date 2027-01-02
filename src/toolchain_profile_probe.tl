@@ -11,18 +11,20 @@
 ;#
 ;# The session owns one `stdlib.process` sealed image and every probe
 ;# launches it: on Linux a sealed executable memfd copy, never the path; on
-;# Windows `CreateProcess` of the path while a handle that denies write and
-;# delete sharing pins the file. When the session opens, the image's exact
-;# bytes are read back and must hash to the pinned length and digest, and the
-;# path must still name the pinned file. Before and after every probe the
-;# path must still name the pinned file with the pinned length (on Windows
-;# also the pinned handle's volume serial and 128-bit file ID); when the
-;# session finishes its full digest is checked again. On Windows a probe
-;# whose path did not name the pinned file both before launch and after exit
-;# is rejected; a replacement undone in between is not detected. A changed
-;# identity poisons the session and no provenance is returned. The image is
-;# released exactly once, when the session's owner scope ends. A host without
-;# executable sealed images fails closed with `ProbeUnsupportedExecutable`.
+;# Windows a `CreateProcessW(..., CREATE_SUSPENDED)` launch while handles lock
+;# the leaf (`FILE_SHARE_READ`) and every non-reparse ancestor directory
+;# (`FILE_TRAVERSE | FILE_READ_ATTRIBUTES`, omitting `FILE_SHARE_DELETE`),
+;# followed by `QueryFullProcessImageNameW(PROCESS_NAME_NATIVE)` verification
+;# against the pinned NT device path before `ResumeThread`. When the session
+;# opens, the image's exact bytes are read back and must hash to the pinned
+;# length and digest, and the path must still name the pinned file. Before and
+;# after every probe the path must still name the pinned file with the pinned
+;# length (on Windows also the pinned volume serial, 128-bit file ID, and NT
+;# device path); when the session finishes its full digest is checked again. A
+;# changed identity poisons the session and no provenance is returned. The
+;# image is released exactly once, when the session's owner scope ends. A host
+;# without executable sealed images fails closed with
+;# `ProbeUnsupportedExecutable`.
 ;#
 ;# Nothing here interprets probe output. Captured bytes are returned exactly,
 ;# bounded, with their observed lengths. Diagnostics never quote child output,
@@ -1066,9 +1068,15 @@
           (ProbeErr (ProbeInvalidPolicy "probe: capture limits are invalid"))]
         [(OkProcessCaptureLimits capture)
           (match (launch session request capture)
-            [(ErrProcessChild _)
-              (ProbeErr
-                (ProbeSpawnFailed "probe: executable could not be started"))]
+            [(ErrProcessChild error)
+              (if (process.error-image-changed? error)
+                (begin
+                  (set! session.poisoned true)
+                  (ProbeErr
+                    (ProbeIdentityChanged
+                      "probe: selected executable path was replaced")))
+                (ProbeErr
+                  (ProbeSpawnFailed "probe: executable could not be started")))]
             [(OkProcessChild started-child)
               (with
                 ([child started-child process.cleanup-process-child])

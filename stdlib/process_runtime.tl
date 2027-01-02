@@ -6805,30 +6805,36 @@
                 [(and
                     (> command.exec-image 0)
                     (not
-                      (image-path-current?
-                        command.exec-image
-                        (command-executable command))))
-                  (windows-fail-image-changed failure)]
-                [(=
-                    (if (cfg
-                      process-windows-test-hooks
-                      (windows-test-take 15)
-                      false)
-                      0
-                      (win-create-process
-                        (array-u8-addr (& appname))
-                        (array-u8-addr (& cmdline))
-                        0
-                        0
-                        1
-                        (if (!= job 0)
-                          0x80004
-                          0x80000)
+                      (windows-create-sealed
+                        command
                         env
-                        cwd
                         (cast (ptr->int (__tl_array-data startup)) : i64)
-                        (cast (ptr->int (__tl_array-data procinfo)) : i64)))
-                    0)
+                        (cast (ptr->int (__tl_array-data procinfo)) : i64)
+                        state
+                        failure)))
+                  unit]
+                [(and
+                    (<= command.exec-image 0)
+                    (=
+                      (if (cfg
+                        process-windows-test-hooks
+                        (windows-test-take 15)
+                        false)
+                        0
+                        (win-create-process
+                          (array-u8-addr (& appname))
+                          (array-u8-addr (& cmdline))
+                          0
+                          0
+                          1
+                          (if (!= job 0)
+                            0x80004
+                            0x80000)
+                          env
+                          cwd
+                          (cast (ptr->int (__tl_array-data startup)) : i64)
+                          (cast (ptr->int (__tl_array-data procinfo)) : i64)))
+                      0))
                   (windows-fail
                     failure
                     "CreateProcessA"
@@ -6846,8 +6852,10 @@
                         (string.int->string
                           (cast (cast (array-ref procinfo 2) : u32) : i64)))
                       (io.platform-exit 73)))
-                  (set! state.process (cast (array-ref procinfo 0) : i64))
-                  (set! state.thread (cast (array-ref procinfo 1) : i64))])
+                  (when
+                    (<= command.exec-image 0)
+                    (set! state.process (cast (array-ref procinfo 0) : i64))
+                    (set! state.thread (cast (array-ref procinfo 1) : i64)))])
               (win-delete-attribute-list list)
               (!= state.process 0))))))))
 
@@ -7183,9 +7191,19 @@
               state
               failure))
           (when
-            (and (!= state.job 0) (= (win-resume-thread state.thread) -1))
-            (windows-fail failure "ResumeThread" (windows-last-error) true)
-            (windows-abort-child state.process failure))
+            (or (!= state.job 0) (> command.exec-image 0))
+            (let
+              [previous : i32 (win-resume-thread state.thread)]
+              (when
+                (!= previous 1)
+                (windows-fail
+                  failure
+                  "ResumeThread"
+                  (if (= previous -1)
+                    (windows-last-error)
+                    (cast previous : i64))
+                  true)
+                (windows-abort-child state.process failure))))
           (windows-close-owned
             (&mut state.thread)
             failure
@@ -9474,7 +9492,94 @@
               (windows-capture-error)]
             [else (cast (cast read : u32) : i64)]))))))
 
-;: Final DOS path of an open file, with every reparse point resolved.
+;: Wide-path file/directory open for Windows sealed image locking.
+(cfg
+  windows
+  (unsafe
+    (extern (win-create-file-w
+      [name : (Ptr u16)]
+      [access : u32]
+      [share : u32]
+      [security : i64]
+      [disposition : u32]
+      [flags : u32]
+      [template : i64]) : i64 (:symbol "CreateFileW"))))
+
+;: Wide-path process creation for Windows sealed image launch.
+(cfg
+  windows
+  (unsafe
+    (extern (win-create-process-w
+      [app-name : i64]
+      [cmd-line : i64]
+      [proc-attrs : i64]
+      [thread-attrs : i64]
+      [inherit : i32]
+      [flags : i32]
+      [env : i64]
+      [cwd : i64]
+      [startup : i64]
+      [proc-info : i64]) : i32 (:symbol "CreateProcessW"))))
+
+;: Object file type check (FILE_TYPE_DISK == 1).
+(cfg
+  windows
+  (unsafe
+    (extern (win-get-file-type [handle : i64]) : u32 (:symbol "GetFileType"))))
+
+;: Ordinal UTF-16 comparison matching NTFS name semantics (CSTR_EQUAL == 2).
+(cfg
+  windows
+  (unsafe
+    (extern (win-compare-string-ordinal
+      [left : (Ptr u16)]
+      [left-len : i32]
+      [right : (Ptr u16)]
+      [right-len : i32]
+      [ignore-case : i32]) : i32 (:symbol "CompareStringOrdinal"))))
+
+;: UTF-8 / ANSI to UTF-16 conversion for wide Win32 calls.
+(cfg
+  windows
+  (unsafe
+    (extern (win-mb-to-wide
+      [codepage : u32]
+      [flags : u32]
+      [src : (Ptr u8)]
+      [src-len : i32]
+      [dst : (MutPtr u16)]
+      [dst-cap : i32]) : i32 (:symbol "MultiByteToWideChar"))))
+
+;: Loaded module handle lookup (does not increment refcount).
+(cfg
+  windows
+  (unsafe
+    (extern (win-get-module-handle-w [name : (Ptr u16)]) : i64 (:symbol "GetModuleHandleW"))))
+
+;: Dynamic lookup of QueryFullProcessImageNameW in kernel32.dll.
+(cfg
+  windows
+  (unsafe
+    (extern (win-lookup-query-full-image-name [module : i64] [name : (Ptr u8)]) : (CFunc
+      unsafe-nullable
+      (-> i64 u32 (MutPtr u16) (MutPtr u32) i32)) (:symbol "GetProcAddress"))))
+
+;: Raw heap allocation for variable-sized Windows sealed image lock records.
+(cfg
+  windows
+  (unsafe
+    (extern (win-image-heap-alloc [heap : i64] [flags : i32] [size : i64]) : (MutPtr
+      u8) (:symbol "HeapAlloc"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-image-heap-free
+      [heap : i64]
+      [flags : i32]
+      [block : (MutPtr u8)]) : i32 (:symbol "HeapFree"))))
+
+;: Final path of an open file or directory, with every reparse point resolved.
 (cfg
   windows
   (unsafe
@@ -9483,77 +9588,6 @@
       [buffer : (MutPtr u16)]
       [capacity : u32]
       [flags : u32]) : u32 (:symbol "GetFinalPathNameByHandleW"))))
-
-;: UTF-16 unit `i` of the first `count` units of `final`, or -1 past them.
-(cfg
-  windows
-  (define (windows-final-unit
-    [final : (& (__tl_dyn-array u16))]
-    [count : i64]
-    [i : i64]) : i64
-    (if (< i count)
-      (cast (array-ref final i) : i64)
-      -1)))
-
-;: Path byte `i`, ASCII case folded, with `/` read as `\`.
-(cfg
-  windows
-  (define (windows-path-unit [path : (& str)] [i : i64]) : i64
-    (let
-      [byte : i64 (cast (string.string-ref path i) : i64)]
-      (env-name-fold-byte
-        (if (= byte 47)
-          92
-          byte)))))
-
-;: Whether `count` UTF-16 units of `final`, a normalized final path from
-;: `GetFinalPathNameByHandleW`, name exactly `path`. The `\\?\` prefix is
-;: dropped and `\\?\UNC\` reads as `\\`; every remaining unit must be ASCII
-;: and equal the path byte after ASCII case folding, with `/` read as `\`.
-;: Any other spelling fails closed.
-(cfg
-  windows
-  (define (windows-final-path-names?
-    [final : (& (__tl_dyn-array u16))]
-    [count : i64]
-    [path : (& str)]) : bool
-    (let
-      [extended : bool
-        (and
-          (= (windows-final-unit final count 0) 92)
-          (= (windows-final-unit final count 1) 92)
-          (= (windows-final-unit final count 2) 63)
-          (= (windows-final-unit final count 3) 92))]
-      [unc : bool
-        (and
-          extended
-          (= (windows-final-unit final count 4) 85)
-          (= (windows-final-unit final count 5) 78)
-          (= (windows-final-unit final count 6) 67)
-          (= (windows-final-unit final count 7) 92))]
-      [from : i64 (cond [unc 8] [extended 4] [else 0])]
-      [lead : i64
-        (if unc
-          2
-          0)]
-      [same : bool
-        (and
-          (= (- count from) (- (string.string-length path) lead))
-          (or
-            (not unc)
-            (and
-              (= (windows-path-unit path 0) 92)
-              (= (windows-path-unit path 1) 92))))]
-      [i : i64 0]
-      (while (and same (< (+ from i) count))
-        (let
-          [u : i64 (windows-final-unit final count (+ from i))]
-          (if (and
-            (< u 128)
-            (= (env-name-fold-byte u) (windows-path-unit path (+ lead i))))
-            (set! i (+ i 1))
-            (set! same false))))
-      same)))
 
 ;: Query `FILE_ID_INFO` (volume serial and 128-bit file ID) of an open file.
 (cfg
@@ -9564,6 +9598,86 @@
       [class : i32]
       [buffer : (MutPtr u64)]
       [bytes : u32]) : i32 (:symbol "GetFileInformationByHandleEx"))))
+
+;: Query `FILE_ATTRIBUTE_TAG_INFO` (attributes and reparse tag) of an open handle.
+(cfg
+  windows
+  (unsafe
+    (extern (win-get-file-attr-tag
+      [file : i64]
+      [class : i32]
+      [buffer : (MutPtr u32)]
+      [bytes : u32]) : i32 (:symbol "GetFileInformationByHandleEx"))))
+
+;: Heap-owned Windows sealed image record. Immediately followed in the same
+;: HeapAlloc block by:
+;: - `ancestor-count` locked ancestor directory HANDLEs (`i64`)
+;: - `(nt-path-len + 1)` UTF-16 units of the pinned NT device path
+;: - `(dos-path-len + 1)` UTF-16 units of the canonical DOS path (`X:\...`)
+(cfg
+  windows
+  (defstruct ProcessWindowsSealedImage
+    (:repr c)
+    (leaf i64)
+    (ancestor-count i64)
+    (nt-path-len i64)
+    (dos-path-len i64)
+    (volume-serial u64)
+    (file-id-low u64)
+    (file-id-high u64)))
+
+;: Maximum ancestor directory depth accepted by Windows sealed image locking.
+(cfg
+  windows
+  (define windows-image-max-ancestors : i64
+    256))
+
+(cfg
+  windows
+  (unsafe
+    (define (windows-sealed-image-ptr [handle : i64]) : (MutPtr
+        ProcessWindowsSealedImage)
+      (unsafe
+        (int->ptr handle : (MutPtr ProcessWindowsSealedImage))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (windows-sealed-image-ancestors
+      [img : (MutPtr ProcessWindowsSealedImage)]) : (MutPtr i64)
+      (unsafe
+        (ptr-cast (ptr-offset img 1) : (MutPtr i64))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (windows-sealed-image-nt-path
+      [img : (MutPtr ProcessWindowsSealedImage)]) : (MutPtr u16)
+      (unsafe
+        (ptr-cast
+          (ptr-offset
+            (windows-sealed-image-ancestors img)
+            (deref img).ancestor-count)
+          : (MutPtr u16))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (windows-sealed-image-dos-path
+      [img : (MutPtr ProcessWindowsSealedImage)]) : (MutPtr u16)
+      (unsafe
+        (ptr-offset
+          (windows-sealed-image-nt-path img)
+          (+ (deref img).nt-path-len 1))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (windows-sealed-image-leaf [handle : i64]) : i64
+      (unsafe
+        (if (<= handle 0)
+          -1
+          (deref (windows-sealed-image-ptr handle)).leaf)))))
 
 ;: Read the `FILE_ID_INFO` of `handle` into three words at `info`.
 (cfg
@@ -9576,85 +9690,832 @@
           (win-get-file-id-info handle (cast 18 : i32) info (cast 24 : u32))
           0)))))
 
-;: Pin the file at `path` with a read handle that denies write and delete
-;: sharing, so the pinned file cannot be rewritten or renamed while the
-;: handle lives. Callers still check `image-path-current?`, which does not
-;: rely on that sharing, immediately before `CreateProcess`, which resolves
-;: `path` again, and after the child exits. The handle's final path must
-;: equal `path`, so no reparse point lies on it when sealed.
+;: Read `FILE_ATTRIBUTE_TAG_INFO` attributes into `attrs` (class 9, 8 bytes).
+(cfg
+  windows
+  (unsafe
+    (define (windows-file-attributes? [handle : i64] [attrs : (MutPtr u32)]) : bool
+      (unsafe
+        (let
+          [info : (Array u32 2) (make-array u32 2)]
+          (if (!=
+            (win-get-file-attr-tag
+              handle
+              (cast 9 : i32)
+              (__tl_array-data info)
+              (cast 8 : u32))
+            0)
+            (begin
+              (ptr-write! attrs (array-ref info 0))
+              true)
+            false))))))
+
+;: Convert `text` to a NUL-terminated UTF-16 buffer. Returns a 0-length array
+;: on conversion failure (an empty string returns a 1-unit NUL buffer).
+(cfg
+  windows
+  (unsafe
+    (define (windows-text-to-wide
+      [text : (& str)]
+      [normalize-slash? : bool]
+      [allow-acp? : bool]) : (__tl_dyn-array u16)
+      (unsafe
+        (let
+          [n : i64 (string.string-length text)]
+          (when
+            (= n 0)
+            (let
+              [empty : (__tl_dyn-array u16) (__tl_make-array u16 1)]
+              (set! (array-ref empty 0) (cast 0 : u16))
+              (return empty)))
+          (when (> n 2147483646) (return (__tl_make-array u16 0)))
+          (let
+            [cstr : (__tl_dyn-array u8) (io.c-string text)]
+            [src : (Ptr u8) (io.array-const-ptr cstr)]
+            [cp : u32 (cast 65001 : u32)]
+            [flags : u32 (cast 8 : u32)]
+            [null-dst : (MutPtr u16) (int->ptr 0 : (MutPtr u16))]
+            [needed : i32
+              (win-mb-to-wide cp flags src (cast n : i32) null-dst 0)]
+            (when
+              (and (<= needed 0) allow-acp?)
+              (set! cp (cast 0 : u32))
+              (set! flags (cast 0 : u32))
+              (set!
+                needed
+                (win-mb-to-wide cp flags src (cast n : i32) null-dst 0)))
+            (when (<= needed 0) (return (__tl_make-array u16 0)))
+            (let
+              [count : i64 (cast needed : i64)]
+              [wide : (__tl_dyn-array u16) (__tl_make-array u16 (+ count 1))]
+              [written : i32
+                (win-mb-to-wide
+                  cp
+                  flags
+                  src
+                  (cast n : i32)
+                  (__tl_array-data wide)
+                  needed)]
+              (when (!= written needed) (return (__tl_make-array u16 0)))
+              (set! (array-ref wide count) (cast 0 : u16))
+              (when
+                normalize-slash?
+                (let
+                  [i : i64 0]
+                  (while (< i count)
+                    (when
+                      (= (array-ref wide i) (cast 47 : u16))
+                      (set! (array-ref wide i) (cast 92 : u16)))
+                    (set! i (+ i 1)))))
+              wide)))))))
+
+;: Case-insensitive ordinal UTF-16 equality.
+(cfg
+  windows
+  (unsafe
+    (define (windows-wide-eq-ignore-case?
+      [left : (Ptr u16)]
+      [left-len : i64]
+      [right : (Ptr u16)]
+      [right-len : i64]) : bool
+      (unsafe
+        (and
+          (= left-len right-len)
+          (> left-len 0)
+          (=
+            (win-compare-string-ordinal
+              left
+              (cast left-len : i32)
+              right
+              (cast right-len : i32)
+              1)
+            2))))))
+
+;: Whether `text[0..len]` starts with ASCII `prefix` (case-insensitive ordinal).
+(cfg
+  windows
+  (unsafe
+    (define (windows-wide-has-ascii-prefix?
+      [text : (Ptr u16)]
+      [len : i64]
+      [prefix : (& str)]) : bool
+      (unsafe
+        (let
+          [plen : i64 (string.string-length prefix)]
+          (when (< len plen) (return false))
+          (let
+            [i : i64 0]
+            (while (< i plen)
+              (let
+                [u : i64 (cast (ptr-read (ptr-offset text i)) : i64)]
+                [p : i64 (cast (string.string-ref prefix i) : i64)]
+                (when
+                  (or
+                    (>= u 128)
+                    (!= (env-name-fold-byte u) (env-name-fold-byte p)))
+                  (return false)))
+              (set! i (+ i 1)))
+            true))))))
+
+;: Whether `u` is an ASCII drive letter `A-Z` or `a-z`.
+(cfg
+  windows
+  (define (windows-ascii-letter? [u : i64]) : bool
+    (or (and (>= u 65) (<= u 90)) (and (>= u 97) (<= u 122)))))
+
+;: Verify `final-dos` (`\\?\X:\...`) is a local DOS volume path (rejecting UNC
+;: and non-canonical aliases) matching the caller's slash-normalized `input`.
+(cfg
+  windows
+  (unsafe
+    (define (windows-final-dos-local-match?
+      [final : (& (__tl_dyn-array u16))]
+      [count : i64]
+      [input : (& (__tl_dyn-array u16))]) : bool
+      (unsafe
+        (let
+          [input-len : i64 (- (array-length input) 1)]
+          (and
+            (> count 7)
+            (= (cast (array-ref final 0) : i64) 92)
+            (= (cast (array-ref final 1) : i64) 92)
+            (= (cast (array-ref final 2) : i64) 63)
+            (= (cast (array-ref final 3) : i64) 92)
+            (windows-ascii-letter? (cast (array-ref final 4) : i64))
+            (= (cast (array-ref final 5) : i64) 58)
+            (= (cast (array-ref final 6) : i64) 92)
+            (windows-wide-eq-ignore-case?
+              (ptr-cast
+                (ptr-offset (__tl_array-data (deref final)) 4)
+                : (Ptr u16))
+              (- count 4)
+              (ptr-cast (__tl_array-data (deref input)) : (Ptr u16))
+              input-len)))))))
+
+;: Return the NT device prefix length (e.g. length of `\Device\HarddiskVolume3`)
+;: when `final-nt` is a local non-network NT device path whose relative suffix
+;: matches `final-dos[6..]`, or -1 if invalid or network-backed.
+(cfg
+  windows
+  (unsafe
+    (define (windows-nt-volume-prefix-len
+      [final-dos : (& (__tl_dyn-array u16))]
+      [dos-count : i64]
+      [final-nt : (& (__tl_dyn-array u16))]
+      [nt-count : i64]) : i64
+      (unsafe
+        (let
+          [rel-len : i64 (- dos-count 6)]
+          [vol-len : i64 (- nt-count rel-len)]
+          [nt-ptr : (Ptr u16)
+            (ptr-cast (__tl_array-data (deref final-nt)) : (Ptr u16))]
+          [dos-rel : (Ptr u16)
+            (ptr-cast
+              (ptr-offset (__tl_array-data (deref final-dos)) 6)
+              : (Ptr u16))]
+          (if (and
+            (> nt-count 0)
+            (< nt-count 32768)
+            (> vol-len 8)
+            (windows-wide-has-ascii-prefix? nt-ptr nt-count "\\Device\\")
+            (not
+              (windows-wide-has-ascii-prefix? nt-ptr nt-count "\\Device\\Mup\\"))
+            (not
+              (windows-wide-has-ascii-prefix?
+                nt-ptr
+                nt-count
+                "\\Device\\LanmanRedirector\\"))
+            (not
+              (windows-wide-has-ascii-prefix?
+                nt-ptr
+                nt-count
+                "\\Device\\WebDavRedirector\\"))
+            (windows-wide-eq-ignore-case?
+              (ptr-offset nt-ptr vol-len)
+              rel-len
+              dos-rel
+              rel-len))
+            vol-len
+            -1))))))
+
+;: Close `count` handles in `handles` in reverse order.
+(cfg
+  windows
+  (unsafe
+    (define (windows-close-handles-reverse
+      [handles : (& (__tl_dyn-array i64))]
+      [count : i64]) : unit
+      (unsafe
+        (let
+          [i : i64 (- count 1)]
+          (while (>= i 0)
+            (let
+              [h : i64 (array-ref handles i)]
+              (when
+                (> h 0)
+                (let
+                  [_closed : i32 (win-close-handle h)]
+                  unit)))
+            (set! i (- i 1))))))))
+
+;: Copy `count` UTF-16 units from `src` to `dst` and append a NUL terminator.
+(cfg
+  windows
+  (unsafe
+    (define (windows-copy-wide-nul!
+      [dst : (MutPtr u16)]
+      [src : (Ptr u16)]
+      [count : i64]) : unit
+      (unsafe
+        (let
+          [i : i64 0]
+          (while (< i count)
+            (ptr-write! (ptr-offset dst i) (ptr-read (ptr-offset src i)))
+            (set! i (+ i 1)))
+          (ptr-write! (ptr-offset dst count) (cast 0 : u16)))))))
+
+;: Lock every ancestor directory of `final-dos` (`\\?\X:\d1\...\parent`) top-down
+;: with `FILE_TRAVERSE | FILE_READ_ATTRIBUTES` (`0xA0`) and
+;: `FILE_SHARE_READ | FILE_SHARE_WRITE` (omitting `FILE_SHARE_DELETE`), verifying
+;: each handle is a real non-reparse disk directory matching its `VOLUME_NAME_NT`
+;: prefix in `final-nt`. On failure closes every ancestor it opened and returns
+;: a failure `ProcessRuntimeImage`.
+(cfg
+  windows
+  (unsafe
+    (define (windows-lock-ancestors
+      [final-dos : (& (__tl_dyn-array u16))]
+      [dos-count : i64]
+      [final-nt : (& (__tl_dyn-array u16))]
+      [vol-len : i64]
+      [ancestors : (&mut (__tl_dyn-array i64))]
+      [out-count : (MutPtr i64)]) : ProcessRuntimeImage
+      (unsafe
+        (let
+          [opened : i64 0]
+          [pos : i64 7]
+          [anc-buf : (__tl_dyn-array u16) (__tl_make-array u16 (+ dos-count 1))]
+          [anc-nt : (__tl_dyn-array u16) (__tl_make-array u16 32768)]
+          (while (< pos dos-count)
+            (when
+              (= (cast (array-ref final-dos pos) : i64) 92)
+              (when
+                (>= opened windows-image-max-ancestors)
+                (windows-close-handles-reverse ancestors opened)
+                (return (image-failure process-image-indirect-path 0)))
+              (windows-copy-wide-nul!
+                (__tl_array-data anc-buf)
+                (ptr-cast (__tl_array-data (deref final-dos)) : (Ptr u16))
+                pos)
+              (let
+                ;; FILE_TRAVERSE | FILE_READ_ATTRIBUTES (0xA0) triggers
+                ;; IoCheckShareAccess so omitting FILE_SHARE_DELETE (share 3)
+                ;; blocks rename/delete of this ancestor directory.
+                [h : i64
+                  (win-create-file-w
+                    (ptr-cast (__tl_array-data anc-buf) : (Ptr u16))
+                    (cast 0xA0 : u32)
+                    (cast 3 : u32)
+                    0
+                    (cast 3 : u32)
+                    (cast 0x02200000 : u32)
+                    0)]
+                (when
+                  (= h -1)
+                  (let
+                    [code : i64 (windows-capture-error)]
+                    (windows-close-handles-reverse ancestors opened)
+                    (return (image-failure process-image-io code))))
+                (set! (array-ref ancestors opened) h)
+                (set! opened (+ opened 1))
+                (let
+                  [attrs : u32 (cast 0 : u32)]
+                  [expected-nt-len : i64 (+ vol-len (- pos 6))]
+                  [anc-nt-count : i64
+                    (cast
+                      (cast
+                        (win-get-final-path-name
+                          h
+                          (__tl_array-data anc-nt)
+                          (cast 32768 : u32)
+                          (cast 2 : u32))
+                        : u32)
+                      : i64)]
+                  (when
+                    (or
+                      (!= (win-get-file-type h) (cast 1 : u32))
+                      (not (windows-file-attributes? h (ptr-addr-of attrs)))
+                      (= (bit-and (cast attrs : i64) 0x10) 0)
+                      (!= (bit-and (cast attrs : i64) 0x400) 0)
+                      (not
+                        (windows-wide-eq-ignore-case?
+                          (ptr-cast (__tl_array-data anc-nt) : (Ptr u16))
+                          anc-nt-count
+                          (ptr-cast
+                            (__tl_array-data (deref final-nt))
+                            : (Ptr u16))
+                          expected-nt-len)))
+                    (windows-close-handles-reverse ancestors opened)
+                    (return (image-failure process-image-indirect-path 0))))))
+            (set! pos (+ pos 1)))
+          (ptr-write! out-count opened)
+          (ProcessRuntimeImage
+            0
+            process-image-ok
+            0
+            (cast 0 : u64)
+            (cast 0 : u64)
+            (cast 0 : u64)
+            0))))))
+
+;: Verify a fresh no-follow open of `wide-path` resolves to a non-reparse disk
+;: file matching `(vol, id-low, id-high)` and `nt-path[0..nt-len]`.
+(cfg
+  windows
+  (unsafe
+    (define (windows-fresh-path-matches?
+      [wide-path : (Ptr u16)]
+      [vol : u64]
+      [id-low : u64]
+      [id-high : u64]
+      [nt-path : (Ptr u16)]
+      [nt-len : i64]) : bool
+      (unsafe
+        (let
+          ;; FILE_READ_ATTRIBUTES, share R/W/D, OPEN_EXISTING,
+          ;; FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+          [fresh : i64
+            (win-create-file-w
+              wide-path
+              (cast 0x80 : u32)
+              (cast 7 : u32)
+              0
+              (cast 3 : u32)
+              (cast 0x02200000 : u32)
+              0)]
+          (if (= fresh -1)
+            false
+            (let
+              [attrs : u32 (cast 0 : u32)]
+              [current : (Array u64 3) (make-array u64 3)]
+              [fresh-nt : (__tl_dyn-array u16) (__tl_make-array u16 32768)]
+              [fresh-nt-count : i64
+                (cast
+                  (cast
+                    (win-get-final-path-name
+                      fresh
+                      (__tl_array-data fresh-nt)
+                      (cast 32768 : u32)
+                      (cast 2 : u32))
+                    : u32)
+                  : i64)]
+              [ok : bool
+                (and
+                  (= (win-get-file-type fresh) (cast 1 : u32))
+                  (windows-file-attributes? fresh (ptr-addr-of attrs))
+                  (= (bit-and (cast attrs : i64) 0x450) 0)
+                  (windows-file-id? fresh (ptr-addr-of (array-ref current 0)))
+                  (= (array-ref current 0) vol)
+                  (= (array-ref current 1) id-low)
+                  (= (array-ref current 2) id-high)
+                  (windows-wide-eq-ignore-case?
+                    (ptr-cast (__tl_array-data fresh-nt) : (Ptr u16))
+                    fresh-nt-count
+                    nt-path
+                    nt-len))]
+              [_closed : i32 (win-close-handle fresh)]
+              ok)))))))
+
+;: Pin the local NTFS file at `path`:
+;: 1. Hold a `FILE_SHARE_READ`-only handle on the leaf (`FILE_FLAG_OPEN_REPARSE_POINT`),
+;:    verifying it is a regular non-reparse disk file at its canonical DOS path.
+;: 2. Lock every ancestor directory from volume root down to parent with
+;:    `FILE_TRAVERSE | FILE_READ_ATTRIBUTES` omitting `FILE_SHARE_DELETE`,
+;:    verifying each is a real non-reparse directory matching its NT device prefix.
+;: 3. Re-verify the leaf's NT path and `FILE_ID_INFO` once all locks are held.
 (cfg
   windows
   (unsafe
     (define (windows-image-seal [path : (& str)] [max-bytes : i64]) : ProcessRuntimeImage
       (unsafe
         (let
-          [path-bytes : (__tl_dyn-array u8) (io.c-string path)]
-          [handle : i64
-            (win-create-file
-              (io.array-const-ptr path-bytes)
-              0x80000000
-              1
-              0
-              3
-              0x80
-              0)]
+          [path-wide : (__tl_dyn-array u16)
+            (windows-text-to-wide path true false)]
           (when
-            (= handle -1)
+            (<= (array-length path-wide) 1)
             (return (image-failure process-image-io (windows-capture-error))))
           (let
-            [size : i64 -1]
-            [file-id : (Array u64 3) (make-array u64 3)]
-            [prefix : (__tl_dyn-array u8) (__tl_make-array u8 2)]
-            [final : (__tl_dyn-array u16) (__tl_make-array u16 32768)]
-            [final-count : i64
-              (cast
-                (cast
-                  (win-get-final-path-name
-                    handle
-                    (__tl_array-data final)
-                    (cast 32768 : u32)
-                    (cast 0 : u32))
-                  : u32)
-                : i64)]
-            [failure : ProcessRuntimeImage
-              (cond
-                [(= final-count 0)
-                  (image-failure process-image-io (windows-capture-error))]
-                [(or
-                    (>= final-count 32768)
-                    (not (windows-final-path-names? (& final) final-count path)))
-                  (image-failure process-image-indirect-path 0)]
-                [(= (win-get-file-size-ex handle (ptr-addr-of size)) 0)
-                  (image-failure process-image-io (windows-capture-error))]
-                [(> size max-bytes) (image-failure process-image-too-large 0)]
-                [(not
-                    (windows-file-id?
-                      handle
-                      (ptr-addr-of (array-ref file-id 0))))
-                  (image-failure process-image-io (windows-capture-error))]
-                [(image-script-prefix?
-                    (& prefix)
-                    (windows-image-read-at handle (__tl_array-data prefix) 2 0))
-                  (image-failure process-image-script 0)]
-                [else
-                  (ProcessRuntimeImage
-                    handle
-                    process-image-ok
-                    0
-                    (array-ref file-id 0)
-                    (array-ref file-id 1)
-                    (array-ref file-id 2)
-                    size)])]
+            [leaf : i64
+              (win-create-file-w
+                (ptr-cast (__tl_array-data path-wide) : (Ptr u16))
+                (cast 0x80000000 : u32)
+                (cast 1 : u32)
+                0
+                (cast 3 : u32)
+                (cast 0x02200000 : u32)
+                0)]
             (when
-              (!= failure.failure process-image-ok)
+              (= leaf -1)
+              (return (image-failure process-image-io (windows-capture-error))))
+            (let
+              [attrs : u32 (cast 0 : u32)]
+              [size : i64 -1]
+              [file-id : (Array u64 3) (make-array u64 3)]
+              [prefix : (__tl_dyn-array u8) (__tl_make-array u8 2)]
+              [final-dos : (__tl_dyn-array u16) (__tl_make-array u16 32768)]
+              [final-nt : (__tl_dyn-array u16) (__tl_make-array u16 32768)]
+              [dos-count : i64
+                (cast
+                  (cast
+                    (win-get-final-path-name
+                      leaf
+                      (__tl_array-data final-dos)
+                      (cast 32768 : u32)
+                      (cast 0 : u32))
+                    : u32)
+                  : i64)]
+              [nt-count : i64
+                (cast
+                  (cast
+                    (win-get-final-path-name
+                      leaf
+                      (__tl_array-data final-nt)
+                      (cast 32768 : u32)
+                      (cast 2 : u32))
+                    : u32)
+                  : i64)]
+              [pre-failure : ProcessRuntimeImage
+                (cond
+                  [(!= (win-get-file-type leaf) (cast 1 : u32))
+                    (image-failure process-image-not-regular 0)]
+                  [(not (windows-file-attributes? leaf (ptr-addr-of attrs)))
+                    (image-failure process-image-io (windows-capture-error))]
+                  [(!= (bit-and (cast attrs : i64) 0x400) 0)
+                    (image-failure process-image-indirect-path 0)]
+                  [(!= (bit-and (cast attrs : i64) 0x50) 0)
+                    (image-failure process-image-not-regular 0)]
+                  [(= dos-count 0)
+                    (image-failure process-image-io (windows-capture-error))]
+                  [(>= dos-count 32768)
+                    (image-failure process-image-indirect-path 0)]
+                  [(windows-wide-has-ascii-prefix?
+                      (ptr-cast (__tl_array-data final-dos) : (Ptr u16))
+                      dos-count
+                      "\\\\?\\UNC\\")
+                    (image-failure process-image-unsupported 0)]
+                  [(not
+                      (windows-final-dos-local-match?
+                        (& final-dos)
+                        dos-count
+                        (& path-wide)))
+                    (image-failure process-image-indirect-path 0)]
+                  [(= nt-count 0)
+                    (image-failure process-image-io (windows-capture-error))]
+                  [(<
+                      (windows-nt-volume-prefix-len
+                        (& final-dos)
+                        dos-count
+                        (& final-nt)
+                        nt-count)
+                      0)
+                    (image-failure process-image-unsupported 0)]
+                  [(= (win-get-file-size-ex leaf (ptr-addr-of size)) 0)
+                    (image-failure process-image-io (windows-capture-error))]
+                  [(> size max-bytes) (image-failure process-image-too-large 0)]
+                  [(not
+                      (windows-file-id?
+                        leaf
+                        (ptr-addr-of (array-ref file-id 0))))
+                    (image-failure process-image-io (windows-capture-error))]
+                  [(image-script-prefix?
+                      (& prefix)
+                      (windows-image-read-at leaf (__tl_array-data prefix) 2 0))
+                    (image-failure process-image-script 0)]
+                  [else
+                    (ProcessRuntimeImage
+                      0
+                      process-image-ok
+                      0
+                      (array-ref file-id 0)
+                      (array-ref file-id 1)
+                      (array-ref file-id 2)
+                      size)])]
+              (when
+                (!= pre-failure.failure process-image-ok)
+                (let
+                  [_closed : i32 (win-close-handle leaf)]
+                  unit)
+                (return pre-failure))
               (let
-                [_closed : i32 (win-close-handle handle)]
-                unit))
-            failure))))))
+                [vol-len : i64
+                  (windows-nt-volume-prefix-len
+                    (& final-dos)
+                    dos-count
+                    (& final-nt)
+                    nt-count)]
+                [ancestors : (__tl_dyn-array i64)
+                  (__tl_make-array i64 windows-image-max-ancestors)]
+                [anc-count : i64 0]
+                [lock-result : ProcessRuntimeImage
+                  (windows-lock-ancestors
+                    (& final-dos)
+                    dos-count
+                    (& final-nt)
+                    vol-len
+                    (&mut ancestors)
+                    (ptr-addr-of anc-count))]
+                (when
+                  (!= lock-result.failure process-image-ok)
+                  (let
+                    [_closed : i32 (win-close-handle leaf)]
+                    unit)
+                  (return lock-result))
+                ;; Re-verify leaf NT path and fresh path resolution under all locks.
+                (let
+                  [recheck-nt : (__tl_dyn-array u16)
+                    (__tl_make-array u16 32768)]
+                  [recheck-count : i64
+                    (cast
+                      (cast
+                        (win-get-final-path-name
+                          leaf
+                          (__tl_array-data recheck-nt)
+                          (cast 32768 : u32)
+                          (cast 2 : u32))
+                        : u32)
+                      : i64)]
+                  [final-dos-nul : (__tl_dyn-array u16)
+                    (__tl_make-array u16 (+ dos-count 1))]
+                  (windows-copy-wide-nul!
+                    (__tl_array-data final-dos-nul)
+                    (ptr-cast (__tl_array-data final-dos) : (Ptr u16))
+                    dos-count)
+                  (when
+                    (or
+                      (not
+                        (windows-wide-eq-ignore-case?
+                          (ptr-cast (__tl_array-data recheck-nt) : (Ptr u16))
+                          recheck-count
+                          (ptr-cast (__tl_array-data final-nt) : (Ptr u16))
+                          nt-count))
+                      (not
+                        (windows-fresh-path-matches?
+                          (ptr-cast (__tl_array-data final-dos-nul) : (Ptr u16))
+                          (array-ref file-id 0)
+                          (array-ref file-id 1)
+                          (array-ref file-id 2)
+                          (ptr-cast (__tl_array-data final-nt) : (Ptr u16))
+                          nt-count)))
+                    (windows-close-handles-reverse (& ancestors) anc-count)
+                    (let
+                      [_closed : i32 (win-close-handle leaf)]
+                      unit)
+                    (return (image-failure process-image-indirect-path 0))))
+                (let
+                  [dos-len : i64 (- dos-count 4)]
+                  [header-bytes : i64
+                    (comptime (size-of (type ProcessWindowsSealedImage)))]
+                  [total-bytes : i64
+                    (+
+                      header-bytes
+                      (* anc-count 8)
+                      (* (+ nt-count 1) 2)
+                      (* (+ dos-len 1) 2))]
+                  [raw : (MutPtr u8)
+                    (win-image-heap-alloc (win-get-process-heap) 8 total-bytes)]
+                  (when
+                    (ptr-null? raw)
+                    (windows-close-handles-reverse (& ancestors) anc-count)
+                    (let
+                      [_closed : i32 (win-close-handle leaf)]
+                      unit)
+                    (return (image-failure process-image-io 8)))
+                  (let
+                    [img : (MutPtr ProcessWindowsSealedImage)
+                      (ptr-cast raw : (MutPtr ProcessWindowsSealedImage))]
+                    (ptr-write!
+                      img
+                      (ProcessWindowsSealedImage
+                        leaf
+                        anc-count
+                        nt-count
+                        dos-len
+                        (array-ref file-id 0)
+                        (array-ref file-id 1)
+                        (array-ref file-id 2)))
+                    (let
+                      [anc-dst : (MutPtr i64)
+                        (windows-sealed-image-ancestors img)]
+                      [i : i64 0]
+                      (while (< i anc-count)
+                        (ptr-write!
+                          (ptr-offset anc-dst i)
+                          (array-ref ancestors i))
+                        (set! i (+ i 1))))
+                    (windows-copy-wide-nul!
+                      (windows-sealed-image-nt-path img)
+                      (ptr-cast (__tl_array-data final-nt) : (Ptr u16))
+                      nt-count)
+                    (windows-copy-wide-nul!
+                      (windows-sealed-image-dos-path img)
+                      (ptr-cast
+                        (ptr-offset (__tl_array-data final-dos) 4)
+                        : (Ptr u16))
+                      dos-len)
+                    (ProcessRuntimeImage
+                      (cast (ptr->int raw) : i64)
+                      process-image-ok
+                      0
+                      (array-ref file-id 0)
+                      (array-ref file-id 1)
+                      (array-ref file-id 2)
+                      size)))))))))))
+
+;: Verify a suspended child process's kernel-recorded native NT image path
+;: (`PROCESS_NAME_NATIVE`, immune to per-session `DefineDosDevice` shadowing)
+;: matches the pinned sealed image's NT device path before `ResumeThread`.
+(cfg
+  windows
+  (unsafe
+    (define (windows-verify-suspended-child-image
+      [process : i64]
+      [image-handle : i64]) : bool
+      (unsafe
+        (when (or (<= process 0) (<= image-handle 0)) (return false))
+        (let
+          [k32 : (Array u16 13)
+            (array
+              (cast 'k' : u16)
+              (cast 'e' : u16)
+              (cast 'r' : u16)
+              (cast 'n' : u16)
+              (cast 'e' : u16)
+              (cast 'l' : u16)
+              (cast '3' : u16)
+              (cast '2' : u16)
+              (cast '.' : u16)
+              (cast 'd' : u16)
+              (cast 'l' : u16)
+              (cast 'l' : u16)
+              (cast '\0' : u16))]
+          [module : i64
+            (win-get-module-handle-w
+              (ptr-cast (__tl_array-data k32) : (Ptr u16)))]
+          (when (= module 0) (return false))
+          (let
+            [sym : (__tl_dyn-array u8)
+              (io.c-string "QueryFullProcessImageNameW")]
+            [entry : (CFunc
+              unsafe-nullable
+              (-> i64 u32 (MutPtr u16) (MutPtr u32) i32))
+              (win-lookup-query-full-image-name module (io.array-const-ptr sym))]
+            (when (ptr-null? entry) (return false))
+            (let
+              [query : (CFunc
+                unsafe-non-null
+                (-> i64 u32 (MutPtr u16) (MutPtr u32) i32))
+                (c-fn-check entry)]
+              [buf : (__tl_dyn-array u16) (__tl_make-array u16 32768)]
+              [cap : u32 (cast 32768 : u32)]
+              ;; PROCESS_NAME_NATIVE == 1: returns \Device\HarddiskVolumeN\...
+              [ok : i32
+                (query
+                  process
+                  (cast 1 : u32)
+                  (__tl_array-data buf)
+                  (ptr-addr-of cap))]
+              [len : i64 (cast cap : i64)]
+              [img : (MutPtr ProcessWindowsSealedImage)
+                (windows-sealed-image-ptr image-handle)]
+              (and
+                (!= ok 0)
+                (> len 0)
+                (< len 32768)
+                (= (array-ref buf len) (cast 0 : u16))
+                (windows-wide-eq-ignore-case?
+                  (ptr-cast (__tl_array-data buf) : (Ptr u16))
+                  len
+                  (ptr-cast (windows-sealed-image-nt-path img) : (Ptr u16))
+                  (deref img).nt-path-len)))))))))
+
+;: Launch a sealed Windows executable via `CreateProcessW` with
+;: `CREATE_SUSPENDED` in every mode, then verify the suspended child's kernel
+;: `PROCESS_NAME_NATIVE` path and pinned path identity before returning. On any
+;: mismatch, terminate and close the child before a single instruction runs.
+(cfg
+  windows
+  (unsafe
+    (define (windows-create-sealed
+      [command : (& ProcessRuntimeCommand)]
+      [env : i64]
+      [startup-addr : i64]
+      [procinfo-addr : i64]
+      [state : (&mut ProcessWindowsSpawn)]
+      [failure : (&mut ProcessWindowsFailure)]) : bool
+      (unsafe
+        (when
+          (not
+            (image-path-current?
+              command.exec-image
+              (command-executable command)))
+          (windows-fail-image-changed failure)
+          (return false))
+        (let
+          [cmdline-text : String (windows-cmdline command)]
+          [cmdline-wide : (__tl_dyn-array u16)
+            (windows-text-to-wide (& cmdline-text) false true)]
+          (when
+            (= (array-length cmdline-wide) 0)
+            (windows-fail
+              failure
+              "MultiByteToWideChar(cmdline)"
+              (windows-last-error)
+              true)
+            (return false))
+          (let
+            [cwd-present? : bool (maybe-present? (command-cwd command))]
+            [cwd-wide : (__tl_dyn-array u16)
+              (if cwd-present?
+                (windows-text-to-wide (& command.cwd.value) false true)
+                (__tl_make-array u16 1))]
+            (when
+              (and cwd-present? (= (array-length cwd-wide) 0))
+              (windows-fail
+                failure
+                "MultiByteToWideChar(cwd)"
+                (windows-last-error)
+                true)
+              (return false))
+            (let
+              [img : (MutPtr ProcessWindowsSealedImage)
+                (windows-sealed-image-ptr command.exec-image)]
+              [app-addr : i64
+                (cast (ptr->int (windows-sealed-image-dos-path img)) : i64)]
+              [cmd-addr : i64
+                (cast (ptr->int (__tl_array-data cmdline-wide)) : i64)]
+              [cwd-addr : i64
+                (if cwd-present?
+                  (cast (ptr->int (__tl_array-data cwd-wide)) : i64)
+                  0)]
+              ;; EXTENDED_STARTUPINFO_PRESENT (0x80000) | CREATE_SUSPENDED (0x4).
+              ;; Omit CREATE_UNICODE_ENVIRONMENT so `env` stays ANSI.
+              [created : i32
+                (if (cfg
+                  process-windows-test-hooks
+                  (windows-test-take 15)
+                  false)
+                  0
+                  (win-create-process-w
+                    app-addr
+                    cmd-addr
+                    0
+                    0
+                    1
+                    0x80004
+                    env
+                    cwd-addr
+                    startup-addr
+                    procinfo-addr))]
+              (when
+                (= created 0)
+                (windows-fail
+                  failure
+                  "CreateProcessW"
+                  (windows-last-error)
+                  true)
+                (return false))
+              (let
+                [procinfo : (MutPtr u64)
+                  (int->ptr procinfo-addr : (MutPtr u64))]
+                (set! state.process (cast (ptr-read procinfo) : i64))
+                (set!
+                  state.thread
+                  (cast (ptr-read (ptr-offset procinfo 1)) : i64))
+                (when
+                  (not
+                    (and
+                      (windows-verify-suspended-child-image
+                        state.process
+                        command.exec-image)
+                      (image-path-current?
+                        command.exec-image
+                        (command-executable command))))
+                  (windows-fail-image-changed failure)
+                  (windows-abort-child state.process failure)
+                  (windows-close-owned
+                    (&mut state.thread)
+                    failure
+                    "CloseHandle(thread)")
+                  (windows-close-owned
+                    (&mut state.process)
+                    failure
+                    "CloseHandle(process)")
+                  (return false))
+                true))))))))
 
 ;: Build a sealed launch image of the regular file at `path`, at most
 ;: `max-bytes` long. Linux copies it into a sealed executable memfd; Windows
-;: pins it with a write/delete-denying handle.
+;: locks the leaf and every ancestor directory against write/delete/reparse.
 (unsafe
   (define (image-seal [path : (& str)] [max-bytes : i64]) : ProcessRuntimeImage
     (unsafe
@@ -9678,7 +10539,7 @@
               (cfg
                 windows
                 (windows-image-read-at
-                  handle
+                  (windows-sealed-image-leaf handle)
                   (ptr-offset (__tl_array-data buffer) filled)
                   (- count filled)
                   (+ offset filled))
@@ -9698,9 +10559,9 @@
 
 ;: Whether `path` still names the file pinned by the sealed image `handle`.
 ;: Windows opens `path` afresh without following a final reparse point and
-;: compares its volume serial and 128-bit file ID with the pinned handle's;
-;: any failure is a mismatch. A Linux image is a sealed copy, so the launch
-;: never depends on the path and this is true.
+;: compares its volume serial, 128-bit file ID, and `VOLUME_NAME_NT` path with
+;: the pinned record's; any failure is a mismatch. A Linux image is a sealed
+;: copy, so the launch never depends on the path and this is true.
 (unsafe
   (define (image-path-current?
     ;; lint-allow: unused-variable -- Windows-only image parameter
@@ -9710,48 +10571,68 @@
     (cfg
       windows
       (unsafe
+        (when (<= handle 0) (return false))
         (let
-          [path-bytes : (__tl_dyn-array u8) (io.c-string path)]
-          ;; FILE_READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING,
-          ;; FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
-          [fresh : i64
-            (win-create-file
-              (io.array-const-ptr path-bytes)
-              0x80
-              7
-              0
-              3
-              0x02200000
-              0)]
-          (if (= fresh -1)
-            false
-            (let
-              [pinned : (Array u64 3) (make-array u64 3)]
-              [current : (Array u64 3) (make-array u64 3)]
-              [read : bool
-                (and
-                  (windows-file-id? handle (ptr-addr-of (array-ref pinned 0)))
-                  (windows-file-id? fresh (ptr-addr-of (array-ref current 0))))]
-              [_closed : i32 (win-close-handle fresh)]
-              (and
-                read
-                (= (array-ref pinned 0) (array-ref current 0))
-                (= (array-ref pinned 1) (array-ref current 1))
-                (= (array-ref pinned 2) (array-ref current 2)))))))
+          [path-wide : (__tl_dyn-array u16)
+            (windows-text-to-wide path true false)]
+          (when (<= (array-length path-wide) 1) (return false))
+          (let
+            [img : (MutPtr ProcessWindowsSealedImage)
+              (windows-sealed-image-ptr handle)]
+            [pinned : (Array u64 3) (make-array u64 3)]
+            (and
+              (windows-file-id?
+                (deref img).leaf
+                (ptr-addr-of (array-ref pinned 0)))
+              (= (array-ref pinned 0) (deref img).volume-serial)
+              (= (array-ref pinned 1) (deref img).file-id-low)
+              (= (array-ref pinned 2) (deref img).file-id-high)
+              (windows-fresh-path-matches?
+                (ptr-cast (__tl_array-data path-wide) : (Ptr u16))
+                (deref img).volume-serial
+                (deref img).file-id-low
+                (deref img).file-id-high
+                (ptr-cast (windows-sealed-image-nt-path img) : (Ptr u16))
+                (deref img).nt-path-len)))))
       true)))
 
-;: Release a sealed image handle once.
+;: Release a sealed image handle once, including all locked ancestor handles
+;: and the heap-owned Windows lock record.
 (unsafe
   (define (image-close [handle : i64]) : unit
     (when
       (> handle 0)
       (cfg
         windows
-        (let
-          [_closed : i32
-            (unsafe
-              (win-close-handle handle))]
-          unit)
+        (unsafe
+          (let
+            [img : (MutPtr ProcessWindowsSealedImage)
+              (windows-sealed-image-ptr handle)]
+            [leaf : i64 (deref img).leaf]
+            [anc-count : i64 (deref img).ancestor-count]
+            [ancestors : (MutPtr i64) (windows-sealed-image-ancestors img)]
+            [i : i64 (- anc-count 1)]
+            (when
+              (> leaf 0)
+              (let
+                [_closed : i32 (win-close-handle leaf)]
+                unit))
+            (while (>= i 0)
+              (let
+                [h : i64 (ptr-read (ptr-offset ancestors i))]
+                (when
+                  (> h 0)
+                  (let
+                    [_closed : i32 (win-close-handle h)]
+                    unit)))
+              (set! i (- i 1)))
+            (let
+              [_freed : i32
+                (win-image-heap-free
+                  (win-get-process-heap)
+                  0
+                  (ptr-cast img : (MutPtr u8)))]
+              unit)))
         (unsafe
           (linux-image-close handle))))))
 

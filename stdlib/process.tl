@@ -1534,11 +1534,11 @@
 
 ;: Immutable launch image of one executable file. On Linux it is a sealed
 ;: executable memfd copy (write, grow, shrink, exec and seal seals); on
-;: Windows it is a read handle that denies write and delete sharing, on a
-;: path that must equal the handle's final path when sealed; the pinned file
-;: cannot be rewritten, and `sealed-image-names-path?` detects a path that
-;: no longer names it. It is released exactly once, when its owner's scope
-;: ends.
+;: Windows it holds a `FILE_SHARE_READ`-only handle on the leaf plus
+;: delete-denying handles on every non-reparse ancestor directory of the
+;: canonical local path, and launches via `CreateProcessW(..., CREATE_SUSPENDED)`
+;: with `PROCESS_NAME_NATIVE` verification before `ResumeThread`. It is
+;: released exactly once, when its owner's scope ends.
 (defstruct ProcessSealedImage
   (:cleanup cleanup-process-sealed-image)
   (handle i64 (:opaque) (:cleanup process-sealed-image-handle-cleanup))
@@ -1664,11 +1664,11 @@
 ;: reopening a path, using the requested `mode` (plain, contained, or bounded
 ;: capture). `command.executable` is the child's `argv[0]`, so the caller
 ;: passes the selected logical path. Linux runs `execveat(fd, "", AT_EMPTY_PATH)`
-;: in every mode. Windows `CreateProcess` resolves that path again, so it must
-;: equal the sealed path, and the launch returns `ProcessImageChanged` if
-;: `sealed-image-names-path?` no longer holds immediately before or inside the
-;: launch path. A caller that needs the launched bytes rechecks
-;: `sealed-image-names-path?` after the child exits.
+;: in every mode. Windows launches the locked canonical local path via
+;: `CreateProcessW(..., CREATE_SUSPENDED)`, verifies the suspended child's
+;: kernel `PROCESS_NAME_NATIVE` path against the pinned NT device path before
+;: `ResumeThread`, and terminates the child with `ProcessImageChanged` on any
+;: mismatch.
 (define (start-image
   [command : ProcessCommand]
   [image : (& ProcessSealedImage)]
