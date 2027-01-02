@@ -951,7 +951,7 @@
               (& view.instrs)
               fu
               (and size? (not wrap?))
-              coff?)
+              (and coff? (not fu.local?)))
             (if size?
               (not (runtime-or-crypto-symbol? (& fu.symbol)))
               fu.cold?))
@@ -1273,10 +1273,12 @@
                   fu
                   (&mut prolog-start-b)
                   (&mut prolog-end)))]
-            ;; An open or closed-COFF frameless leaf (no ELF prologue, no Win64 frame).
+            ;; An open or closed-COFF non-local frameless leaf (no ELF prologue,
+            ;; no Win64 frame).
+            [comdat-ok? : bool (or open? (and coff? (not fu.local?)))]
             [start-b : i64
               (if (and
-                (or open? coff?)
+                comdat-ok?
                 (< framed-b 0)
                 (< prolog-start-b 0)
                 (or (not coff?) (< fu.seh-push-count 0)))
@@ -1289,7 +1291,7 @@
                   (& view.instrs)
                   fu
                   (>= framed-b 0)
-                  (or open? coff?)))
+                  comdat-ok?))
               (for [b (iterator.range start-b fu.block-count)]
                 (let
                   [blo : i64 (array-ref view.blocks.slots (+ fu.block-start b))]

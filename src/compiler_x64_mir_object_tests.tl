@@ -2405,8 +2405,9 @@ fb:
 
 (test
   mir-shrink-size-vetoes-unsafe-callers-and-ops
-  ;; Runtime/crypto prefixes, function-sections, debug units, red-zone units,
-  ;; and unaligned or no-.pdata COFF functions are never outlined at -Os.
+  ;; Runtime/crypto prefixes, ELF function-sections, COFF discard COMDATs,
+  ;; debug units, red-zone units, and unaligned or no-.pdata COFF functions
+  ;; are never outlined at -Os.
   (for [coff? (array false true)]
     (let
       [sink (mir_obj.mir-data-sink-new coff? false)]
@@ -2455,6 +2456,7 @@ fb:
           (mir_leaf.pop-reg! (&mut b) 3)
           (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
           (set! b.keep-shape? (< i 2))
+          (when (and coff? (>= i 4) (< i 6)) (set! b.local? true))
           (when (and (>= i 6) (< i 8)) (set! b.debug-fn 0))
           (mir_obj.mir-fn-builder-commit!
             sink
@@ -5462,3 +5464,72 @@ aligned_bss_4096:
         (test.assert-true
           (> (string.string-length (& obj.bytes)) 64)
           "mixed COMDAT + spilled plain-.text COFF object assembles cleanly")))))
+
+(test
+  mir-shrink-coff-comdat-outlines-one-only-and-vetoes-discard
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    [names (array "one_a" "one_b" "disc_a" "disc_b")]
+    (for [i (iterator.range 0 4)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (mir_leaf.push-reg! (&mut b) 3)
+        (mir_leaf.alu!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-sub
+          4
+          0
+          32)
+        (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 32 b.instrs.len)
+        (for [j (iterator.range 0 4)]
+          (tail-test-push!
+            (&mut b)
+            mir_obj.mir-op-alu-ri
+            0
+            (+
+              (if (< i 2)
+                2048
+                3072)
+              j)))
+        (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 (+ i 1))
+        (mir_leaf.alu!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-add
+          4
+          0
+          32)
+        (mir_leaf.pop-reg! (&mut b) 3)
+        (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+        (set! b.local? (>= i 2))
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (& (array-ref names i))
+          true
+          false
+          1
+          (& b))))
+    (mir_shrink.merge-tails! sink.address true true)
+    (mir_shrink.outline-runs! sink.address true)
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (test.assert-i64-eq
+        u.fn-units.len
+        5
+        "one_only COFF COMDATs share one helper while discard COMDATs stay unoutlined")
+      (test.assert-true
+        (< (array-ref u.fn-units.slots 0).instr-len 11)
+        "one_a calls shared helper")
+      (test.assert-i64-eq
+        (array-ref u.fn-units.slots 2).instr-len
+        10
+        "disc_a stays unoutlined")
+      (let
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        (test.assert-true
+          (> (string.string-length (& obj.bytes)) 64)
+          "outlined COFF COMDAT object assembles cleanly")))))

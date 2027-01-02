@@ -16727,7 +16727,7 @@ entry:
               (> (string.string-length (& obj.bytes)) 0)
               "located io-panic object assembles")
             (let
-              [fsec? (and win? (= lvl 1))]
+              [fsec? win?]
               [want-callee
                 (if fsec?
                   "tl_abort_thunk.p.at"
@@ -16894,7 +16894,9 @@ entry:
                   1
                   "zero-small calls one symbol")
                 (test.assert-true
-                  (unit-fn-has-sym? (& u) small ".L_tl_abort_tl_oob_abort_at")
+                  (if win?
+                    (unit-fn-has-abort-sym? (& u) small "tl_abort_thunk.o.at")
+                    (unit-fn-has-sym? (& u) small ".L_tl_abort_tl_oob_abort_at"))
                   "zero-small calls the bounds abort")
                 (test.assert-true
                   (not (unit-fn-has-sym? (& u) small "tl_mem_fill8"))
@@ -17785,6 +17787,30 @@ bad:
         [s : i64 (mir_obj.mir-instr-sym (& (array-ref u.fn-instrs.slots k)))]
         (when
           (and (>= s 0) (string.eq (& (array-ref u.fn-syms.slots s)) sym))
+          (return true))))
+    false))
+
+;; True when function `fi` references `sym` or a COMDAT abort staging thunk
+;; derived from it (`<sym>.<hex>`).
+(define (unit-fn-has-abort-sym?
+  [u : (& mir_obj.MirObjectUnit)]
+  [fi : i64]
+  [sym : (& str)]) : bool
+  (let
+    [fu (& (array-ref u.fn-units.slots fi))]
+    [prefix (str_cat.str-cat sym ".")]
+    (for [k (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+      (let
+        [s : i64 (mir_obj.mir-instr-sym (& (array-ref u.fn-instrs.slots k)))]
+        (when
+          (and
+            (>= s 0)
+            (or
+              (string.eq (& (array-ref u.fn-syms.slots s)) sym)
+              (string.is-string-prefix-at
+                (& (array-ref u.fn-syms.slots s))
+                (& prefix)
+                0)))
           (return true))))
     false))
 
@@ -25470,6 +25496,7 @@ _tl_start:
           (if (= k 0)
             (be_state.CompilerBackendTarget.Linux)
             (be_state.CompilerBackendTarget.Windows))]
+        [win? (be_state.compiler-backend-target-coff? tgt)]
         [u (src-unit (& src) tgt 2)]
         [assembled
           (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
@@ -25481,12 +25508,16 @@ _tl_start:
         (test.assert-true
           (and
             (>= hi-fi 0)
-            (unit-fn-has-sym? (& u) hi-fi ".L_tl_abort_tl_shift_abort_at"))
+            (if win?
+              (unit-fn-has-abort-sym? (& u) hi-fi "tl_abort_thunk.s.at")
+              (unit-fn-has-sym? (& u) hi-fi ".L_tl_abort_tl_shift_abort_at")))
           "shl x 64 lowers to shift abort without compiler trap")
         (test.assert-true
           (and
             (>= neg-fi 0)
-            (unit-fn-has-sym? (& u) neg-fi ".L_tl_abort_tl_shift_abort_at"))
+            (if win?
+              (unit-fn-has-abort-sym? (& u) neg-fi "tl_abort_thunk.s.at")
+              (unit-fn-has-sym? (& u) neg-fi ".L_tl_abort_tl_shift_abort_at")))
           "shl x -1 lowers to shift abort without compiler trap")
         (match (mir_print.mir-object-unit-verify-print-parity
           (& u)
