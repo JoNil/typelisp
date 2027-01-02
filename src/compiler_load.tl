@@ -19156,16 +19156,50 @@
             (let
               [previous : ast.AstPoolSelection (ast.ast-pool-selection-save)]
               [loaded : ResultCompilerLoadWithPaths
-                (compiler-load-source-fallback-with-pools
-                  state
-                  (& resolved)
-                  out-seen
-                  (& roots)
-                  (Some (ci.intern (string.copy module-name)))
-                  (compiler-load-provider-cfgs (& resolved) cfgs)
-                  (string.copy module-name)
-                  module-name
-                  pools)]
+                (if (string.eq (& bundle.package-root) "")
+                  (compiler-load-source-fallback-with-pools
+                    state
+                    (& resolved)
+                    out-seen
+                    (& roots)
+                    (Some (ci.intern (string.copy module-name)))
+                    (compiler-load-provider-cfgs (& resolved) cfgs)
+                    (string.copy module-name)
+                    module-name
+                    pools)
+                  (let
+                    [pkg-deps : CompilerPkgDeps
+                      (match (compiler-load-discover-manifest-with-state
+                        (& (deref state))
+                        (& bundle.package-root))
+                        [(CompilerLoadSomePath manifest-path)
+                          (match (compiler-load-read-manifest-with-state
+                            (& (deref state))
+                            (& manifest-path))
+                            [(Ok manifest) manifest.deps]
+                            [(Err _) (compiler-pkg-deps-empty)])]
+                        [(CompilerLoadNoPath) (compiler-pkg-deps-empty)])]
+                    (unsafe
+                      (ast.ast-node-pool-context-install! pools))
+                    (let
+                      [pkg-loaded : ResultCompilerLoadWithPaths
+                        (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback
+                          (string.copy (& resolved))
+                          (compiler-load-source-path-id (& resolved))
+                          out-seen
+                          (& roots)
+                          (Some (ci.intern (string.copy module-name)))
+                          false
+                          (& bundle.package-root)
+                          (& bundle.package-root)
+                          (& pkg-deps)
+                          (compiler-load-provider-cfgs (& resolved) cfgs)
+                          true
+                          (string.copy module-name)
+                          (string.copy module-name)
+                          -1)]
+                      (ast.ast-node-pool-context-capture-writes! pools)
+                      pkg-loaded)))]
               (unsafe
                 (ast.ast-pool-selection-restore! previous))
               (match loaded
