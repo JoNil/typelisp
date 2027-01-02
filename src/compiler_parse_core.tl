@@ -1930,15 +1930,17 @@
       (set! cursor (+ cursor 1)))
     result))
 
+(define (compiler-parse-field-def-list-origin-key
+  [fields : (& fields ast.AstFieldDefList)]) : i64
+  (unsafe
+    (cast (ptr->int (ptr-cast (__tl_array-data fields.slots) : (Ptr u8))) : i64)))
+
 (define (compiler-parse-field-def-list-span-get
   [fields : (& fields ast.AstFieldDefList)]
   [index : i64]
   [fallback : ast.AstSourceSpan]) : ast.AstSourceSpan
   (compiler-parse-member-origin-span
-    (unsafe
-      (cast
-        (ptr->int (ptr-cast (__tl_array-data fields.slots) : (Ptr u8)))
-        : i64))
+    (compiler-parse-field-def-list-origin-key fields)
     index
     fallback))
 

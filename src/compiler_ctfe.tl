@@ -1466,7 +1466,8 @@
 (defstruct CtfeReflectFieldList
   (slots (__tl_dyn-array CtfeReflectField))
   (len i64)
-  (foreign? bool))
+  (foreign? bool)
+  (origin-key i64))
 
 (defenum CtfeReflectVariant
   (Variant i64 ast.AstTypeList))
@@ -1517,7 +1518,7 @@
         [(Field name ty opaque? span path-id)
           (set! (array-ref slots index) (Field name ty opaque? span path-id))
           unit]))
-    (CtfeReflectFieldList slots items.len items.foreign?)))
+    (CtfeReflectFieldList slots items.len items.foreign? items.origin-key)))
 
 (define (clone-ctfe-reflect-variant-list [items : (& CtfeReflectVariantList)]) : CtfeReflectVariantList
   (let
@@ -2019,7 +2020,7 @@
     items))
 
 (define (ctfe-reflect-field-list-with-capacity [capacity : i64]) : CtfeReflectFieldList
-  (CtfeReflectFieldList (__tl_make-array CtfeReflectField capacity) 0 false))
+  (CtfeReflectFieldList (__tl_make-array CtfeReflectField capacity) 0 false 0))
 
 (define (ctfe-reflect-field-list-ref
   [items : (& CtfeReflectFieldList)]
@@ -2033,7 +2034,7 @@
     [n : i64 items.len]
     [slots : (__tl_dyn-array CtfeReflectField) items.slots]
     (set! (array-ref slots n) value)
-    (CtfeReflectFieldList slots (+ n 1) items.foreign?)))
+    (CtfeReflectFieldList slots (+ n 1) items.foreign? items.origin-key)))
 
 (define (ctfe-reflect-variant-list-with-capacity [capacity : i64]) : CtfeReflectVariantList
   (CtfeReflectVariantList (__tl_make-array CtfeReflectVariant capacity) 0))
@@ -2953,17 +2954,19 @@
               (ci.intern-syntax-id-value name)
               ty
               opaque?
-              (parser.compiler-parse-field-def-list-span-get
-                fields
-                index
-                (ast.ast-source-span 0 0 0 0))
+              (ast.ast-source-span 0 0 0 0)
               -1)))])))
 
 (define (ctfe-reflect-field-list-from-fields [fields : (& ast.AstFieldDefList)]) : CtfeReflectFieldList
-  (ctfe-reflect-field-list-from-fields-into
-    fields
-    0
-    (ctfe-reflect-field-list-with-capacity fields.len)))
+  (let
+    [out : CtfeReflectFieldList
+      (ctfe-reflect-field-list-with-capacity fields.len)]
+    (set!
+      out.origin-key
+      (if (> fields.len 0)
+        (parser.compiler-parse-field-def-list-origin-key fields)
+        0))
+    (ctfe-reflect-field-list-from-fields-into fields 0 out)))
 
 (define (ctfe-reflect-variant-list-from-variants-into
   [variants : (& variants ast.AstVariantDefList)]
@@ -3353,9 +3356,11 @@
           [needs-update? : bool
             (match (& (array-ref infos.slots slot))
               [(Struct _ _ _ _ _ fields _)
-                (any? [index (iterator.range 0 fields.len)]
-                  (match (ctfe-reflect-field-list-ref (& fields) index)
-                    [(Field _ _ _ span _) (ctfe-span-valid? span)]))]
+                (or
+                  (and (> fields.len 0) (!= fields.origin-key 0))
+                  (any? [index (iterator.range 0 fields.len)]
+                    (match (ctfe-reflect-field-list-ref (& fields) index)
+                      [(Field _ _ _ span _) (ctfe-span-valid? span)])))]
               [_ false])]
           (when
             needs-update?
@@ -3368,7 +3373,7 @@
                     (match field
                       [(Field field-name ty opaque? span _)
                         (when
-                          (ctfe-span-valid? span)
+                          (or (!= fields.origin-key 0) (ctfe-span-valid? span))
                           (set!
                             (array-ref fields.slots index)
                             (Field field-name ty opaque? span path-id)))])))
@@ -6042,13 +6047,30 @@
   (Ok ast.AstSourceSpan i64)
   (Err String))
 
+;; Resolve a field's declaration span lazily so ordinary compiles never scan
+;; the reader's member-origin pool unless `struct-field-span` is called.
 (define (ctfe-reflect-field-span-at
   [fields : (& CtfeReflectFieldList)]
   [index : i64]) : ResultCtfeFieldSpanLookup
   (if (or (< index 0) (>= index fields.len))
     (Err "index out of range")
     (match (ctfe-reflect-field-list-ref fields index)
-      [(Field _ _ _ span path-id) (Ok span path-id)])))
+      [(Field _ _ _ span path-id)
+        (if (ctfe-span-valid? span)
+          (Ok span path-id)
+          (if (!= fields.origin-key 0)
+            (let
+              [resolved : ast.AstSourceSpan
+                (parser.compiler-parse-member-origin-span
+                  fields.origin-key
+                  index
+                  (ast.ast-source-span 0 0 0 0))]
+              (Ok
+                resolved
+                (if (ctfe-span-valid? resolved)
+                  path-id
+                  -1)))
+            (Ok span -1)))])))
 
 ;; Build a lightweight `Expr` carrying a field's source span and optional file
 ;; path id (via a caller-origin `MacroExpansion` marker with macro name `-1`).
@@ -6221,6 +6243,7 @@
                 span
                 path-id)))]))
     (set! out.foreign? foreign?)
+    (set! out.origin-key fields.origin-key)
     out))
 
 (define (ctfe-reflect-variant-list-resolved

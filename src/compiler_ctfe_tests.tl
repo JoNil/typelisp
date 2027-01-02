@@ -5786,6 +5786,7 @@
   (observe)
   (let [_eval-result (eval)] unit))
 "]
+      (lint_roots.push-ref! (&mut roots) "stdlib")
       (lint_roots.push-ref! (&mut roots) "src")
       (let
         [findings
