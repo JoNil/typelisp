@@ -1,7 +1,7 @@
 // Inputs paired with tests/format_conformance/runtime/*.tl. Rust writes the
 // bytes from std::fmt and the actual stdio macros, including empty streams.
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -128,6 +128,39 @@ fn runtime(output: &Path) -> io::Result<()> {
     let shared = format!("{0:?}|{0:#?}|{0:x?}|{0:X?}", &bytes[1..]);
     let mutable = format!("{0:?}|{0:#?}|{0:x?}|{0:X?}", &mut bytes[..2]);
     save("debug-bytes", format!("{owner}\n{shared}\n{mutable}\n"))?;
+    #[derive(Debug)]
+    #[allow(dead_code)] // Fields are only read through Debug.
+    enum Tree {
+        Nil,
+        Leaf(i64),
+        Branch(i64, Box<Tree>, Box<Tree>),
+    }
+    #[derive(Debug)]
+    #[allow(dead_code)] // Fields are only read through Debug.
+    struct Aggregate {
+        arr: [i64; 2],
+        pair: (i64, bool),
+        single: (i64,),
+        label: String,
+        boxed: Box<i64>,
+        option: Option<i64>,
+        result: Result<i64, String>,
+        tree: Tree,
+    }
+    let aggregate = Aggregate {
+        arr: [10, 11],
+        pair: (12, true),
+        single: (7,),
+        label: String::from("str"),
+        boxed: Box::new(13),
+        option: Some(14),
+        result: Err(String::from("err")),
+        tree: Tree::Branch(15, Box::new(Tree::Nil), Box::new(Tree::Leaf(16))),
+    };
+    save(
+        "debug-derive-aggregates",
+        format!("{0:?}\n{0:#?}\n{0:x?}\n{0:X?}\n", aggregate),
+    )?;
     // HashMap/HashSet order is unspecified; TypeLisp orders generated Map/Set
     // entries by rendered bytes, which these inputs share with BTree order.
     #[derive(Debug)]
@@ -136,6 +169,41 @@ fn runtime(output: &Path) -> io::Result<()> {
         x: i64,
         y: i64,
     }
+    let mut deque_direct: VecDeque<i64> = VecDeque::with_capacity(8);
+    deque_direct.extend([10, 15, 255]);
+    let mut deque_wrapped: VecDeque<i64> = VecDeque::with_capacity(3);
+    deque_wrapped.push_back(1);
+    deque_wrapped.push_back(10);
+    let _ = deque_wrapped.pop_front();
+    deque_wrapped.push_back(15);
+    deque_wrapped.push_back(255);
+    let mut deque_texts: VecDeque<&str> = VecDeque::with_capacity(2);
+    deque_texts.push_back("b");
+    deque_texts.push_front("a");
+    let deque_points = VecDeque::from([Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]);
+    let deque_empty: VecDeque<i64> = VecDeque::new();
+    save(
+        "debug-deque",
+        format!(
+            "{0:?}|{1:?}|{0:x?}|{0:X?}|{2:?}|{3:?}|{4:?}|{4:#?}\n{3:#?}\n",
+            deque_direct, deque_wrapped, deque_texts, deque_points, deque_empty
+        ),
+    )?;
+    let vec_ints: Vec<i64> = vec![10, 15, 255];
+    let vec_core: Vec<i64> = vec![10, 15, 255];
+    let vec_texts = vec!["a", "line\nbreak"];
+    let vec_points = vec![Point { x: 1, y: 2 }, Point { x: 3, y: 4 }];
+    let vec_empty: Vec<i64> = Vec::new();
+    let mut vec_iter = vec![10i64, 15, 255].into_iter();
+    let _ = vec_iter.next();
+    let vec_rest: Vec<i64> = vec_iter.collect();
+    save(
+        "debug-vector",
+        format!(
+            "{0:?}|{1:?}|{0:x?}|{0:X?}|{2:?}|{3:?}|{4:?}|{4:#?}|{5:?}\n{3:#?}\n",
+            vec_ints, vec_core, vec_texts, vec_points, vec_empty, vec_rest
+        ),
+    )?;
     let text = BTreeMap::from([("a", 1), ("e", 2)]);
     let points = BTreeMap::from([("q", Point { x: 1, y: 2 }), ("p", Point { x: 3, y: 4 })]);
     let hex = BTreeMap::from([(9i64, 16i64), (5, 255)]);

@@ -1,0 +1,6 @@
+format_debug_vector|all|-|tests/integration/format_debug_vector.tl|42|-|-|stdlib/byte_buf.tl stdlib/debug.tl stdlib/format.tl stdlib/queue.tl stdlib/string.tl stdlib/vector.tl|stage-stdlib
+format_debug_vector_embedded|all|-|tests/integration/format_debug_vector.tl|42|-|-|stdlib/byte_buf.tl stdlib/debug.tl stdlib/format.tl stdlib/queue.tl stdlib/string.tl stdlib/vector.tl|-
+format_debug_deque|all|-|tests/integration/format_debug_deque.tl|42|-|-|stdlib/byte_buf.tl stdlib/debug.tl stdlib/format.tl stdlib/queue.tl stdlib/string.tl stdlib/vector.tl|stage-stdlib
+format_debug_deque_embedded|all|-|tests/integration/format_debug_deque.tl|42|-|-|stdlib/byte_buf.tl stdlib/debug.tl stdlib/format.tl stdlib/queue.tl stdlib/string.tl stdlib/vector.tl|-
+format_debug_retained_unsafe|all|-|tests/integration/format_debug_retained_unsafe.tl|42|-|-|stdlib/byte_buf.tl stdlib/debug.tl stdlib/format.tl stdlib/queue.tl stdlib/string.tl stdlib/vector.tl|stage-stdlib
+format_debug_retained_unsafe_embedded|all|-|tests/integration/format_debug_retained_unsafe.tl|42|-|-|stdlib/byte_buf.tl stdlib/debug.tl stdlib/format.tl stdlib/queue.tl stdlib/string.tl stdlib/vector.tl|-
