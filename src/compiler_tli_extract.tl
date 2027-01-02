@@ -1582,6 +1582,27 @@
 ;; It is only asked about stores into a global: a stdlib function that stores
 ;; through an argument would refuse programs that one file accepts. The union's
 ;; own buckets are named only for a root whose check itself asked more than that.
+;; Whether assumed root `r` (< `cnt`) can neither store through an argument nor
+;; pass a mutable target or raw pointer to foreign code (#13454).
+(define (tli-extract-assumed-no-arg-store?
+  [ctx : tc.TcContext]
+  [qg : (& effects.Graph)]
+  [cnt : i64]
+  [facts : (& TliExtractEffects)]
+  [r : i64])
+  (:cold) : bool
+  (let
+    [cf : (Array i64 5) (array-ref facts.call-flow r)]
+    (and
+      (=
+        (bit-and
+          (array-ref cf 0)
+          (bit-or tli.tli-call-flow-values tli.tli-call-flow-unknown))
+        0)
+      (= (array-ref cf 1) 0)
+      (= (array-ref cf 3) 0)
+      (not (tc.tc-arena-store-decl-reaches-raw-ptr? ctx qg cnt r)))))
+
 (define (tli-extract-assumed
   [ctx : tc.TcContext]
   [cnt : i64]
@@ -1624,10 +1645,19 @@
               (let
                 [entry (effect_words.get (& roots) i 0)]
                 [r (shr entry 3)]
+                [raw-mask (bit-and entry 7)]
+                [mask
+                  (if (and
+                    (!= (bit-and raw-mask tli.tli-assumed-argument) 0)
+                    (>= r 0)
+                    (< r cnt)
+                    (tli-extract-assumed-no-arg-store? ctx (& qg) cnt facts r))
+                    (bit-and raw-mask (bit-not tli.tli-assumed-argument))
+                    raw-mask)]
                 ;; First the roots asked about more than one kind of store.
-                [more? (> (bit-and entry 7) tli.tli-assumed-argument)]
+                [more? (> mask tli.tli-assumed-argument)]
                 (when
-                  (or (= (bit-and entry bit) 0) (!= more? (= pass 0)))
+                  (or (= (bit-and mask bit) 0) (!= more? (= pass 0)))
                   (continue))
                 (when
                   (or

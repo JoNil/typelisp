@@ -1235,7 +1235,17 @@
   (generated-slots tli_i64_map.Map)
   ;; Canonical function id -> the callback flags the `foreign-callbacks` of
   ;; every projected record give it.
-  (foreign-callbacks tli_i64_map.Map))
+  (foreign-callbacks tli_i64_map.Map)
+  ;; Per-pair originating module id for `arena-assumed`.
+  (arena-assumed-owners tli_i64_vec.Vec)
+  ;; Hydrated module id -> bundle slot in `TliMultiCatalog`.
+  (module-bundles tli_i64_map.Map)
+  ;; Direct imports per hydrated module and owner modules per arena callback,
+  ;; stored as intrusive linked lists `(target, next)` with 1-based heads.
+  (module-import-heads tli_i64_map.Map)
+  (module-import-edges tli_i64_vec.Vec)
+  (arena-callback-heads tli_i64_map.Map)
+  (arena-callback-edges tli_i64_vec.Vec))
 
 ;: The slot in `facts.generated` of what an interface generated as NAME-ID in
 ;: the module, or -1.
@@ -1327,7 +1337,102 @@
     0
     (generated_vec.new)
     (tli_i64_map.with-capacity 0)
-    (tli_i64_map.with-capacity 0)))
+    (tli_i64_map.with-capacity 0)
+    (tli_i64_vec.new)
+    (tli_i64_map.with-capacity 0)
+    (tli_i64_map.with-capacity 0)
+    (tli_i64_vec.new)
+    (tli_i64_map.with-capacity 0)
+    (tli_i64_vec.new)))
+
+(define (tli-hydrate-edge-push!
+  [heads : (&mut tli_i64_map.Map)]
+  [edges : (&mut tli_i64_vec.Vec)]
+  [key : i64]
+  [target : i64]) : unit
+  (let
+    [prev : i64 (tli_i64_map.get-value-or heads key 0)]
+    (tli_i64_vec.push-ref! edges target)
+    (tli_i64_vec.push-ref! edges prev)
+    (tli_i64_map.insert-ref! heads key (/ edges.len 2))))
+
+;; Populate `out` with every hydrated module visible when `origin-mod-id` was
+;; compiled: its own bundle's hydrated records plus their transitive imports.
+(define (tli-hydrated-facts-seen-modules!
+  [facts : (& TliHydratedFacts)]
+  [origin-mod-id : i64]
+  [out : (&mut tli_i64_map.Map)]) : unit
+  (let
+    [queue : tli_i64_vec.Vec (tli_i64_vec.new)]
+    [bundle : i64
+      (tli_i64_map.get-value-or (& facts.module-bundles) origin-mod-id -1)]
+    (tli_i64_map.insert-ref! out origin-mod-id 1)
+    (tli_i64_vec.push-ref! (&mut queue) origin-mod-id)
+    (when
+      (>= bundle 0)
+      (for [i
+        (iterator.range 0 (tli_i64_map.iter-end (& facts.module-bundles)))]
+        (match (tli_i64_map.entry-at (& facts.module-bundles) i)
+          [(EntrySome mod-id mod-bundle)
+            (when
+              (and
+                (= mod-bundle bundle)
+                (not (tli_i64_map.contains? out mod-id)))
+              (tli_i64_map.insert-ref! out mod-id 1)
+              (tli_i64_vec.push-ref! (&mut queue) mod-id))]
+          [_ unit])))
+    (let
+      [at : i64 0]
+      (while (< at queue.len)
+        (let
+          [mod-id : i64 (array-ref queue.slots at)]
+          [cur : i64
+            (tli_i64_map.get-value-or (& facts.module-import-heads) mod-id 0)]
+          (+= at 1)
+          (while (> cur 0)
+            (let
+              [base : i64 (* (- cur 1) 2)]
+              [dep : i64 (array-ref facts.module-import-edges.slots base)]
+              (set! cur (array-ref facts.module-import-edges.slots (+ base 1)))
+              (unless
+                (tli_i64_map.contains? out dep)
+                (tli_i64_map.insert-ref! out dep 1)
+                (tli_i64_vec.push-ref! (&mut queue) dep)))))))))
+
+(define (tli-hydrated-facts-callback-seen-in?
+  [heads : (& tli_i64_map.Map)]
+  [edges : (& tli_i64_vec.Vec)]
+  [canonical-id : i64]
+  [seen : (& tli_i64_map.Map)]) : bool
+  (let
+    [cur : i64 (tli_i64_map.get-value-or heads canonical-id 0)]
+    (while (> cur 0)
+      (let
+        [base : i64 (* (- cur 1) 2)]
+        [owner : i64 (array-ref edges.slots base)]
+        (when (tli_i64_map.contains? seen owner) (return true))
+        (set! cur (array-ref edges.slots (+ base 1)))))
+    false))
+
+;; Whether `canonical-id` was already marked as an arena callback by some
+;; module in `seen` (either its own record or a `foreign-callbacks` referrer).
+(define (tli-hydrated-facts-callback-seen?
+  [facts : (& TliHydratedFacts)]
+  [canonical-id : i64]
+  [seen : (& tli_i64_map.Map)]) : bool
+  (if (!= facts.self-ptr 0)
+    (let
+      [live (tli-live-facts facts)]
+      (tli-hydrated-facts-callback-seen-in?
+        (& live.arena-callback-heads)
+        (& live.arena-callback-edges)
+        canonical-id
+        seen))
+    (tli-hydrated-facts-callback-seen-in?
+      (& facts.arena-callback-heads)
+      (& facts.arena-callback-edges)
+      canonical-id
+      seen)))
 
 (define (tli-link-slot [facts : (& TliHydratedFacts)] [link-id : i64]) : i64
   (tli_i64_map.get-value-or (& facts.fn-summary-by-link-slots) link-id -1))
@@ -2456,6 +2561,13 @@
           program-shadowed
           record-index
           fn-index)]
+      (when
+        (!= (bit-and summary.effect-flags tli.tli-fn-arena-callback) 0)
+        (tli-hydrate-edge-push!
+          (&mut facts.arena-callback-heads)
+          (&mut facts.arena-callback-edges)
+          canonical-id
+          mod-id))
       (set!
         row.effect-flags
         (bit-or
@@ -2997,14 +3109,19 @@
         (for [k (iterator.range 0 (array-length out))]
           (set! (array-ref out k) (+ type-base (array-ref (deref set) k))))
         (archive_symbols_vec.push-ref! (&mut facts.arena-call-sets) out)))
-    (for [i (iterator.range 0 (array-length record.assumed-calls))]
-      (tli_i64_vec.push-ref!
-        (&mut facts.arena-assumed)
-        (+
-          (array-ref record.assumed-calls i)
-          (if (= (% i 2) 0)
-            facts.arena-call-set-base
-            0))))
+    (let
+      [mod-id : i64 (tli-hydrate-name (& record.name))]
+      (for [i (iterator.range 0 (array-length record.assumed-calls))]
+        (when
+          (= (% i 2) 0)
+          (tli_i64_vec.push-ref! (&mut facts.arena-assumed-owners) mod-id))
+        (tli_i64_vec.push-ref!
+          (&mut facts.arena-assumed)
+          (+
+            (array-ref record.assumed-calls i)
+            (if (= (% i 2) 0)
+              facts.arena-call-set-base
+              0)))))
     (set! facts.write-set-base facts.write-sets.len)
     (for [i (iterator.range 0 (array-length record.global-write-sets))]
       (let
@@ -3033,27 +3150,38 @@
 (define (tli-hydrate-foreign-callbacks!
   [facts : (&mut TliHydratedFacts)]
   [record : (& tli.TliModuleRecord)]) : unit
-  (for [i (iterator.range 0 (array-length record.foreign-callbacks))]
-    (let
-      [row (& (array-ref record.foreign-callbacks i))]
-      [bits : i64 (cast row.flags : i64)]
-      [name-id : i64 (tli-hydrate-name (& row.symbol))]
-      [id : i64
-        (csym.compiler-symbol-module-key-id-by-id
-          (intern.intern-qualified-module-id name-id)
-          name-id)]
-      [flags : i64
-        (bit-or
-          (tli_i64_map.get-value-or (& facts.foreign-callbacks) id 0)
-          (* (bit-and bits 1) tli.tli-fn-arena-callback)
-          (* (shr bits 1) tli.tli-fn-spawn-callback))]
-      [slot : i64 (tli_i64_map.get-value-or (& facts.fn-summary-slots) id -1)]
-      (tli_i64_map.insert-ref! (&mut facts.foreign-callbacks) id flags)
-      (when
-        (>= slot 0)
-        (set!
-          (array-ref facts.fn-summaries.slots slot).effect-flags
-          (bit-or (array-ref facts.fn-summaries.slots slot).effect-flags flags))))))
+  (let
+    [mod-id : i64 (tli-hydrate-name (& record.name))]
+    (for [i (iterator.range 0 (array-length record.foreign-callbacks))]
+      (let
+        [row (& (array-ref record.foreign-callbacks i))]
+        [bits : i64 (cast row.flags : i64)]
+        [name-id : i64 (tli-hydrate-name (& row.symbol))]
+        [id : i64
+          (csym.compiler-symbol-module-key-id-by-id
+            (intern.intern-qualified-module-id name-id)
+            name-id)]
+        [flags : i64
+          (bit-or
+            (tli_i64_map.get-value-or (& facts.foreign-callbacks) id 0)
+            (* (bit-and bits 1) tli.tli-fn-arena-callback)
+            (* (shr bits 1) tli.tli-fn-spawn-callback))]
+        [slot : i64 (tli_i64_map.get-value-or (& facts.fn-summary-slots) id -1)]
+        (when
+          (!= (bit-and bits 1) 0)
+          (tli-hydrate-edge-push!
+            (&mut facts.arena-callback-heads)
+            (&mut facts.arena-callback-edges)
+            id
+            mod-id))
+        (tli_i64_map.insert-ref! (&mut facts.foreign-callbacks) id flags)
+        (when
+          (>= slot 0)
+          (set!
+            (array-ref facts.fn-summaries.slots slot).effect-flags
+            (bit-or
+              (array-ref facts.fn-summaries.slots slot).effect-flags
+              flags)))))))
 
 (define (tli-demand-cleanup!
   [facts : (&mut TliHydratedFacts)]
@@ -3100,6 +3228,7 @@
   [directory : (& codec.TliDirectory)]
   [record : (& tli.TliModuleRecord)]
   [local-index : i64]
+  [bundle-index : i64]
   [slot-index : i64]
   [defer : bool]
   [is-stdlib : bool]
@@ -3136,6 +3265,13 @@
       (unsafe
         (arena.from-raw-handle facts.owner-arena))
       (tli_i64_map.insert-ref! (&mut facts.hydrated-modules) mod-id prov-id)
+      (tli_i64_map.insert-ref! (&mut facts.module-bundles) mod-id bundle-index)
+      (for [i (iterator.range 0 (array-length record.imports))]
+        (tli-hydrate-edge-push!
+          (&mut facts.module-import-heads)
+          (&mut facts.module-import-edges)
+          mod-id
+          (tli-hydrate-name (& (array-ref record.imports i).module-name))))
       (when
         (!= (bit-and record.flags tli.tli-module-is-generated) 0)
         (tli_i64_map.insert-ref!
@@ -4409,6 +4545,7 @@
                     (array-ref multi.bundles.slots b-idx).records
                     local))
                 local
+                b-idx
                 gid
                 defer
                 (array-ref multi.bundles.slots b-idx).is-stdlib

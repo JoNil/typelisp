@@ -1,0 +1,377 @@
+# Cross-dependency arena callback soundness (#13392) and .tli call-flow
+# precision (#13454, #13419) on both prebuilt and source stdlib routes.
+do none
+target -
+opt 0
+each trusted source
+
+case cross-dep-arena-assumptions
+sh if [ "{{each}}" = source ]; then CCV_route=" --no-prebuilt-stdlib"; else CCV_route=; fi
+file m0/typelisp.pkg
+(package (name "m0") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file m0/src/lib.tl
+(module m0.src.lib)
+(import stdlib.string)
+(define saved0 : String "")
+(define (nop [i : i64]) : unit unit)
+(define (nop2 [i : i32]) : unit unit)
+(define (store0 [i : i64]) : unit (set! saved0 (string.append "aaaaaaaa" "bbbbbbbb")))
+(define hook : (-> i64 unit) nop)
+(define (set-hook [f : (-> i64 unit)]) : unit (set! hook f))
+(define (fire) : unit (hook 1))
+(define hook2 : (-> i32 unit) nop2)
+(define (set-hook2 [f : (-> i32 unit)]) : unit (set! hook2 f))
+(define (relay [i : i64]) : unit (hook2 (cast i : i32)))
+(define hook1 : (-> i64 unit) relay)
+(define (fire1) : unit (hook1 1))
+end-file
+file m1/typelisp.pkg
+(package (name "m1") (version "0.1.0") (kind "lib") (entry "src/lib.tl") (dependencies (m0 "../m0")))
+end-file
+file m1/src/lib.tl
+(module m1.src.lib)
+(import stdlib.arena)
+(import m0.src.lib as m0)
+(define (go) : unit (with-arena z (m0.fire)))
+(define (go1) : unit (with-arena z (m0.fire1)))
+end-file
+file m2-store/typelisp.pkg
+(package (name "m2-store") (version "0.1.0") (kind "lib") (entry "src/lib.tl") (dependencies (m0 "../m0")))
+end-file
+file m2-store/src/lib.tl
+(module m2-store.src.lib)
+(import stdlib.string)
+(import m0.src.lib as m0)
+(define saved : String "")
+(define (store [i : i64]) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (setup) : unit (m0.set-hook store))
+end-file
+file m2-foreign-cb/typelisp.pkg
+(package (name "m2-foreign-cb") (version "0.1.0") (kind "lib") (entry "src/lib.tl") (dependencies (m0 "../m0")))
+end-file
+file m2-foreign-cb/src/lib.tl
+(module m2-foreign-cb.src.lib)
+(import m0.src.lib as m0)
+(define (setup) : unit (m0.set-hook m0.store0))
+end-file
+file m2-safe/typelisp.pkg
+(package (name "m2-safe") (version "0.1.0") (kind "lib") (entry "src/lib.tl") (dependencies (m0 "../m0")))
+end-file
+file m2-safe/src/lib.tl
+(module m2-safe.src.lib)
+(import m0.src.lib as m0)
+(define count : i64 0)
+(define (inc [i : i64]) : unit (set! count (+ count i)))
+(define (setup) : unit (m0.set-hook inc))
+end-file
+file m3-relay/typelisp.pkg
+(package (name "m3-relay") (version "0.1.0") (kind "lib") (entry "src/lib.tl") (dependencies (m0 "../m0")))
+end-file
+file m3-relay/src/lib.tl
+(module m3-relay.src.lib)
+(import stdlib.string)
+(import m0.src.lib as m0)
+(define saved : String "")
+(define (store2 [i : i32]) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (setup) : unit (m0.set-hook2 store2))
+end-file
+file app-store/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (m1 "../m1") (m2-store "../m2-store")))
+end-file
+file app-store/src/main.tl
+(import m1.src.lib as m1)
+(import m2-store.src.lib as m2)
+(import stdlib.string)
+(define (main) : i64 (m2.setup) (m1.go) (string.string-length (& m2.saved)))
+end-file
+file app-foreign-cb/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (m0 "../m0") (m1 "../m1") (m2-foreign-cb "../m2-foreign-cb")))
+end-file
+file app-foreign-cb/src/main.tl
+(import m0.src.lib as m0)
+(import m1.src.lib as m1)
+(import m2-foreign-cb.src.lib as m2)
+(import stdlib.string)
+(define (main) : i64 (m2.setup) (m1.go) (string.string-length (& m0.saved0)))
+end-file
+file app-relay/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (m0 "../m0") (m1 "../m1") (m3-relay "../m3-relay")))
+end-file
+file app-relay/src/main.tl
+(import m0.src.lib as m0)
+(import m1.src.lib as m1)
+(import m3-relay.src.lib as m3)
+(import stdlib.string)
+(define (main) : i64 (m3.setup) (m1.go1) (string.string-length (& m3.saved)))
+end-file
+file app-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (m1 "../m1") (m2-safe "../m2-safe")))
+end-file
+file app-safe/src/main.tl
+(import m1.src.lib as m1)
+(import m2-safe.src.lib as m2)
+(define (main) : i64 (m2.setup) (m1.go) m2.count)
+end-file
+step reject-cross-dep-store
+run check --manifest-path "{{dir}}/app-store/typelisp.pkg" --target {{host-target}}{{route}}
+exit 1
+stderr contains error[E0205]:
+step reject-cross-dep-foreign-cb-on-m0
+run check --manifest-path "{{dir}}/app-foreign-cb/typelisp.pkg" --target {{host-target}}{{route}}
+exit 1
+stderr contains error[E0205]:
+step reject-cross-dep-transitive-relay
+run check --manifest-path "{{dir}}/app-relay/typelisp.pkg" --target {{host-target}}{{route}}
+exit 1
+stderr contains error[E0205]:
+step accept-cross-dep-safe
+run check --manifest-path "{{dir}}/app-safe/typelisp.pkg" --target {{host-target}}{{route}}
+exit 0
+
+case c-calling-lib-callback-precision
+sh if [ "{{each}}" = source ]; then CCV_route=" --no-prebuilt-stdlib"; else CCV_route=; fi
+file r/typelisp.pkg
+(package (name "r") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file r/src/lib.tl
+(module r.src.lib)
+(import stdlib.arena)
+(unsafe (extern (raw [n : i64] ...) : unit))
+(defstruct Cell (text String))
+(define (call [c : (&mut c Cell)]) : unit (unsafe (raw 1)))
+(define (use [c : (&mut c Cell)]) : unit (with-arena z (call c)))
+(define (run [f : (-> unit)]) : unit (f))
+end-file
+file r-ptr/typelisp.pkg
+(package (name "r-ptr") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file r-ptr/src/lib.tl
+(module r-ptr.src.lib)
+(import stdlib.arena)
+(unsafe (extern (raw [p : (MutPtr String)] ...) : unit))
+(defstruct Cell (text String))
+(define (call-ptr [p : (MutPtr String)]) : unit (unsafe (raw p)))
+(define (use-ptr [p : (MutPtr String)]) : unit (with-arena z (call-ptr p)))
+(define (run-cell [c : (&mut c Cell)] [f : (-> (&mut c Cell) unit)]) : unit (f c))
+end-file
+file r-unsafe/typelisp.pkg
+(package (name "r-unsafe") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file r-unsafe/src/lib.tl
+(module r-unsafe.src.lib)
+(import stdlib.arena)
+(unsafe (extern (raw [n : i64] ...) : unit))
+(defstruct Cell (text String))
+(define (call [c : (&mut c Cell)]) : unit (unsafe (raw 1)))
+(define (use [c : (&mut c Cell)]) : unit (with-arena z (unsafe (call c))))
+(define (run [f : (-> unit)]) : unit (f))
+end-file
+file app-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (r "../r")))
+end-file
+file app-safe/src/main.tl
+(import r.src.lib as r)
+(unsafe (extern (raw2 [n : i64] ...) : unit))
+(define (cb) : unit (unsafe (raw2 1)))
+(define (main) : i64 (begin (r.run cb) 0))
+end-file
+file app-store/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (r "../r")))
+end-file
+file app-store/src/main.tl
+(import r.src.lib as r)
+(import stdlib.string)
+(define saved : String "")
+(define (cb) : unit (set! saved (string.append "a" "b")))
+(define (main) : i64 (begin (r.run cb) (string.string-length (& saved))))
+end-file
+file app-ptr-arg/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (r-ptr "../r-ptr")))
+end-file
+file app-ptr-arg/src/main.tl
+(import r-ptr.src.lib as r)
+(import stdlib.string)
+(define (store-arg [c : (&mut c r.Cell)]) : unit
+  (set! c.text (string.append "a" "b")))
+(define (main) : i64
+  (let [c (r.Cell "")]
+    (r.run-cell (&mut c) store-arg)
+    (string.string-length (& c.text))))
+end-file
+file app-unsafe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (r-unsafe "../r-unsafe")))
+end-file
+file app-unsafe/src/main.tl
+(import r-unsafe.src.lib as r)
+(import stdlib.string)
+(define saved : String "")
+(define (cb) : unit (set! saved (string.append "a" "b")))
+(define (main) : i64 (begin (r.run cb) (string.string-length (& saved))))
+end-file
+file m-c-export/typelisp.pkg
+(package (name "m-c-export") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file m-c-export/src/lib.tl
+(module m-c-export.src.lib)
+(import stdlib.string)
+(define saved : String "")
+(define (c-cb) (:export-symbol "cross_dep_c_cb") : unit
+  (set! saved (string.append "a" "b")))
+(define (hold) : (-> unit) c-cb)
+end-file
+file app-c-export/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (r "../r") (m-c-export "../m-c-export")))
+end-file
+file app-c-export/src/main.tl
+(import r.src.lib as r)
+(import m-c-export.src.lib as mc)
+(import stdlib.string)
+(define (main) : i64 (let [_ (mc.hold)] (string.string-length (& mc.saved))))
+end-file
+step accept-safe-cb
+run check --manifest-path "{{dir}}/app-safe/typelisp.pkg" --target {{host-target}}{{route}}
+exit 0
+step reject-storing-cb
+run check --manifest-path "{{dir}}/app-store/typelisp.pkg" --target {{host-target}}{{route}}
+exit 1
+stderr contains error[E0205]:
+step reject-raw-ptr-arg-store
+run check --manifest-path "{{dir}}/app-ptr-arg/typelisp.pkg" --target {{host-target}}{{route}}
+exit 1
+stderr contains error[E0205]:
+step accept-unsafe-exempt
+run check --manifest-path "{{dir}}/app-unsafe/typelisp.pkg" --target {{host-target}}{{route}}
+exit 0
+step reject-cross-dep-c-export
+run check --manifest-path "{{dir}}/app-c-export/typelisp.pkg" --target {{host-target}}{{route}}
+exit 1
+stderr contains error[E0205]:
+
+case param-only-callback-precision
+sh if [ "{{each}}" = source ]; then CCV_route=" --no-prebuilt-stdlib"; else CCV_route=; fi
+file log/typelisp.pkg
+(package (name "log") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file log/src/lib.tl
+(module log.src.lib)
+(import stdlib.string)
+(define last : String "")
+(define (note [s : (& str)]) : unit (set! last (string.append (string.copy s) "")))
+(define (sink) : (-> (& str) unit) note)
+end-file
+file text/typelisp.pkg
+(package (name "text") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file text/src/lib.tl
+(module text.src.lib)
+(defstruct Wrap (f (-> (& str) unit)))
+(define (each-line [s : (& str)] [f : (-> (& str) unit)]) : unit (f s) (f s))
+(define (outer-forward [s : (& str)] [f : (-> (& str) unit)]) : unit (each-line s f))
+(define (via-struct [s : (& str)] [f : (-> (& str) unit)]) : unit
+  (let [w (Wrap f)] (w.f s)))
+end-file
+file app-ok/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (log "../log") (text "../text")))
+end-file
+file app-ok/src/main.tl
+(import stdlib.arena)
+(import log.src.lib as log)
+(import text.src.lib as text)
+(define count : i64 0)
+(define (app-wrap [s : (& str)] [f : (-> (& str) unit)]) : unit (text.each-line s f))
+(define (main) : i64
+  (with-arena z
+    (text.each-line "abc" (lambda ([s : (& str)]) : unit (set! count (+ count 1))))
+    (text.outer-forward "abc" (lambda ([s : (& str)]) : unit (set! count (+ count 1))))
+    (app-wrap "abc" (lambda ([s : (& str)]) : unit (set! count (+ count 1)))))
+  count)
+end-file
+file app-direct-bad/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (log "../log") (text "../text")))
+end-file
+file app-direct-bad/src/main.tl
+(import stdlib.arena)
+(import log.src.lib as log)
+(import text.src.lib as text)
+(define (main) : i64
+  (with-arena z (text.each-line "abc" log.note))
+  0)
+end-file
+file app-wrap-bad/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (log "../log") (text "../text")))
+end-file
+file app-wrap-bad/src/main.tl
+(import stdlib.arena)
+(import log.src.lib as log)
+(import text.src.lib as text)
+(define (app-wrap [s : (& str)] [f : (-> (& str) unit)]) : unit (text.each-line s f))
+(define (main) : i64
+  (with-arena z (app-wrap "abc" log.note))
+  0)
+end-file
+file app-forward-bad/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (log "../log") (text "../text")))
+end-file
+file app-forward-bad/src/main.tl
+(import stdlib.arena)
+(import log.src.lib as log)
+(import text.src.lib as text)
+(define (main) : i64
+  (with-arena z (text.outer-forward "abc" log.note))
+  0)
+end-file
+file app-capture-bad/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (log "../log") (text "../text")))
+end-file
+file app-capture-bad/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import log.src.lib as log)
+(import text.src.lib as text)
+(defstruct Cell (s String))
+(define (main) : i64
+  (let [c (Cell "")]
+    (let [r (&mut c)]
+      (with-arena z
+        (text.each-line
+          "abc"
+          (lambda ([s : (& str)]) : unit (set! r.s (string.append (string.copy s) ""))))))
+    (string.string-length (& c.s))))
+end-file
+file app-struct-conservative/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (log "../log") (text "../text")))
+end-file
+file app-struct-conservative/src/main.tl
+(import stdlib.arena)
+(import log.src.lib as log)
+(import text.src.lib as text)
+(define count : i64 0)
+(define (main) : i64
+  (with-arena z
+    (text.via-struct "abc" (lambda ([s : (& str)]) : unit (set! count (+ count 1)))))
+  count)
+end-file
+step accept-param-only-harmless
+run check --manifest-path "{{dir}}/app-ok/typelisp.pkg" --target {{host-target}}{{route}}
+exit 0
+step reject-direct-storing-cb
+run check --manifest-path "{{dir}}/app-direct-bad/typelisp.pkg" --target {{host-target}}{{route}}
+exit 1
+stderr contains error[E0205]:
+step reject-app-wrapper-storing-cb
+run check --manifest-path "{{dir}}/app-wrap-bad/typelisp.pkg" --target {{host-target}}{{route}}
+exit 1
+stderr contains error[E0205]:
+step reject-transitive-forward-storing-cb
+run check --manifest-path "{{dir}}/app-forward-bad/typelisp.pkg" --target {{host-target}}{{route}}
+exit 1
+stderr contains error[E0205]:
+step reject-capturing-lambda-store
+run check --manifest-path "{{dir}}/app-capture-bad/typelisp.pkg" --target {{host-target}}{{route}}
+exit 1
+stderr contains error[E0205]:
+step reject-struct-wrapped-callback-conservative
+run check --manifest-path "{{dir}}/app-struct-conservative/typelisp.pkg" --target {{host-target}}{{route}}
+exit 1
+stderr contains error[E0205]:
