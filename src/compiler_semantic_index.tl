@@ -6735,7 +6735,7 @@
               [_ false])
             (>= byte-position start)
             (< byte-position end)
-            (string.eq (& span.path) wanted-path)
+            (cload.compiler-load-path-eq? (& span.path) wanted-path)
             (or
               (> priority found-priority)
               (and (= priority found-priority) (< width found-width))))
@@ -6854,7 +6854,7 @@
         [record : CompilerSemanticRecord
           (compiler-semantic-source-index-get index record-index)]
         (if (and
-          (string.eq record.span.path path)
+          (cload.compiler-load-path-eq? (& record.span.path) path)
           (= record.span.start-byte start-byte)
           (= record.span.end-byte end-byte)
           (string.eq
