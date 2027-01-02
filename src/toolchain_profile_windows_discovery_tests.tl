@@ -66,6 +66,12 @@
     "true"
     false))
 
+(define (with-packages [packages : String]) : String
+  (str_cat.str-cat
+    "{\"instanceId\":\"a1\",\"installationPath\":\"C:\\\\VS\",\"installationVersion\":\"17.1.2.3\",\"productId\":\"p\",\"isComplete\":true,\"isLaunchable\":true,\"isPrerelease\":false,\"packages\":["
+    packages
+    "]}"))
+
 (define (parse [text : String] [llvm : bool] [prerelease : bool]) : vswhere.ResultVsInstances
   (vswhere.parse-instances
     (& text)
@@ -155,6 +161,20 @@
     "vswhere: the named instance is not an admitted candidate"))
 
 (test
+  windows-vswhere-accepts-repeated-package-ids
+  (expect
+    (select
+      (str_cat.str-cat
+        "["
+        (with-packages
+          "{\"id\":\"Microsoft.VisualStudio.Component.VC.Tools.x86.x64\",\"version\":\"17.14.36301\",\"chip\":\"x86\"},{\"id\":\"Microsoft.VisualStudio.Component.VC.Tools.x86.x64\",\"version\":\"17.14.36301\",\"chip\":\"x64\"},{\"id\":\"Microsoft.AspNetCore.SharedFramework.10.0.10.0.16\",\"version\":\"10.0.10\",\"chip\":\"x64\"},{\"id\":\"Microsoft.AspNetCore.SharedFramework.10.0.10.0.16\",\"version\":\"10.0.10\",\"chip\":\"x86\"}")
+        "]")
+      false
+      false
+      "")
+    "selected a1"))
+
+(test
   windows-vswhere-rejects-malformed-documents
   (rejects "{}" "not an array")
   (rejects "[" "truncated")
@@ -197,8 +217,15 @@
     "[{\"instanceId\":\"a1\",\"installationPath\":\"C:\\\\VS\",\"installationVersion\":\"17.1.2.3\",\"productId\":\"p\",\"isComplete\":true,\"isLaunchable\":true,\"isPrerelease\":false}]"
     "missing packages")
   (rejects
-    "[{\"instanceId\":\"a1\",\"installationPath\":\"C:\\\\VS\",\"installationVersion\":\"17.1.2.3\",\"productId\":\"p\",\"isComplete\":true,\"isLaunchable\":true,\"isPrerelease\":false,\"packages\":[{\"id\":\"x\"},{\"id\":\"x\"}]}]"
-    "duplicate package")
+    (str_cat.str-cat "[" (with-packages "{\"id\":\"x\",\"id\":\"y\"}") "]")
+    "package duplicate keys")
+  (rejects
+    (str_cat.str-cat "[" (with-packages "{\"id\":\"\"}") "]")
+    "empty package id")
+  (rejects
+    (str_cat.str-cat "[" (with-packages "{\"id\":1}") "]")
+    "non-string package id")
+  (rejects (str_cat.str-cat "[" (with-packages "42") "]") "package not object")
   (rejects "[[[[[[[[1]]]]]]]]" "nesting cap"))
 
 (test
