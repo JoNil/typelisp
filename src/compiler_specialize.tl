@@ -4464,7 +4464,7 @@
         (match wr-box
           [(WithResource bindings body)
             (spec-rewrite-resource expr-id bindings body templates state)])]
-      [(or (Borrow _ _ _) (Literal _) (Var _)) (Ok expr-id)]
+      [(or (Literal _) (Var _)) (Ok expr-id)]
       [_ (spec-rewrite-expr-default templates state expr-id expr)])))
 
 (define (spec-rewrite-expr-default

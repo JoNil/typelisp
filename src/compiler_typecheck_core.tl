@@ -7825,7 +7825,7 @@
                   env
                   (deref expected)
                   allow-mut-by-value-borrow
-                  (tc-infer-plain-var ctx env resolved syntax))
+                  (tc-infer-plain-var ctx env resolved syntax expected))
                 sink)
               (tc-infer-selected-var
                 ctx
@@ -21615,15 +21615,24 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
-  [syntax : typed.TypedSyntax]) : ResultTcType
-  (if (and
-    (match syntax
-      [(typed.TypedSyntax.Generated) true]
-      [_ false])
-    (not (tc-env-key-has-name-id? name))
-    (not (macro-hygiene-global-id? (tc-context-structural-session ctx) name)))
-    (tc-lookup-id env name)
-    (tc-infer-var-type ctx env name (tc-syntax-expr-id (& syntax)))))
+  [syntax : typed.TypedSyntax]
+  [expected : (& expected ast.AstMaybeType)]) : ResultTcType
+  (let
+    [result : ResultTcType
+      (if (and
+        (match syntax
+          [(typed.TypedSyntax.Generated) true]
+          [_ false])
+        (not (tc-env-key-has-name-id? name))
+        (not
+          (macro-hygiene-global-id? (tc-context-structural-session ctx) name)))
+        (tc-lookup-id env name)
+        (tc-infer-var-type ctx env name (tc-syntax-expr-id (& syntax))))]
+    (match result
+      [(ResultTcType.Ok ty)
+        (ResultTcType.Ok
+          (tc-nullary-variant-binding-type ctx env name expected ty))]
+      [(ResultTcType.Err message) (ResultTcType.Err message)])))
 
 (defmacro (tc-infer-var-type
   [ctx : Expr]
@@ -21631,6 +21640,20 @@
   [name : Expr]
   [use : Expr]) : Expr
   `(tc-var-expr-after-local-field-check ,ctx ,env ,name ,use))
+
+(define (tc-infer-var-type-nullary-variant
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [use : i64]
+  [expected : ast.AstMaybeType]) : ResultTcType
+  (let
+    [expected-ref : ast.AstMaybeType expected]
+    (match (tc-infer-var-type ctx env name use)
+      [(ResultTcType.Ok ty)
+        (ResultTcType.Ok
+          (tc-nullary-variant-binding-type ctx env name (& expected-ref) ty))]
+      [(ResultTcType.Err message) (ResultTcType.Err message)])))
 
 (define (tc-infer-dotted-set-id
   [ctx : TcContext]
@@ -21673,7 +21696,7 @@
       env
       expected
       false
-      (tc-infer-plain-var ctx env name syntax))
+      (tc-infer-plain-var ctx env name syntax (& expected)))
       [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
       [(ResultTcType.Ok ty)
         (when
@@ -26224,6 +26247,27 @@
 
 ;; The referent of the view binder a name read `syntax` reads (of view type
 ;; `actual`), taken.
+;; A module-level nullary variant read under EXPECTED takes the expected
+;; enum's lifetimes (`tc-nullary-variant-at-expected`), or opens its covariant
+;; formals (`tc-nullary-variant-type`) when there is no expected type.
+(define (tc-nullary-variant-binding-type
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [expected : (& expected ast.AstMaybeType)]
+  [actual : ast.AstType]) : ast.AstType
+  (if (and
+    (match (& actual)
+      [(ast.AstType.EnumArgs _ _) true]
+      [_ false])
+    (not (tc-name-local-bound-before-module-scan-id? env name))
+    (>= (tc-typed-expression-variant-handle ctx name (& actual)) 0))
+    (match expected
+      [(ast.AstMaybeType.Some _)
+        (tc-nullary-variant-at-expected ctx env expected actual)]
+      [(ast.AstMaybeType.No) (tc-nullary-variant-type ctx env actual)])
+    actual))
+
 ;; BINDING of NAME, with a module-level nullary variant read under EXPECTED
 ;; taking the expected enum's lifetimes (`tc-nullary-variant-at-expected`).
 (define (tc-binding-nullary-variant-at-expected
@@ -26234,20 +26278,11 @@
   [binding : ResultTcBinding]) : ResultTcBinding
   (match binding
     [(ResultTcBinding.Ok actual copy? origin)
-      (if (and
-        (match expected
-          [(ast.AstMaybeType.Some _) true]
-          [(ast.AstMaybeType.No) false])
-        (match (& actual)
-          [(ast.AstType.EnumArgs _ _) true]
-          [_ false])
-        (match (& origin)
-          [(TcBindingOrigin.Unrepresented) true]
-          [_ false])
-        (not (tc-name-local-bound-before-module-scan-id? env name))
-        (>= (tc-typed-expression-variant-handle ctx name (& actual)) 0))
+      (if (match (& origin)
+        [(TcBindingOrigin.Unrepresented) true]
+        [_ false])
         (ResultTcBinding.Ok
-          (tc-nullary-variant-at-expected ctx env expected actual)
+          (tc-nullary-variant-binding-type ctx env name expected actual)
           copy?
           origin)
         (ResultTcBinding.Ok actual copy? origin))]
@@ -69601,7 +69636,12 @@
             [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
             (if (and (!= name raw-name) (tc-source-dotted-name? ctx name))
               (tc-expr-with-id ctx env expr-id (& (ast.AstExpr.Var name)))
-              (tc-infer-var-type ctx env name expr-id)))]
+              (tc-infer-var-type-nullary-variant
+                ctx
+                env
+                name
+                expr-id
+                ast.AstMaybeType.No)))]
         [(Set raw-name value-box)
           (let
             [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
@@ -69723,7 +69763,12 @@
                       env
                       expected
                       allow-mut-by-value-borrow
-                      (tc-infer-var-type ctx env name expr-id))))]
+                      (tc-infer-var-type-nullary-variant
+                        ctx
+                        env
+                        name
+                        expr-id
+                        (ast.AstMaybeType.Some expected)))))]
               [(Set raw-name value-box)
                 (let
                   [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
@@ -71663,8 +71708,9 @@
         ret)]
     [_ ret]))
 
-;; SUBST binding each formal of RET from INDEX on that names a binding in ENV
-;; to the unconstrained lifetime, where RET's variance allows it.
+;; SUBST binding each formal of RET from INDEX on to the unconstrained lifetime,
+;; where RET's variance allows it. A nullary variant carries no reference, so
+;; its covariant or bivariant formals are open wherever the variant is used.
 (define (tc-constructor-unconstrained-formal-subst
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -71683,9 +71729,7 @@
         ret
         lifetimes
         (+ index 1)
-        (if (and
-          (tc-constructor-formal-names-binding? env formal)
-          (tc-nullary-formal-unconstrained? ctx ret formal))
+        (if (tc-nullary-formal-unconstrained? ctx ret formal)
           (tc-lifetime-subst-push subst formal (tc-unconstrained-lifetime-id))
           subst)))))
 
@@ -91724,6 +91768,27 @@
       (&mut completed)
       -1)))
 
+;; Owner-qualified display spelling of a nominal for a cycle stack. A bare
+;; source name belongs to the current owner module; a qualified or root-module
+;; name reuses DISPLAY directly without copying.
+(define (tc-inline-aggregate-stack-name
+  [ctx : TcContext]
+  [name-id : i64]
+  [display : String]) : String
+  (if (or
+    (< name-id 0)
+    (tc-name-qualified-id? (tc-context-structural-session ctx) name-id))
+    display
+    (let
+      [module-id : i64 (tc-context-module-id ctx)]
+      (if (csym.compiler-symbol-root-module-id? module-id)
+        display
+        (let
+          [qualified : i64 (tc-module-name-id-by-id module-id name-id)]
+          (if (and (>= qualified 0) (!= qualified name-id))
+            (tc-nominal-name-id-display qualified)
+            display))))))
+
 ;; Publish only completed Ok nodes after checking the active path. The shared
 ;; semantic key retains applied arguments and module context, including the
 ;; pre-existing missing-handle enum fallback that switches the owner module.
@@ -91734,27 +91799,29 @@
   [stack : TcStringList]
   [completed : (&mut completed TcNameIdList)]
   [type-id : i64]) : ResultTcUnit
-  (if (tc-string-list-contains-ref (& stack) (& name))
-    (Err (tc-inline-aggregate-cycle-message name stack))
-    (if (and
-      (>= type-id 0)
-      (tc-name-id-list-contains (tc-clone-name-id-list completed) type-id))
-      Ok
-      (let
-        [_
-          (try
-            (tc-inline-aggregate-nominal-finite-ok-uncached
-              ctx
-              name
-              name-id
-              stack
-              completed))]
-        (when
-          (>= type-id 0)
-          (set!
-            (deref completed)
-            (tc-name-id-list-cons (tc-clone-name-id-list completed) type-id)))
-        Ok))))
+  (if (and
+    (>= type-id 0)
+    (tc-name-id-list-contains (tc-clone-name-id-list completed) type-id))
+    Ok
+    (let
+      [stack-name : String (tc-inline-aggregate-stack-name ctx name-id name)]
+      (if (tc-string-list-contains-ref (& stack) (& stack-name))
+        (Err (tc-inline-aggregate-cycle-message (& stack-name) stack))
+        (let
+          [_
+            (try
+              (tc-inline-aggregate-nominal-finite-ok-uncached
+                ctx
+                stack-name
+                name-id
+                stack
+                completed))]
+          (when
+            (>= type-id 0)
+            (set!
+              (deref completed)
+              (tc-name-id-list-cons (tc-clone-name-id-list completed) type-id)))
+          Ok)))))
 
 (define (tc-inline-aggregate-nominal-finite-ok-uncached
   [ctx : TcContext]
@@ -91769,33 +91836,53 @@
         name-id
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? handle)
-      (if (=
-        (csym.compiler-symbol-handle-kind handle)
-        (csym.compiler-symbol-kind-defenum))
-        (let
-          [variants
-            (try
-              (tc-context-enum-variants-at-handle ctx handle name-id (& name)))]
-          (tc-inline-aggregate-variants-finite-ok-at
+      (let
+        [handle-index : i64 (csym.compiler-symbol-handle-index handle)]
+        [owner-module-id : i64
+          (csym.compiler-symbols-owner-module-id-at-index-or
+            (tc-context-symbols ctx)
+            handle-index
+            (csym.compiler-symbol-root-module-id))]
+        [owner-ctx : TcContext
+          (if (or
+            (= owner-module-id (tc-context-module-id ctx))
+            (and
+              (csym.compiler-symbol-root-module-id? owner-module-id)
+              (csym.compiler-symbol-root-module-id? (tc-context-module-id ctx))))
             ctx
-            (& variants)
-            (tc-string-list-cons stack name)
-            completed
-            0))
+            (tc-context-with-nominal-owner-index-module ctx handle-index))]
         (if (=
           (csym.compiler-symbol-handle-kind handle)
-          (csym.compiler-symbol-kind-defstruct))
+          (csym.compiler-symbol-kind-defenum))
           (let
-            [decl (try (tc-struct-decl-at-handle ctx handle name-id name))]
-            (match decl
-              [(TcStructDecl _ _ fields)
-                (tc-inline-aggregate-fields-finite-ok-at
-                  ctx
-                  (& fields)
-                  (tc-string-list-cons stack name)
-                  completed
-                  0)]))
-          (Err (str_cat.str-cat "typecheck: unknown aggregate " name))))
+            [variants
+              (try
+                (tc-context-enum-variants-at-handle
+                  owner-ctx
+                  handle
+                  name-id
+                  (& name)))]
+            (tc-inline-aggregate-variants-finite-ok-at
+              owner-ctx
+              (& variants)
+              (tc-string-list-cons stack name)
+              completed
+              0))
+          (if (=
+            (csym.compiler-symbol-handle-kind handle)
+            (csym.compiler-symbol-kind-defstruct))
+            (let
+              [decl
+                (try (tc-struct-decl-at-handle owner-ctx handle name-id name))]
+              (match decl
+                [(TcStructDecl _ _ fields)
+                  (tc-inline-aggregate-fields-finite-ok-at
+                    owner-ctx
+                    (& fields)
+                    (tc-string-list-cons stack name)
+                    completed
+                    0)]))
+            (Err (str_cat.str-cat "typecheck: unknown aggregate " name)))))
       (match (tc-context-enum-variants-id ctx name-id (& name))
         [(Ok variants)
           (tc-inline-aggregate-variants-finite-ok-at
@@ -92081,76 +92168,104 @@
   [struct-name-id : i64]
   [handle : i64]
   [stack : TcStringList]) : ResultTcInlineAggregateLayout
-  (if (tc-string-list-contains-ref (& stack) (& struct-name))
-    (Err (tc-inline-aggregate-cycle-message struct-name stack))
-    (match (let
-      [struct-name : String (string.copy (& struct-name))]
-      [name-id : i64 struct-name-id]
-      (tc-with-tli-facts
-        [facts ctx]
-        TcMaybeHydratedLayout.None
-        (let
-          [slot : i64
-            (tli_hydrate.tli-hydrated-facts-type-layout-slot (& facts) name-id)]
-          (if (< slot 0)
-            TcMaybeHydratedLayout.None
-            (let
-              [row : (& facts tli_hydrate.TliHydratedTypeLayout)
-                (& (array-ref facts.type-layouts.slots slot))]
-              (if (not row.is-struct)
-                TcMaybeHydratedLayout.None
-                (match (tc-struct-decl-at-handle ctx handle name-id struct-name)
-                  [(Ok (TcStructDecl _ _ fields))
-                    (let
-                      [count : i64 (array-length row.field-names)]
-                      (if (!= (ast.ast-field-def-list-len (& fields)) count)
-                        TcMaybeHydratedLayout.None
-                        (let
-                          [field-list : TcInlineFieldLayoutList
-                            (tc-inline-field-layout-list-with-count-for-state
-                              (tc-job-state-agg-layout-cache
-                                (tc-context-job-state ctx))
-                              count)]
-                          (for [i (iterator.range 0 count)]
-                            (let
-                              [fname : i64 (array-ref row.field-names i)]
-                              [foff : i64 (array-ref row.field-offsets i)]
-                              [fty : ast.AstType
-                                (match (ast.ast-field-def-list-get
-                                  (& fields)
-                                  i
-                                  (ast.ast-field-def-fallback))
-                                  [(Def _ field-ty _ _)
-                                    (tc-resolve-type ctx field-ty)])]
-                              (set!
-                                (array-ref field-list.slots i)
-                                (Field fname fty foff))))
-                          (TcMaybeHydratedLayout.Found
-                            (Struct row.size row.align field-list)))))]
-                  [_ TcMaybeHydratedLayout.None])))))))
-      [(TcMaybeHydratedLayout.Found hydrated-layout) (Ok hydrated-layout)]
-      [(TcMaybeHydratedLayout.None)
-        (let
-          [decl : TcStructDecl
-            (try
-              (tc-struct-decl-at-handle ctx handle struct-name-id struct-name))]
-          (match decl
-            [(TcStructDecl repr _ fields)
+  (let
+    [stack-empty? : bool
+      (match (& stack)
+        [(Nil) true]
+        [_ false])]
+    [stack-name : String
+      (if stack-empty?
+        struct-name
+        (tc-inline-aggregate-stack-name ctx struct-name-id struct-name))]
+    (if (and
+      (not stack-empty?)
+      (tc-string-list-contains-ref (& stack) (& stack-name)))
+      (Err (tc-inline-aggregate-cycle-message (& stack-name) stack))
+      (match (let
+        [struct-name : String (string.copy (& stack-name))]
+        [name-id : i64 struct-name-id]
+        (tc-with-tli-facts
+          [facts ctx]
+          TcMaybeHydratedLayout.None
+          (let
+            [slot : i64
+              (tli_hydrate.tli-hydrated-facts-type-layout-slot
+                (& facts)
+                name-id)]
+            (if (< slot 0)
+              TcMaybeHydratedLayout.None
               (let
-                ;; A struct's `(:align N)` seeds the aggregate alignment, so it
-                ;; raises the final alignment and rounds the size up to it.
-                [layout : TcInlineFieldsLayout
-                  (try
-                    (tc-inline-aggregate-field-defs-layout
-                      ctx
-                      (& repr)
-                      fields
-                      0
-                      (ast.ast-struct-repr-declared-align (& repr))
-                      (tc-string-list-cons stack struct-name)))]
-                (match layout
-                  [(Fields size align fields-layout)
-                    (Ok (Struct size align fields-layout))]))]))])))
+                [row : (& facts tli_hydrate.TliHydratedTypeLayout)
+                  (& (array-ref facts.type-layouts.slots slot))]
+                (if (not row.is-struct)
+                  TcMaybeHydratedLayout.None
+                  (match (tc-struct-decl-at-handle
+                    ctx
+                    handle
+                    name-id
+                    struct-name)
+                    [(Ok (TcStructDecl _ _ fields))
+                      (let
+                        [count : i64 (array-length row.field-names)]
+                        (if (!= (ast.ast-field-def-list-len (& fields)) count)
+                          TcMaybeHydratedLayout.None
+                          (let
+                            [field-list : TcInlineFieldLayoutList
+                              (tc-inline-field-layout-list-with-count-for-state
+                                (tc-job-state-agg-layout-cache
+                                  (tc-context-job-state ctx))
+                                count)]
+                            (for [i (iterator.range 0 count)]
+                              (let
+                                [fname : i64 (array-ref row.field-names i)]
+                                [foff : i64 (array-ref row.field-offsets i)]
+                                [fty : ast.AstType
+                                  (match (ast.ast-field-def-list-get
+                                    (& fields)
+                                    i
+                                    (ast.ast-field-def-fallback))
+                                    [(Def _ field-ty _ _)
+                                      (tc-resolve-type ctx field-ty)])]
+                                (set!
+                                  (array-ref field-list.slots i)
+                                  (Field fname fty foff))))
+                            (TcMaybeHydratedLayout.Found
+                              (Struct row.size row.align field-list)))))]
+                    [_ TcMaybeHydratedLayout.None])))))))
+        [(TcMaybeHydratedLayout.Found hydrated-layout) (Ok hydrated-layout)]
+        [(TcMaybeHydratedLayout.None)
+          (let
+            [decl : TcStructDecl
+              (try
+                (tc-struct-decl-at-handle
+                  ctx
+                  handle
+                  struct-name-id
+                  (& stack-name)))]
+            (match decl
+              [(TcStructDecl repr _ fields)
+                (let
+                  [next-stack-name : String
+                    (if stack-empty?
+                      (tc-inline-aggregate-stack-name
+                        ctx
+                        struct-name-id
+                        stack-name)
+                      stack-name)]
+                  ;; A struct's `(:align N)` seeds the aggregate alignment, so it
+                  ;; raises the final alignment and rounds the size up to it.
+                  [layout : TcInlineFieldsLayout
+                    (try
+                      (tc-inline-aggregate-field-defs-layout
+                        ctx
+                        (& repr)
+                        fields
+                        0
+                        (ast.ast-struct-repr-declared-align (& repr))
+                        (tc-string-list-cons stack next-stack-name)))]
+                  (match layout
+                    [(Fields size align fields-layout)
+                      (Ok (Struct size align fields-layout))]))]))]))))
 
 (define (tc-inline-aggregate-variants-layout-at
   [ctx : TcContext]
@@ -92215,31 +92330,34 @@
   [enum-name-id : i64]
   [handle : i64]
   [stack : TcStringList]) : ResultTcInlineAggregateLayout
-  (if (tc-string-list-contains-ref (& stack) (& enum-name))
-    (Err (tc-inline-aggregate-cycle-message (& enum-name) stack))
-    (let
-      [variants
-        (try
-          (tc-context-enum-variants-at-handle
-            ctx
-            handle
-            enum-name-id
-            (& enum-name)))]
-      [max-size : i64 8]
-      [max-align : i64 8]
-      [stack : TcStringList (tc-string-list-cons stack enum-name)]
-      [layout : TcInlineVariantLayoutList
-        (tc-inline-variant-layout-list-with-count-for-state
-          (tc-job-state-agg-layout-cache (tc-context-job-state ctx))
-          variants.len)]
-      (tc-inline-aggregate-variants-layout-at
-        ctx
-        (& variants)
-        max-size
-        max-align
-        stack
-        0
-        layout))))
+  (let
+    [stack-name : String
+      (tc-inline-aggregate-stack-name ctx enum-name-id enum-name)]
+    (if (tc-string-list-contains-ref (& stack) (& stack-name))
+      (Err (tc-inline-aggregate-cycle-message (& stack-name) stack))
+      (let
+        [variants
+          (try
+            (tc-context-enum-variants-at-handle
+              ctx
+              handle
+              enum-name-id
+              (& stack-name)))]
+        [max-size : i64 8]
+        [max-align : i64 8]
+        [stack : TcStringList (tc-string-list-cons stack stack-name)]
+        [layout : TcInlineVariantLayoutList
+          (tc-inline-variant-layout-list-with-count-for-state
+            (tc-job-state-agg-layout-cache (tc-context-job-state ctx))
+            variants.len)]
+        (tc-inline-aggregate-variants-layout-at
+          ctx
+          (& variants)
+          max-size
+          max-align
+          stack
+          0
+          layout)))))
 
 ;; --- full inline-aggregate layout memo ---------------------------------------
 ;; Without it, every struct-get field offset, enum payload offset, and
@@ -96015,7 +96133,12 @@
                 [ty : ast.AstType
                   (try
                     (if (tc-source-dotted-name? ctx name)
-                      (tc-infer-var-type ctx env name -1)
+                      (tc-infer-var-type-nullary-variant
+                        ctx
+                        env
+                        name
+                        -1
+                        ast.AstMaybeType.No)
                       (tc-lookup-visible-id ctx env name)))]
                 [lifetime : i64
                   (match (tc-type-outer-region (& ty))
