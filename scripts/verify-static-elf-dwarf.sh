@@ -220,10 +220,10 @@ reject_field "$((info+field))" '\005' 'invalid DWARF member extent' "$D/structs.
 
 # Compare the inline String and borrowed str descriptors emitted by the current producer.
 "$TL" compile tests/fixtures/dwarf-parameters/string-layout.tl --debug --opt-level 0 --no-prebuilt-stdlib --stdlib-root stdlib -o "$D/string.s"
-# Borrowed str points at the same inline descriptor used by Packet.text.
+# Borrowed str points at the same inline String structure descriptor used by Packet.text.
 awk '
     $1 == ".tl_dwarf_type" {
-        if ($NF == "\"String\"") { string_id = n+0; descriptor = ($2 == "59," && $3 == "16,") }
+        if ($NF == "\"String\"") { string_id = n+0; descriptor = ($2 == "19," && $3 == "16,") }
         if ($0 ~ /"\(& str\)"$/) { pointer = ($2 == "15," && $3 == "8,"); id = $4+0 }
         n++
     }
@@ -241,7 +241,46 @@ for exe in "$D/string" "$D/string.gnu" "$D/string.public"; do
     llvm-dwarfdump --verify "$exe"
     gdb -nx -q -batch -ex "break 'string-layout.tl::probe'" -ex run \
         -ex 'set language c' \
-        -ex 'printf "sentinel=%lld offset=%ld length=%lld\n", wrapper->packet.sentinel, (char*)&wrapper->packet.sentinel - (char*)&wrapper->packet.text, ((long long*)&wrapper->packet.text)[1]' \
+        -ex 'printf "sentinel=%lld offset=%ld length=%lld blen=%lld\n", wrapper->packet.sentinel, (char*)&wrapper->packet.sentinel - (char*)&wrapper->packet.text, wrapper->packet.text.len, borrowed->len' \
         --args "$exe" > "$exe.gdb" 2>&1
-    grep -Fx 'sentinel=33 offset=16 length=4' "$exe.gdb"
+    grep -Fx 'sentinel=33 offset=16 length=4 blen=4' "$exe.gdb"
 done
+
+# Verify static-ELF linking, GNU ld parity, and corruption rejection on full
+# DWARF5 types (enums with variant_part, arrays, tuples, views) + lexical blocks + locals.
+"$TL" compile tests/fixtures/dwarf-parameters/locals.tl --debug --opt-level 0 --no-prebuilt-stdlib --stdlib-root stdlib -o "$D/locals.s"
+"$TL" assemble "$D/locals.s" -o "$D/locals.o"
+"$LINK" "$D/locals.o" -o "$D/locals"
+ld -static -e _tl_start --gc-sections -z start-stop-gc "$D/locals.o" -o "$D/locals.gnu"
+for exe in "$D/locals" "$D/locals.gnu"; do
+    "$exe"
+    llvm-dwarfdump --verify "$exe"
+    gdb -nx -q -batch -ex 'break locals.tl:41' -ex 'break locals.tl:57' -ex run \
+        -ex 'printf "L=%lld,%lld,%lld,%lld\n", shadow, sh.tag, sh.Rect._1.y, arr[2]' \
+        -ex continue -ex 'printf "R=%lld\n", reassigned' -ex 'info locals' \
+        --args "$exe" > "$exe.gdb" 2>&1
+    grep -Fx 'L=200,1,4,33' "$exe.gdb"
+    grep -Fx 'R=45' "$exe.gdb"
+    grep -Fx 'bx = <optimized out>' "$exe.gdb"
+done
+readelf --debug-dump=info "$D/locals.o" > "$D/locals.info"
+info=$(section_offset .debug_info "$D/locals.o")
+# Corrupt DW_AT_discr in variant_part and DW_AT_type in variable.
+discr=$(awk '
+    /Abbrev Number:/ { vp = /DW_TAG_variant_part/ }
+    vp && $2 == "DW_AT_discr" { gsub(/[<>]/,"",$1); print "0x" $1; exit }
+' "$D/locals.info")
+test -n "$discr"
+reject_field "$((info+discr))" '\014\000\000\000' 'invalid DWARF variant discriminant' "$D/locals.o"
+var_ty=$(awk '
+    /Abbrev Number:/ { v = /DW_TAG_variable/ }
+    v && $2 == "DW_AT_type" { gsub(/[<>]/,"",$1); print "0x" $1; exit }
+' "$D/locals.info")
+test -n "$var_ty"
+reject_field "$((info+var_ty))" '\014\000\000\000' 'variable type must reference a type DIE' "$D/locals.o"
+lb_hi=$(awk '
+    /Abbrev Number:/ { lb = /DW_TAG_lexical_block/ }
+    lb && $2 == "DW_AT_high_pc" { gsub(/[<>]/,"",$1); print "0x" $1; exit }
+' "$D/locals.info")
+test -n "$lb_hi"
+reject_field "$((info+lb_hi+7))" '\177' 'lexical block outside enclosing scope' "$D/locals.o"

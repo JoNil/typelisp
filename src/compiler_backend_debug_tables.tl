@@ -100,6 +100,29 @@
     [(string.is-string-prefix-at name "$" 0) -1]
     [else -2]))
 
+;; Whether a debugger can inspect a value of debug type `type-id`.
+(define (compiler-backend-dwarf-type-readable?
+  [graph : (& graph compiler_ir_types.CompilerDebugTypeGraph)]
+  [type-id : i64]) : bool
+  (if (or (< type-id 0) (>= type-id graph.node-count))
+    false
+    (let
+      [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
+        (& (array-ref graph.nodes type-id))]
+      (cond
+        [(= node.kind compiler_ir_types.compiler-debug-type-scalar)
+          (> (compiler-backend-dwarf-scalar-encoding (& node.name)) 0)]
+        [(= node.kind compiler_ir_types.compiler-debug-type-pointer)
+          (and (>= node.target 0) (< node.target graph.node-count))]
+        [(or
+            (= node.kind compiler_ir_types.compiler-debug-type-struct)
+            (= node.kind compiler_ir_types.compiler-debug-type-tuple)
+            (= node.kind compiler_ir_types.compiler-debug-type-enum)
+            (= node.kind compiler_ir_types.compiler-debug-type-array)
+            (= node.kind compiler_ir_types.compiler-debug-type-view))
+          (> node.size 0)]
+        [else false]))))
+
 ;; Whether a debugger can read a formal of debug type `type-id` from its home:
 ;; 0 for the value itself, 1 for an address of it, -1 for neither. `group?`
 ;; says its value takes two words.
@@ -107,72 +130,276 @@
   [graph : (& graph compiler_ir_types.CompilerDebugTypeGraph)]
   [type-id : i64]
   [group? : bool]) : i64
+  (unless (compiler-backend-dwarf-type-readable? graph type-id) (return -1))
   (let
     [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
       (& (array-ref graph.nodes type-id))]
-    [struct? (= node.kind compiler_ir_types.compiler-debug-type-struct)]
-    [scalar?
-      (and
-        (= node.kind compiler_ir_types.compiler-debug-type-scalar)
-        (> (compiler-backend-dwarf-scalar-encoding (& node.name)) 0))]
-    [pointer?
-      (and
-        (= node.kind compiler_ir_types.compiler-debug-type-pointer)
-        (let
-          [target (& (array-ref graph.nodes node.target))]
-          (=
-            (if (= target.kind compiler_ir_types.compiler-debug-type-forward)
-              (__tl-project-field (array-ref graph.nodes target.target) kind)
-              target.kind)
-            compiler_ir_types.compiler-debug-type-struct)))]
     (cond
-      [(not (or scalar? pointer? (and struct? (> node.size 0)))) -1]
-      [(!= group? (and struct? (= node.register-words 2))) -1]
-      [(and struct? (= node.register-words 0)) 1]
-      [else 0])))
+      [(or
+          (= node.kind compiler_ir_types.compiler-debug-type-scalar)
+          (= node.kind compiler_ir_types.compiler-debug-type-pointer))
+        (if group?
+          -1
+          0)]
+      [(= node.kind compiler_ir_types.compiler-debug-type-view)
+        (if group?
+          0
+          1)]
+      [(or
+          (= node.kind compiler_ir_types.compiler-debug-type-tuple)
+          (= node.kind compiler_ir_types.compiler-debug-type-array))
+        (cond
+          [(and (<= node.size 8) (<= node.align 8))
+            (if group?
+              -1
+              0)]
+          [(and (<= node.size 16) (<= node.align 8))
+            (if group?
+              0
+              1)]
+          [else
+            (if group?
+              -1
+              1)])]
+      [group?
+        (if (and (= node.register-words 2) (> node.size 8) (<= node.size 16))
+          0
+          -1)]
+      [(= node.register-words 1) 0]
+      [(= node.register-words 0) 1]
+      [else -1])))
 
 (define (compiler-backend-record-dwarf-types!
   [debug-sink : mir_dbg.MirDebugSinkHandle]
   [graph : (& graph compiler_ir_types.CompilerDebugTypeGraph)]) : unit
-  (for [i (iterator.range 0 graph.node-count)]
-    (let
-      [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
-        (& (array-ref graph.nodes i))]
-      [encoding
-        (if (= node.kind compiler_ir_types.compiler-debug-type-scalar)
-          (compiler-backend-dwarf-scalar-encoding (& node.name))
-          0)]
-      [tag : i64
+  ;; Keep graph node IDs 0..N-1 stable so all forward, member, formal and local
+  ;; references stay valid without remapping. Synthesized helper DIEs (index
+  ;; i64, view data pointers, and per-variant payload structs) append at N..
+  (let
+    [n : i64 graph.node-count]
+    [i64-id : i64 -1]
+    [need-aux-i64? : bool false]
+    [view-ptr-ids : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [enum-var-ids : (__tl_dyn-array i64)
+      (__tl_make-array i64 graph.member-count)]
+    [next-aux : i64 n]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref view-ptr-ids i) -1)
+      (let
+        [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
+          (& (array-ref graph.nodes i))]
+        (when
+          (and
+            (< i64-id 0)
+            (= node.kind compiler_ir_types.compiler-debug-type-scalar)
+            (string.eq (& node.name) "i64"))
+          (set! i64-id i))))
+    (for [m (iterator.range 0 graph.member-count)]
+      (set! (array-ref enum-var-ids m) -1))
+    (for [i (iterator.range 0 n)]
+      (let
+        [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
+          (& (array-ref graph.nodes i))]
+        (when
+          (and
+            (< i64-id 0)
+            (or
+              (= node.kind compiler_ir_types.compiler-debug-type-array)
+              (and
+                (= node.kind compiler_ir_types.compiler-debug-type-view)
+                (= node.member-count 0))))
+          (set! need-aux-i64? true)
+          (set! i64-id next-aux)
+          (+= next-aux 1))))
+    (for [i (iterator.range 0 n)]
+      (let
+        [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
+          (& (array-ref graph.nodes i))]
+        (when
+          (and
+            (= node.kind compiler_ir_types.compiler-debug-type-view)
+            (= node.member-count 0)
+            (>= node.target 0))
+          (set! (array-ref view-ptr-ids i) next-aux)
+          (+= next-aux 1))))
+    (for [i (iterator.range 0 n)]
+      (let
+        [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
+          (& (array-ref graph.nodes i))]
+        (when
+          (= node.kind compiler_ir_types.compiler-debug-type-enum)
+          (for [m
+            (iterator.range
+              node.first-member
+              (+ node.first-member node.member-count))]
+            (when
+              (< (array-ref graph.members m).type 0)
+              (set! (array-ref enum-var-ids m) next-aux)
+              (+= next-aux 1))))))
+    (for [i (iterator.range 0 n)]
+      (let
+        [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
+          (& (array-ref graph.nodes i))]
+        [encoding
+          (if (= node.kind compiler_ir_types.compiler-debug-type-scalar)
+            (compiler-backend-dwarf-scalar-encoding (& node.name))
+            0)]
+        [tag : i64
+          (cond
+            [(> encoding 0) 0x24]
+            [(or
+                (= node.kind compiler_ir_types.compiler-debug-type-struct)
+                (= node.kind compiler_ir_types.compiler-debug-type-tuple)
+                (= node.kind compiler_ir_types.compiler-debug-type-view))
+              0x13]
+            [(= node.kind compiler_ir_types.compiler-debug-type-array) 0x01]
+            [(= node.kind compiler_ir_types.compiler-debug-type-enum) 0x33]
+            [(= node.kind compiler_ir_types.compiler-debug-type-pointer) 0x0f]
+            [(= node.kind compiler_ir_types.compiler-debug-type-forward) 0]
+            [else 0x3b])]
+        [operand : i64
+          (if (> encoding 0)
+            encoding
+            node.target)]
+        (mir_dbg.mir-debug-sink-push-dwarf-type!
+          debug-sink
+          tag
+          node.size
+          operand
+          (& node.name))
         (cond
-          [(> encoding 0) 0x24]
-          [(= node.kind compiler_ir_types.compiler-debug-type-struct) 0x13]
-          [(= node.kind compiler_ir_types.compiler-debug-type-pointer) 0x0f]
-          [(= node.kind compiler_ir_types.compiler-debug-type-forward) 0]
-          [else 0x3b])]
-      [operand : i64
-        (if (> encoding 0)
-          encoding
-          node.target)]
-      (mir_dbg.mir-debug-sink-push-dwarf-type!
-        debug-sink
-        tag
-        node.size
-        operand
-        (& node.name))
-      (when
-        (= tag 0x13)
-        (for [m
-          (iterator.range
-            node.first-member
-            (+ node.first-member node.member-count))]
-          (let
-            [member : (& graph compiler_ir_types.CompilerDebugTypeMember)
-              (& (array-ref graph.members m))]
+          [(= node.kind compiler_ir_types.compiler-debug-type-struct)
+            (for [m
+              (iterator.range
+                node.first-member
+                (+ node.first-member node.member-count))]
+              (let
+                [member : (& graph compiler_ir_types.CompilerDebugTypeMember)
+                  (& (array-ref graph.members m))]
+                (mir_dbg.mir-debug-sink-push-dwarf-member!
+                  debug-sink
+                  member.type
+                  member.offset
+                  (& member.name))))]
+          [(= node.kind compiler_ir_types.compiler-debug-type-tuple)
+            (for [m
+              (iterator.range
+                node.first-member
+                (+ node.first-member node.member-count))]
+              (let
+                [member : (& graph compiler_ir_types.CompilerDebugTypeMember)
+                  (& (array-ref graph.members m))]
+                [field-name : String (str_cat.str-cat "_" (& member.name))]
+                (mir_dbg.mir-debug-sink-push-dwarf-member!
+                  debug-sink
+                  member.type
+                  member.offset
+                  (& field-name))))]
+          [(= node.kind compiler_ir_types.compiler-debug-type-view)
+            (if (> node.member-count 0)
+              (for [m
+                (iterator.range
+                  node.first-member
+                  (+ node.first-member node.member-count))]
+                (let
+                  [member : (& graph compiler_ir_types.CompilerDebugTypeMember)
+                    (& (array-ref graph.members m))]
+                  (mir_dbg.mir-debug-sink-push-dwarf-member!
+                    debug-sink
+                    member.type
+                    member.offset
+                    (& member.name))))
+              (when
+                (>= (array-ref view-ptr-ids i) 0)
+                (mir_dbg.mir-debug-sink-push-dwarf-member!
+                  debug-sink
+                  (array-ref view-ptr-ids i)
+                  0
+                  "data")
+                (mir_dbg.mir-debug-sink-push-dwarf-member!
+                  debug-sink
+                  i64-id
+                  8
+                  "len")))]
+          [(= node.kind compiler_ir_types.compiler-debug-type-array)
             (mir_dbg.mir-debug-sink-push-dwarf-member!
               debug-sink
-              member.type
-              member.offset
-              (& member.name))))))))
+              i64-id
+              node.count
+              "")]
+          [(= node.kind compiler_ir_types.compiler-debug-type-enum)
+            (for [m
+              (iterator.range
+                node.first-member
+                (+ node.first-member node.member-count))]
+              (let
+                [member : (& graph compiler_ir_types.CompilerDebugTypeMember)
+                  (& (array-ref graph.members m))]
+                (when
+                  (< member.type 0)
+                  (mir_dbg.mir-debug-sink-push-dwarf-member!
+                    debug-sink
+                    (array-ref enum-var-ids m)
+                    member.variant
+                    (& member.name)))))]
+          [else unit])))
+    (when
+      need-aux-i64?
+      (mir_dbg.mir-debug-sink-push-dwarf-type! debug-sink 0x24 8 5 "i64"))
+    (for [i (iterator.range 0 n)]
+      (when
+        (>= (array-ref view-ptr-ids i) 0)
+        (let
+          [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
+            (& (array-ref graph.nodes i))]
+          (mir_dbg.mir-debug-sink-push-dwarf-type!
+            debug-sink
+            0x0f
+            8
+            node.target
+            ""))))
+    (for [i (iterator.range 0 n)]
+      (let
+        [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
+          (& (array-ref graph.nodes i))]
+        (when
+          (= node.kind compiler_ir_types.compiler-debug-type-enum)
+          (let
+            [end : i64 (+ node.first-member node.member-count)]
+            (for [m (iterator.range node.first-member end)]
+              (let
+                [header : (& graph compiler_ir_types.CompilerDebugTypeMember)
+                  (& (array-ref graph.members m))]
+                (when
+                  (< header.type 0)
+                  (let
+                    [vname : String
+                      (str_cat.str-cat (& node.name) "::" (& header.name))]
+                    (mir_dbg.mir-debug-sink-push-dwarf-type!
+                      debug-sink
+                      0x13
+                      node.size
+                      0
+                      (& vname))
+                    (let
+                      [p : i64 (+ m 1)]
+                      (while (and
+                        (< p end)
+                        (>= (array-ref graph.members p).type 0)
+                        (= (array-ref graph.members p).variant header.variant))
+                        (let
+                          [payload : (&
+                            graph
+                            compiler_ir_types.CompilerDebugTypeMember)
+                            (& (array-ref graph.members p))]
+                          [fname : String
+                            (str_cat.str-cat "_" (& payload.name))]
+                          (mir_dbg.mir-debug-sink-push-dwarf-member!
+                            debug-sink
+                            payload.type
+                            payload.offset
+                            (& fname)))
+                        (+= p 1)))))))))))))
 
 (define (compiler-backend-record-dwarf-unit!
   [target : be_state.CompilerBackendTarget]

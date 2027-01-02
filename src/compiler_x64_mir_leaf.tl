@@ -111,6 +111,25 @@
 (import (vector.vector i64) as sort_keys)
 (import (sort.vec i64) as key_sort)
 (import (vector.vector mir_dbg.MirDebugParam core) as dbg_params)
+(import (vector.vector mir_dbg.MirDebugScope core) as dbg_scopes)
+(import (vector.vector mir_dbg.MirDebugVar core) as dbg_vars)
+
+(defstruct DebugPointEvent
+  (block i64)
+  (index i64)
+  (marker i64))
+
+(import (vector.vector DebugPointEvent core) as dbg_events)
+
+(defstruct DebugLocals
+  (scopes dbg_scopes.Vec)
+  (vars dbg_vars.Vec)
+  (var-ir (__tl_dyn-array i64))
+  (var-addr (__tl_dyn-array bool))
+  (events dbg_events.Vec)
+  (blk-head (__tl_dyn-array i64))
+  (ev-next (__tl_dyn-array i64))
+  (has-homes? bool))
 
 ;; Packed scalar type bitfield (`0` = invalid):
 ;; bits 0..3 = width (0|1|2|4|8), bit 4 = signed (16), bit 5 = unsigned-rel (32),
@@ -2304,7 +2323,7 @@
       (mo.mir-data-sink-debug
         (mo.mir-data-sink-from-address
           (bs.compiler-backend-state-mir-data-sink-address st)))
-      (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0 0 "" 0 0)))
+      (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0 0 "" 0 0 0 0 0 0)))
     -1))
 
 (define (mir-emit-c-entry-shared! [st : bs.CompilerBackendState]) : unit
@@ -13033,7 +13052,7 @@
       (unless
         (and
           (= (array-ref b.block-starts.slots (+ j 1)) (+ y n))
-          (= loc (dbg-stub-loc-at b y))
+          (= (dbg-stub-loc loc) (dbg-stub-loc-at b y))
           (all? [k (it.range 0 n)]
             (shrink.same-token?
               (& b.syms)
@@ -22627,6 +22646,27 @@
 ;; At -O0 (`o0?`) an instruction without a location of its own leaves the line
 ;; of one that emitted no code (a constant, a folded load) to the code it emits,
 ;; and one fused with later instructions takes the first location these have.
+(define (emit-debug-events-range!
+  [b : (&mut mo.MirFnBuilder)]
+  [locals : (& DebugLocals)]
+  [bi : i64]
+  [lo : i64]
+  [hi : i64]) : unit
+  (when
+    (and
+      (> locals.events.len 0)
+      (>= bi 0)
+      (< bi (array-length locals.blk-head)))
+    (let
+      [e : i64 (array-ref locals.blk-head bi)]
+      (while (>= e 0)
+        (let
+          [ev : DebugPointEvent (array-ref locals.events.slots e)]
+          (when
+            (and (>= ev.index lo) (< ev.index hi))
+            (mo.mir-fn-builder-note-marker! b ev.marker)))
+        (set! e (array-ref locals.ev-next e))))))
+
 (define (lower-blk-loop!
   [b : (&mut mo.MirFnBuilder)]
   [group : (&mut ScalarGroup)]
@@ -22641,6 +22681,7 @@
   [clob : (&mut ClobberAcc)]
   [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
   [span-index : (& bs.CompilerBackendSourceSpanIndex)]
+  [locals : (& DebugLocals)]
   [floc : i64]
   [blk-start : i64]
   [cur : i64]
@@ -22664,6 +22705,9 @@
     [local? : bool (and (> (array-length busy.regs) 0) (not bare?))]
     [di (blk-instrs seq dbi)]
     (while (< ii di.len)
+      (when
+        (> locals.events.len 0)
+        (emit-debug-events-range! b locals dbi ii (+ ii 1)))
       (when
         dbg?
         (let
@@ -22772,7 +22816,13 @@
                 (!= loc floc)
                 (when (> k ii) (mo.mir-fn-builder-relocate! b i0 floc loc))
                 (break)))))
+        (when
+          (and (> locals.events.len 0) (> nxt (+ ii 1)))
+          (emit-debug-events-range! b locals dbi (+ ii 1) nxt))
         (set! ii nxt))
+      (when
+        (and (> locals.events.len 0) (= ii di.len) (= ii0 0))
+        (emit-debug-events-range! b locals dbi di.len (+ di.len 1000000)))
       (when
         (and (> dups 0) (= ii di.len))
         (let
@@ -22967,6 +23017,7 @@
   [floc : i64]
   [drec : (& mir_dbg.MirDebugFn)]
   [formals : (& fm dbg_params.Vec)]
+  [locals : (& dl DebugLocals)]
   [params : (& ir.CompilerIrParamSeq)]
   [ppos : (& (__tl_dyn-array i64))]
   [refs : (&mut (__tl_dyn-array bool))]
@@ -23156,6 +23207,7 @@
                 (&mut clob)
                 ispans
                 span-index
+                locals
                 floc
                 blk-start
                 cur
@@ -23255,6 +23307,7 @@
                       (&mut clob)
                       ispans
                       span-index
+                      locals
                       floc
                       tstart
                       tr.mir-blk
@@ -23407,7 +23460,25 @@
                 f.first
                 f.second
                 f.indirect
-                (& f.name)))))))
+                (& f.name))))
+          (for [i (it.range 0 locals.scopes.len)]
+            (mir_dbg.mir-debug-sink-push-scope!
+              sink
+              (array-ref locals.scopes.slots i).parent))
+          (for [i (it.range 0 locals.vars.len)]
+            (let
+              [v : (& dl mir_dbg.MirDebugVar)
+                (& (array-ref locals.vars.slots i))]
+              (mir_dbg.mir-debug-sink-push-var!
+                sink
+                v.scope
+                v.type
+                v.decl-file
+                v.decl-line
+                v.first
+                v.second
+                v.indirect
+                (& v.name)))))))
     (when main-inits? (note-fail-closed! (&mut clob) true))
     (set!
       b.optional
@@ -23681,10 +23752,28 @@
             [rloads : (__tl_dyn-array i64) (__tl_make-array i64 use-vars)]
             [dwarf? : bool
               (be_debug.compiler-backend-dwarf-unit? target span-index)]
+            [fn-dwarf? : bool
+              (and
+                dwarf?
+                (>
+                  (shr
+                    (dbg-loc
+                      span-index
+                      (&
+                        (bs.compiler-backend-source-span-index-lookup-location
+                          spans
+                          span-index
+                          (ir.compiler-ir-symbol-typed-id fname))))
+                    40)
+                  0))]
             [formals : dbg_params.Vec
-              (if (and dwarf? scan.ok)
+              (if (and fn-dwarf? scan.ok)
                 (debug-formals! st fname params use-blocks (&mut scan))
                 (dbg_params.new))]
+            [locals : DebugLocals
+              (if (and fn-dwarf? scan.ok)
+                (debug-locals! st fname span-index seq (&mut scan))
+                (debug-locals-empty))]
             (unless
               scan.ok
               (return
@@ -23862,6 +23951,7 @@
                     (not
                       (any? [i (it.range 0 formals.len)]
                         (!= (array-ref formals.slots i).first 0)))
+                    (not locals.has-homes?)
                     (> local-bytes 0)
                     (<= local-bytes 128))]
                 [anchor? : bool false]
@@ -24118,6 +24208,11 @@
                       (& slots)
                       in-base
                       (&mut formals))
+                    (place-debug-locals!
+                      (& scan)
+                      (& slots)
+                      in-base
+                      (&mut locals))
                     (mo.mir-fn-builder-begin-block! (&mut b))
                     (mo.mir-fn-builder-note-loc! (&mut b) floc)
                     (let
@@ -24273,6 +24368,7 @@
                           floc
                           (& drec)
                           (& formals)
+                          (& locals)
                           params
                           (& scan.ppos)
                           (&mut scan.var-refs)
@@ -24812,7 +24908,7 @@
     [file : i64 (bs.compiler-backend-debug-file-number span-index path-id)]
     [line : i64 (ast.ast-source-span-start-line (deref span))]
     [col : i64 (ast.ast-source-span-start-col (deref span))]
-    (if (or (<= file 0) (> file 0x7fffff) (<= line 0) (> line 0xffffff))
+    (if (or (<= file 0) (> file 0x3fffff) (<= line 0) (> line 0xffffff))
       0
       (bit-or
         (shl file 40)
@@ -24864,20 +24960,24 @@
                   (set! lo (+ mid 1))
                   (set! hi mid))))
             (- (shl lo 1) 2)))]
-      (while (and
-        (>= k 0)
-        (= (array-ref b.locs.slots (+ k 1)) mir_dbg.mir-debug-loc-home))
+      (while (and (>= k 0) (< (array-ref b.locs.slots (+ k 1)) 0))
         (-= k 2))
       (if (< k 0)
         0
         (array-ref b.locs.slots (+ k 1))))))
 
+(define (dbg-stub-loc [loc : i64]) : i64
+  (if (= loc 0)
+    0
+    (bit-or loc mir_dbg.mir-debug-loc-nostmt)))
+
 (define (dbg-note-stub! [b : (&mut mo.MirFnBuilder)] [at : i64] [loc : i64]) : unit
   (let
+    [stub-loc : i64 (dbg-stub-loc loc)]
     [prev : i64 (dbg-stub-loc-at b at)]
     (when
-      (and (!= loc 0) (!= loc prev))
-      (mo.mir-fn-builder-relocate! b at prev loc))))
+      (and (!= stub-loc 0) (!= stub-loc prev))
+      (mo.mir-fn-builder-relocate! b at prev stub-loc))))
 
 ;; The function's debug record.
 (define (dbg-record
@@ -24889,7 +24989,7 @@
   [decl-file : i64]) : mir_dbg.MirDebugFn
   (unless
     (bs.compiler-backend-state-debug-info? st)
-    (return (mir_dbg.MirDebugFn -1 "" "" 0 0 false 0 0 0 "" 0 0)))
+    (return (mir_dbg.MirDebugFn -1 "" "" 0 0 false 0 0 0 "" 0 0 0 0 0 0)))
   (mir_dbg.MirDebugFn
     (match (bo.compiler-backend-index-function-slot pi fname)
       [(LookupFound id) id]
@@ -24917,6 +25017,10 @@
     (if (> decl-file 0)
       (str.copy (bs.compiler-backend-symbol-text-index pi fname))
       "")
+    0
+    0
+    0
+    0
     0
     0))
 
@@ -24993,6 +25097,258 @@
             (when
               (grp? (array-ref tys pid))
               (set! (array-ref formals.slots i).second (+ at 8))))]))))
+
+(define (debug-locals-empty) : DebugLocals
+  (DebugLocals
+    (dbg_scopes.new)
+    (dbg_vars.new)
+    (__tl_make-array i64 0)
+    (__tl_make-array bool 0)
+    (dbg_events.new)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    false))
+
+(define (debug-locals!
+  [st : bs.CompilerBackendState]
+  [fname : i64]
+  [span-index : (& bs.CompilerBackendSourceSpanIndex)]
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [scan : (&mut ScanInfo)]) : DebugLocals
+  (let
+    [graph (bs.compiler-backend-state-debug-types st)]
+    [bindings-box (bs.compiler-backend-state-debug-bindings st)]
+    (match (& bindings-box)
+      [(bs.CompilerBackendDebugBindings.None) (debug-locals-empty)]
+      [(bs.CompilerBackendDebugBindings.Bindings bindings heads next)
+        (let
+          [head : i64 (lmap.get-value-or heads fname -1)]
+          (when (< head 0) (return (debug-locals-empty)))
+          (let
+            [scopes : dbg_scopes.Vec (dbg_scopes.new)]
+            [vars : dbg_vars.Vec (dbg_vars.new)]
+            [events : dbg_events.Vec (dbg_events.new)]
+            [scope-map : lmap.Map (lmap.with-capacity 16)]
+            [var-map : lmap.Map (lmap.with-capacity 16)]
+            [nvars : i64 (array-length scan.var-tys)]
+            ;; First pass: register scopes and local variables for `fname`.
+            [cur : i64 head]
+            (while (>= cur 0)
+              (match (& (array-ref bindings.slots cur))
+                [(Enter parent kind _ _ _)
+                  (match kind
+                    [(or (Function) (Lambda))
+                      (lmap.insert-ref! (&mut scope-map) cur -1)]
+                    [(or (Let) (MatchArm))
+                      (let
+                        [p : i64 (lmap.get-value-or (& scope-map) parent -1)]
+                        [sid : i64 scopes.len]
+                        (dbg_scopes.push-ref!
+                          (&mut scopes)
+                          (mir_dbg.MirDebugScope p))
+                        (lmap.insert-ref! (&mut scope-map) cur sid))])]
+                [(Binding scope name type-id param source)
+                  (when
+                    (< param 0)
+                    (let
+                      [sid : i64 (lmap.get-value-or (& scope-map) scope -1)]
+                      [vid : i64 vars.len]
+                      [decl-file : i64
+                        (match (& source)
+                          [(Some loc)
+                            (bs.compiler-backend-debug-file-number
+                              span-index
+                              loc.path-id)]
+                          [(No) 0])]
+                      [decl-line : i64
+                        (match (& source)
+                          [(Some loc) (ast.ast-source-span-start-line loc.span)]
+                          [(No) 0])]
+                      (dbg_vars.push-ref!
+                        (&mut vars)
+                        (mir_dbg.MirDebugVar
+                          sid
+                          type-id
+                          decl-file
+                          decl-line
+                          0
+                          0
+                          0
+                          (str.copy name)))
+                      (lmap.insert-ref! (&mut var-map) cur vid)))]
+                [_ unit])
+              (set! cur (array-ref next cur)))
+            (let
+              [var-ir : (__tl_dyn-array i64) (__tl_make-array i64 vars.len)]
+              [var-addr : (__tl_dyn-array bool) (__tl_make-array bool vars.len)]
+              [has-homes? : bool false]
+              [lbl-to-bi : lmap.Map (lmap.with-capacity (+ (* seq.len 2) 1))]
+              (for [i (it.range 0 vars.len)]
+                (set! (array-ref var-ir i) -1))
+              ;; Map IR block labels to block indices in `seq`.
+              (for [bi (it.range 0 seq.len)]
+                (lmap.insert-ref! (&mut lbl-to-bi) (blk-label seq bi) bi))
+              ;; Second pass: collect scope/variable PC boundary events and
+              ;; force-stack every readable local variable home.
+              (set! cur head)
+              (while (>= cur 0)
+                (match (& (array-ref bindings.slots cur))
+                  [(Enter _ kind _ pt _)
+                    (match kind
+                      [(or (Let) (MatchArm))
+                        (let
+                          [sid : i64 (lmap.get-value-or (& scope-map) cur -1)]
+                          [bi : i64
+                            (lmap.get-value-or (& lbl-to-bi) pt.block -1)]
+                          (when
+                            (and (>= sid 0) (>= bi 0))
+                            (dbg_events.push-ref!
+                              (&mut events)
+                              (DebugPointEvent
+                                bi
+                                pt.index
+                                (mir_dbg.mir-debug-pack-marker
+                                  mir_dbg.mir-debug-marker-scope-begin
+                                  sid)))))]
+                      [_ unit])]
+                  [(Exit scope pt)
+                    (let
+                      [sid : i64 (lmap.get-value-or (& scope-map) scope -1)]
+                      [bi : i64 (lmap.get-value-or (& lbl-to-bi) pt.block -1)]
+                      (when
+                        (and (>= sid 0) (>= bi 0))
+                        (dbg_events.push-ref!
+                          (&mut events)
+                          (DebugPointEvent
+                            bi
+                            pt.index
+                            (mir_dbg.mir-debug-pack-marker
+                              mir_dbg.mir-debug-marker-scope-end
+                              sid)))))]
+                  [(Location binding pt loc)
+                    (let
+                      [vid : i64 (lmap.get-value-or (& var-map) binding -1)]
+                      [bi : i64 (lmap.get-value-or (& lbl-to-bi) pt.block -1)]
+                      (when
+                        (and (>= vid 0) (>= bi 0))
+                        (match loc
+                          [(Moved)
+                            (dbg_events.push-ref!
+                              (&mut events)
+                              (DebugPointEvent
+                                bi
+                                pt.index
+                                (mir_dbg.mir-debug-pack-marker
+                                  mir_dbg.mir-debug-marker-var-dead
+                                  vid)))]
+                          [(or (Value ir-var) (Address ir-var))
+                            (let
+                              [addr? : bool
+                                (match loc
+                                  [(Address _) true]
+                                  [_ false])]
+                              [tid : i64 (array-ref vars.slots vid).type]
+                              [readable? : bool
+                                (match (& graph)
+                                  [(Graph g)
+                                    (be_debug.compiler-backend-dwarf-type-readable?
+                                      g
+                                      tid)]
+                                  [(None) false])]
+                              (when
+                                (and readable? (>= ir-var 0) (< ir-var nvars))
+                                (let
+                                  [prev : i64 (array-ref var-ir vid)]
+                                  (cond
+                                    [(= prev -1)
+                                      (set! (array-ref var-ir vid) ir-var)
+                                      (set! (array-ref var-addr vid) addr?)
+                                      (set!
+                                        (array-ref scan.force-stack ir-var)
+                                        true)
+                                      (set!
+                                        (array-ref scan.var-refs ir-var)
+                                        true)
+                                      (set! has-homes? true)
+                                      (dbg_events.push-ref!
+                                        (&mut events)
+                                        (DebugPointEvent
+                                          bi
+                                          pt.index
+                                          (mir_dbg.mir-debug-pack-marker
+                                            mir_dbg.mir-debug-marker-var-live
+                                            vid)))]
+                                    [(and
+                                        (= prev ir-var)
+                                        (= (array-ref var-addr vid) addr?))
+                                      (dbg_events.push-ref!
+                                        (&mut events)
+                                        (DebugPointEvent
+                                          bi
+                                          pt.index
+                                          (mir_dbg.mir-debug-pack-marker
+                                            mir_dbg.mir-debug-marker-var-live
+                                            vid)))]
+                                    [else
+                                      ;; Conflicting storage for one binding:
+                                      ;; leave unavailable rather than stale.
+                                      (set! (array-ref var-ir vid) -2)]))))])))]
+                  [_ unit])
+                (set! cur (array-ref next cur)))
+              (let
+                [blk-head : (__tl_dyn-array i64) (__tl_make-array i64 seq.len)]
+                [blk-tail : (__tl_dyn-array i64) (__tl_make-array i64 seq.len)]
+                [ev-next : (__tl_dyn-array i64)
+                  (__tl_make-array i64 events.len)]
+                (for [bi (it.range 0 seq.len)]
+                  (set! (array-ref blk-head bi) -1)
+                  (set! (array-ref blk-tail bi) -1))
+                (for [e (it.range 0 events.len)]
+                  (set! (array-ref ev-next e) -1)
+                  (let
+                    [bi : i64 (array-ref events.slots e).block]
+                    [tail : i64 (array-ref blk-tail bi)]
+                    (if (< tail 0)
+                      (set! (array-ref blk-head bi) e)
+                      (set! (array-ref ev-next tail) e))
+                    (set! (array-ref blk-tail bi) e)))
+                (DebugLocals
+                  scopes
+                  vars
+                  var-ir
+                  var-addr
+                  events
+                  blk-head
+                  ev-next
+                  has-homes?)))))])))
+
+;; Fill `%rbp`-relative home offsets for local variables after stack slots settle.
+(define (place-debug-locals!
+  [scan : (& ScanInfo)]
+  [slots : (& (__tl_dyn-array i64))]
+  [in-base : i64]
+  [locals : (&mut DebugLocals)]) : unit
+  (for [i (it.range 0 locals.vars.len)]
+    (let
+      [v : i64 (array-ref locals.var-ir i)]
+      (when
+        (and (>= v 0) (< v (array-length slots)) (>= (array-ref slots v) 0))
+        (let
+          [at : i64
+            (+ (- (array-ref slots v) in-base) mir_dbg.mir-debug-home-cfa)]
+          (if (and
+            (array-ref locals.var-addr i)
+            (= (array-ref scan.addr-words v) 0))
+            (begin
+              (set! (array-ref locals.vars.slots i).first at)
+              (set! (array-ref locals.vars.slots i).second 0)
+              (set! (array-ref locals.vars.slots i).indirect 1))
+            (begin
+              (set! (array-ref locals.vars.slots i).first at)
+              (set! (array-ref locals.vars.slots i).indirect 0)
+              (when
+                (grp? (array-ref scan.var-tys v))
+                (set! (array-ref locals.vars.slots i).second (+ at 8))))))))))
 
 (define (mir-leaf-active? [st : bs.CompilerBackendState]) : bool
   (!= (bs.compiler-backend-state-mir-data-sink-address st) 0))

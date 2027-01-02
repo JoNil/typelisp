@@ -19,9 +19,15 @@
   -1)
 
 (defenum Action
-  (Line i64 i64 i64)
+  (Line i64 i64 i64 i64)
   (Function i64 String)
   (Parameter i64 i64 i64 i64 String)
+  (Scope i64)
+  (Variable i64 i64 i64 i64 i64 i64 i64 String)
+  (ScopeBegin i64)
+  (ScopeEnd i64)
+  (VarLive i64)
+  (VarDead i64)
   (Home i64)
   (Leave)
   (Resume)
@@ -64,6 +70,8 @@
   (frames bool)
   (primary-file i64)
   (in-function bool)
+  (fn-scopes i64)
+  (fn-vars i64)
   (rbp? bool)
   (cfa-offset i64)
   ;; 0 in the body, 1 after leave, 2 after its ret or tail jump.
@@ -79,6 +87,8 @@
     false
     0
     false
+    0
+    0
     false
     0
     0))
@@ -161,6 +171,84 @@
             [(string.eq word ".tl_dwarf_home_end") home-end]
             [debug.rbp? debug.cfa-offset]
             [else 0])))]
+    [(string.eq word ".tl_dwarf_scope")
+      (let
+        [parent (try (dir.number args))]
+        (unless
+          (and debug.in-function (>= parent -1) (< parent debug.fn-scopes))
+          (return (Err "invalid DWARF scope directive")))
+        (+= debug.fn-scopes 1)
+        (record-action! debug image (Scope parent)))]
+    [(or
+        (string.eq word ".tl_dwarf_scope_begin")
+        (string.eq word ".tl_dwarf_scope_end"))
+      (let
+        [id (try (dir.number args))]
+        (unless
+          (and debug.in-function (>= id 0) (< id debug.fn-scopes))
+          (return (Err "invalid DWARF scope marker directive")))
+        (record-action!
+          debug
+          image
+          (if (string.eq word ".tl_dwarf_scope_begin")
+            (ScopeBegin id)
+            (ScopeEnd id))))]
+    [(or
+        (string.eq word ".tl_dwarf_var_live")
+        (string.eq word ".tl_dwarf_var_dead"))
+      (let
+        [id (try (dir.number args))]
+        (unless
+          (and debug.in-function (>= id 0) (< id debug.fn-vars))
+          (return (Err "invalid DWARF variable marker directive")))
+        (record-action!
+          debug
+          image
+          (if (string.eq word ".tl_dwarf_var_live")
+            (VarLive id)
+            (VarDead id))))]
+    [(string.eq word ".tl_dwarf_variable")
+      (let
+        [i : i64 0]
+        [scope (try (dir.number (& (dir.argument args (&mut i)))))]
+        [type-id (try (dir.number (& (dir.argument args (&mut i)))))]
+        [decl-file (try (dir.number (& (dir.argument args (&mut i)))))]
+        [decl-line (try (dir.number (& (dir.argument args (&mut i)))))]
+        [offset (try (dir.number (& (dir.argument args (&mut i)))))]
+        [second (try (dir.number (& (dir.argument args (&mut i)))))]
+        [indirect (try (dir.number (& (dir.argument args (&mut i)))))]
+        [text (buf.byte-buf-builder-new)]
+        (try
+          (dir.literal!
+            (&mut text)
+            (& (op.range args i (string.string-length args)))))
+        (let
+          [name (buf.byte-buf-builder-finish-string (& text))]
+          (unless
+            (and
+              debug.in-function
+              (>= scope -1)
+              (< scope debug.fn-scopes)
+              (>= type-id 0)
+              (< type-id debug.types.len)
+              (>= decl-file 0)
+              (<= decl-file debug.paths.len)
+              (>= decl-line 0)
+              (or (= indirect 0) (and (= indirect 1) (= second 0))))
+            (return (Err "invalid DWARF variable directive")))
+          (+= debug.fn-vars 1)
+          (record-action!
+            debug
+            image
+            (Variable
+              scope
+              type-id
+              decl-file
+              decl-line
+              offset
+              second
+              indirect
+              name))))]
     [else
       (let
         [i : i64 0]
@@ -197,6 +285,8 @@
                   (<= first debug.paths.len))
                 (return (Err "invalid DWARF function directive")))
               (set! debug.in-function true)
+              (set! debug.fn-scopes 0)
+              (set! debug.fn-vars 0)
               (record-action! debug image (Function first name))]
             [parameter?
               (unless
@@ -230,6 +320,8 @@
                         (<= third 255))]
                     [(= first 0x0f)
                       (and (> second 0) (<= second 255) (>= third 0))]
+                    [(= first 0x01) (>= third 0)]
+                    [(= first 0x33) (and (> second 0) (>= third 0))]
                     [else (or (= first 0x13) (= first 0x3b))]))
                 (return (Err "invalid DWARF type directive")))
               (debug_types.push-ref!
@@ -242,10 +334,14 @@
                   (and
                     (not debug.in-function)
                     (>= owner 0)
-                    (= (array-ref debug.types.slots owner).tag 0x13)
+                    (let
+                      [otag (array-ref debug.types.slots owner).tag]
+                      (or (= otag 0x13) (= otag 0x01) (= otag 0x33)))
                     (>= first 0)
                     (>= second 0)
-                    (<= second (array-ref debug.types.slots owner).size))
+                    (or
+                      (!= (array-ref debug.types.slots owner).tag 0x13)
+                      (<= second (array-ref debug.types.slots owner).size)))
                   (return (Err "invalid DWARF member directive")))
                 (set!
                   (array-ref debug.types.slots owner).member-count
@@ -297,10 +393,36 @@
               [line (try (dir.number (& (op.range (& rest) 0 k))))]
               [column-text : String
                 (op.range (& rest) k (string.string-length (& rest)))]
+              [ck (x64.word-end (& column-text))]
               [col : i64
                 (if (= 0 (string.string-length (& column-text)))
                   0
-                  (try (dir.number (& column-text))))]
+                  (try (dir.number (& (op.range (& column-text) 0 ck)))))]
+              [flags-text : String
+                (op.range
+                  (& column-text)
+                  ck
+                  (string.string-length (& column-text)))]
+              [stmt-opt : i64
+                (if (= 0 (string.string-length (& flags-text)))
+                  -1
+                  (let
+                    [fk (x64.word-end (& flags-text))]
+                    [flag : String (op.range (& flags-text) 0 fk)]
+                    [val-text : String
+                      (op.range
+                        (& flags-text)
+                        fk
+                        (string.string-length (& flags-text)))]
+                    (unless
+                      (string.eq (& flag) "is_stmt")
+                      (return (Err "invalid .loc")))
+                    (let
+                      [v (try (dir.number (& val-text)))]
+                      (unless
+                        (or (= v 0) (= v 1))
+                        (return (Err "invalid .loc")))
+                      v)))]
               (unless
                 (and
                   (> file 0)
@@ -309,10 +431,12 @@
                   (>= col 0))
                 (return (Err "invalid .loc")))
               (set! debug.lines true)
-              (Line file line col))]
+              (Line file line col stmt-opt))]
           [(string.eq word ".cfi_startproc") (Start)]
           [(string.eq word ".cfi_endproc")
             (set! debug.in-function false)
+            (set! debug.fn-scopes 0)
+            (set! debug.fn-vars 0)
             (set! debug.rbp? false)
             (set! debug.cfa-offset 0)
             (set! debug.epilogue 0)
@@ -432,6 +556,7 @@
     [line : i64 1]
     [file : i64 1]
     [col : i64 0]
+    [is-stmt true]
     [started false]
     (for [i (iterator.range 0 rows.len)]
       (let
@@ -450,7 +575,7 @@
                 (u8! (&mut s.raw) 10)
                 ;; DW_LNS_set_prologue_end
                 (u8! (&mut s.raw) 1)))]
-          [(Line source-file ln c)
+          [(Line source-file ln c stmt-opt)
             (let
               [f (line-file source-file primary)]
               [at (asm.label-address code (& row.at))]
@@ -477,6 +602,12 @@
                 (u8! (&mut s.raw) 3)
                 (leb128.push-signed! (&mut s.raw) (- ln line))
                 (set! line ln))
+              (when
+                (or
+                  (and (= stmt-opt 0) is-stmt)
+                  (and (= stmt-opt 1) (not is-stmt)))
+                (u8! (&mut s.raw) 6)
+                (set! is-stmt (not is-stmt)))
               (unless
                 (= at pc)
                 (u8! (&mut s.raw) 2)
@@ -533,7 +664,10 @@
         [row : (& rows Event) (& (array-ref rows.slots i))]
         [at (asm.label-address code (& row.at))]
         (match row.action
-          [(or (Line _ _ _) (Function _ _) (Parameter _ _ _ _ _) (Home _)) unit]
+          [(or (Line _ _ _ _) (Function _ _) (Parameter _ _ _ _ _) (Scope _)
+               (Variable _ _ _ _ _ _ _ _) (ScopeBegin _) (ScopeEnd _)
+               (VarLive _) (VarDead _) (Home _))
+            unit]
           [(Start)
             (when (>= fde 0) (return (Err "nested .cfi_startproc")))
             (set! fde s.raw.len)
@@ -640,6 +774,35 @@
   ;; pointer_type: byte_size/data1, type/ref4.
   (abbrev! s 10 0x0f 0 (& (ann (array 0xb 0xb 0x49 0x13) : (Array u8 4))))
   (abbrev! s 11 0x3b 0 (& (ann (array 0x3 0x8) : (Array u8 2))))
+  ;; structure_type (zero children): name/string, byte_size/udata.
+  (abbrev! s 12 0x13 0 (& (ann (array 0x3 0x8 0xb 0xf) : (Array u8 4))))
+  ;; array_type: type/ref4.
+  (abbrev! s 13 0x01 1 (& (ann (array 0x49 0x13) : (Array u8 2))))
+  ;; subrange_type: type/ref4, count/udata.
+  (abbrev! s 14 0x21 0 (& (ann (array 0x49 0x13 0x37 0xf) : (Array u8 4))))
+  ;; variant_part: discr/ref4.
+  (abbrev! s 15 0x33 1 (& (ann (array 0x15 0x13) : (Array u8 2))))
+  ;; variant: discr_value/udata.
+  (abbrev! s 16 0x19 1 (& (ann (array 0x16 0xf) : (Array u8 2))))
+  ;; lexical_block: low_pc/addr, high_pc/data8.
+  (abbrev! s 17 0x0b 1 (& (ann (array 0x11 0x1 0x12 0x7) : (Array u8 4))))
+  ;; variable (located): name/string, decl_file/udata, decl_line/udata,
+  ;; type/ref4, location/sec_offset.
+  (abbrev!
+    s
+    18
+    0x34
+    0
+    (&
+      (ann (array 0x3 0x8 0x3a 0xf 0x3b 0xf 0x49 0x13 0x2 0x17) : (Array u8 10))))
+  ;; variable (unavailable): name/string, decl_file/udata, decl_line/udata,
+  ;; type/ref4.
+  (abbrev!
+    s
+    19
+    0x34
+    0
+    (& (ann (array 0x3 0x8 0x3a 0xf 0x3b 0xf 0x49 0x13) : (Array u8 8))))
   (u8! (&mut s.raw) 0))
 
 (define (v5-list-header! [s : (&mut asm.Section)]) : unit
@@ -687,9 +850,54 @@
             (u8! b node.size)
             (u8! b node.operand)]
           [(= node.tag 0x13)
+            (if (= node.member-count 0)
+              (begin
+                (u8! b 12)
+                (cstring! b (& node.name))
+                (leb128.push-unsigned! b node.size))
+              (begin
+                (u8! b 8)
+                (cstring! b (& node.name))
+                (leb128.push-unsigned! b node.size)
+                (for [m
+                  (iterator.range
+                    node.first-member
+                    (+ node.first-member node.member-count))]
+                  (let
+                    [member : (& d DebugMember)
+                      (& (array-ref debug.members.slots m))]
+                    (u8! b 9)
+                    (cstring! b (& member.name))
+                    (v5-type-reference! b (&mut references) member.type)
+                    (leb128.push-unsigned! b member.offset)))
+                (u8! b 0)))]
+          [(= node.tag 0x0f)
+            (u8! b 10)
+            (u8! b node.size)
+            (v5-type-reference! b (&mut references) node.operand)]
+          [(= node.tag 0x01)
+            (unless
+              (= node.member-count 1)
+              (return (Err "invalid DWARF array type")))
+            (u8! b 13)
+            (v5-type-reference! b (&mut references) node.operand)
+            (let
+              [sub : (& d DebugMember)
+                (& (array-ref debug.members.slots node.first-member))]
+              (u8! b 14)
+              (v5-type-reference! b (&mut references) sub.type)
+              (leb128.push-unsigned! b sub.offset))
+            (u8! b 0)]
+          [(= node.tag 0x33)
             (u8! b 8)
             (cstring! b (& node.name))
             (leb128.push-unsigned! b node.size)
+            (u8! b 15)
+            (byte_le.push-u32! b (+ b.len 4))
+            (u8! b 9)
+            (cstring! b "tag")
+            (v5-type-reference! b (&mut references) node.operand)
+            (leb128.push-unsigned! b 0)
             (for [m
               (iterator.range
                 node.first-member
@@ -697,15 +905,15 @@
               (let
                 [member : (& d DebugMember)
                   (& (array-ref debug.members.slots m))]
+                (u8! b 16)
+                (leb128.push-unsigned! b member.offset)
                 (u8! b 9)
                 (cstring! b (& member.name))
                 (v5-type-reference! b (&mut references) member.type)
-                (leb128.push-unsigned! b member.offset)))
+                (leb128.push-unsigned! b 0)
+                (u8! b 0)))
+            (u8! b 0)
             (u8! b 0)]
-          [(= node.tag 0x0f)
-            (u8! b 10)
-            (u8! b node.size)
-            (v5-type-reference! b (&mut references) node.operand)]
           [else
             (u8! b 11)
             (cstring! b (& node.name))])))
@@ -770,6 +978,133 @@
           (buf.byte-buf-builder-push (&mut s.raw) (array-ref expr.slots j))))))
   (u8! (&mut s.raw) 0))
 
+(define (v5-clip-ranges
+  [raw : (& home_ranges.Vec)]
+  [homes : (& home_ranges.Vec)]
+  [bound-lo : i64]
+  [bound-hi : i64]) : home_ranges.Vec
+  (let
+    [out (home_ranges.new)]
+    (for [i (iterator.range 0 raw.len)]
+      (let
+        [r (array-ref raw.slots i)]
+        [r-lo
+          (if (> r.start bound-lo)
+            r.start
+            bound-lo)]
+        [r-hi
+          (if (< (+ r.start r.length) bound-hi)
+            (+ r.start r.length)
+            bound-hi)]
+        (when
+          (< r-lo r-hi)
+          (for [j (iterator.range 0 homes.len)]
+            (let
+              [h (array-ref homes.slots j)]
+              [lo
+                (if (> r-lo h.start)
+                  r-lo
+                  h.start)]
+              [hi
+                (if (< r-hi (+ h.start h.length))
+                  r-hi
+                  (+ h.start h.length))]
+              (when
+                (< lo hi)
+                (home_ranges.push-ref! (&mut out) (HomeRange lo (- hi lo)))))))))
+    out))
+
+(define (v5-scope-descendant?
+  [parents : (& (__tl_dyn-array i64))]
+  [scope : i64]
+  [ancestor : i64]) : bool
+  (let
+    [cur : i64 scope]
+    (while (>= cur 0)
+      (when (= cur ancestor) (return true))
+      (set! cur (array-ref parents cur)))
+    false))
+
+(define (v5-emit-scope-children!
+  [info : (&mut asm.Section)]
+  [locs : (&mut asm.Section)]
+  [loc-id : i64]
+  [types : (& (__tl_dyn-array i64))]
+  [id : i64]
+  [rows : (& rows events.Vec)]
+  [var-rows : (& (__tl_dyn-array i64))]
+  [var-ranges : (& vr (__tl_dyn-array home_ranges.Vec))]
+  [scope-parent : (& (__tl_dyn-array i64))]
+  [scope-low : (& (__tl_dyn-array i64))]
+  [scope-high : (& (__tl_dyn-array i64))]
+  [scope-emit : (& (__tl_dyn-array bool))]
+  [cfa : i64]
+  [fn-file : i64]
+  [primary : i64]
+  [parent-scope : i64]) : unit
+  (for [vi (iterator.range 0 (array-length var-rows))]
+    (match (& (array-ref rows.slots (array-ref var-rows vi)).action)
+      [(Variable vscope type-id decl-file decl-line offset second indirect name)
+        (when
+          (and (= vscope parent-scope) (>= type-id 0))
+          (let
+            [located?
+              (and (!= offset 0) (> (array-ref var-ranges vi).len 0) (> cfa 0))]
+            [file
+              (line-file
+                (if (> decl-file 0)
+                  decl-file
+                  fn-file)
+                primary)]
+            (u8!
+              (&mut info.raw)
+              (if located?
+                18
+                19))
+            (cstring! (&mut info.raw) name)
+            (leb128.push-unsigned! (&mut info.raw) file)
+            (leb128.push-unsigned! (&mut info.raw) decl-line)
+            (byte_le.push-u32! (&mut info.raw) (array-ref types type-id))
+            (when
+              located?
+              (address! info loc-id locs.raw.len 4 10)
+              (v5-locations!
+                locs
+                id
+                offset
+                second
+                indirect
+                cfa
+                (& (array-ref var-ranges vi))))))]
+      [_ unit]))
+  (for [s (iterator.range 0 (array-length scope-parent))]
+    (when
+      (and (= (array-ref scope-parent s) parent-scope) (array-ref scope-emit s))
+      (let
+        [lo (array-ref scope-low s)]
+        [hi (array-ref scope-high s)]
+        (u8! (&mut info.raw) 17)
+        (address! info id lo 8 1)
+        (byte_le.push-u64! (&mut info.raw) (- hi lo))
+        (v5-emit-scope-children!
+          info
+          locs
+          loc-id
+          types
+          id
+          rows
+          var-rows
+          var-ranges
+          scope-parent
+          scope-low
+          scope-high
+          scope-emit
+          cfa
+          fn-file
+          primary
+          s)
+        (u8! (&mut info.raw) 0)))))
+
 (define (v5-function!
   [info : (&mut asm.Section)]
   [locs : (&mut asm.Section)]
@@ -789,42 +1124,232 @@
     [start (asm.label-address code (& fn.at))]
     [end (asm.label-address code (& (array-ref rows.slots last).at))]
     (when (>= start end) (return unit))
-    (match (& fn.action)
-      [(Function file name)
-        (u8!
-          (&mut info.raw)
-          (if has-params?
-            2
-            7))
-        (cstring! (&mut info.raw) name)
-        (leb128.push-unsigned! (&mut info.raw) (line-file file primary))
-        (address! info id start 8 1)
-        (byte_le.push-u64! (&mut info.raw) (- end start))
-        (u8! (&mut info.raw) 1)
-        (u8! (&mut info.raw) 0x9c)
-        ;; DW_OP_call_frame_cfa
+    (let
+      [scope-count : i64 0]
+      [var-count : i64 0]
+      (for [i (iterator.range (+ first 1) last)]
+        (match (& (array-ref rows.slots i).action)
+          [(Scope _) (+= scope-count 1)]
+          [(Variable _ _ _ _ _ _ _ _) (+= var-count 1)]
+          [_ unit]))
+      (let
+        [scope-parent : (__tl_dyn-array i64) (__tl_make-array i64 scope-count)]
+        [scope-low : (__tl_dyn-array i64) (__tl_make-array i64 scope-count)]
+        [scope-high : (__tl_dyn-array i64) (__tl_make-array i64 scope-count)]
+        [scope-emit : (__tl_dyn-array bool) (__tl_make-array bool scope-count)]
+        [var-rows : (__tl_dyn-array i64) (__tl_make-array i64 var-count)]
+        [var-scope : (__tl_dyn-array i64) (__tl_make-array i64 var-count)]
+        [var-open : (__tl_dyn-array i64) (__tl_make-array i64 var-count)]
+        [var-raw : (__tl_dyn-array home_ranges.Vec)
+          (__tl_make-array home_ranges.Vec var-count)]
+        [var-clipped : (__tl_dyn-array home_ranges.Vec)
+          (__tl_make-array home_ranges.Vec var-count)]
+        [si : i64 0]
+        [vi : i64 0]
+        (for [s (iterator.range 0 scope-count)]
+          (set! (array-ref scope-low s) -1)
+          (set! (array-ref scope-high s) -1))
+        (for [v (iterator.range 0 var-count)]
+          (set! (array-ref var-open v) -1)
+          (set! (array-ref var-raw v) (home_ranges.new))
+          (set! (array-ref var-clipped v) (home_ranges.new)))
         (for [i (iterator.range (+ first 1) last)]
-          (match (& (array-ref rows.slots i).action)
-            [(Parameter type-id offset second indirect name)
-              (let
-                [located?
-                  (and
-                    (>= type-id 0)
-                    (not (= offset 0))
-                    (> ranges.len 0)
-                    (> cfa 0))]
-                (u8!
-                  (&mut info.raw)
-                  (cond [located? 3] [(= type-id -1) 5] [else 4]))
-                (cstring! (&mut info.raw) name)
+          (let
+            [ev : (& rows Event) (& (array-ref rows.slots i))]
+            [at (asm.label-address code (& ev.at))]
+            (match (& ev.action)
+              [(Scope parent)
+                (set! (array-ref scope-parent si) parent)
+                (+= si 1)]
+              [(Variable vscope _ _ _ _ _ _ _)
+                (set! (array-ref var-rows vi) i)
+                (set! (array-ref var-scope vi) vscope)
+                (+= vi 1)]
+              [(ScopeBegin s)
                 (when
-                  located?
-                  (byte_le.push-u32! (&mut info.raw) (array-ref types type-id))
-                  (address! info loc-id locs.raw.len 4 10)
-                  (v5-locations! locs id offset second indirect cfa ranges)))]
-            [_ unit]))
-        (when has-params? (u8! (&mut info.raw) 0))]
-      [_ unit])))
+                  (and (>= s 0) (< s scope-count))
+                  (when
+                    (or
+                      (< (array-ref scope-low s) 0)
+                      (< at (array-ref scope-low s)))
+                    (set! (array-ref scope-low s) at)))]
+              [(ScopeEnd s)
+                (when
+                  (and (>= s 0) (< s scope-count))
+                  (when
+                    (> at (array-ref scope-high s))
+                    (set! (array-ref scope-high s) at))
+                  (for [v (iterator.range 0 var-count)]
+                    (when
+                      (and
+                        (>= (array-ref var-open v) 0)
+                        (v5-scope-descendant?
+                          (& scope-parent)
+                          (array-ref var-scope v)
+                          s))
+                      (v5-close-home!
+                        (&mut (array-ref var-raw v))
+                        (array-ref var-open v)
+                        at)
+                      (set! (array-ref var-open v) -1))))]
+              [(VarLive v)
+                (when
+                  (and (>= v 0) (< v var-count))
+                  (when
+                    (< (array-ref var-open v) 0)
+                    (set! (array-ref var-open v) at)))]
+              [(VarDead v)
+                (when
+                  (and (>= v 0) (< v var-count) (>= (array-ref var-open v) 0))
+                  (v5-close-home!
+                    (&mut (array-ref var-raw v))
+                    (array-ref var-open v)
+                    at)
+                  (set! (array-ref var-open v) -1))]
+              [_ unit])))
+        (for [v (iterator.range 0 var-count)]
+          (when
+            (>= (array-ref var-open v) 0)
+            (v5-close-home!
+              (&mut (array-ref var-raw v))
+              (array-ref var-open v)
+              end)
+            (set! (array-ref var-open v) -1)))
+        ;; Clamp nested scope bounds top-down within [start, end].
+        (for [s (iterator.range 0 scope-count)]
+          (let
+            [p (array-ref scope-parent s)]
+            [p-lo
+              (if (< p 0)
+                start
+                (array-ref scope-low p))]
+            [p-hi
+              (if (< p 0)
+                end
+                (array-ref scope-high p))]
+            [lo (array-ref scope-low s)]
+            [hi (array-ref scope-high s)]
+            (if (or (< lo 0) (< hi 0) (>= p-lo p-hi))
+              (begin
+                (set! (array-ref scope-low s) p-lo)
+                (set! (array-ref scope-high s) p-lo))
+              (begin
+                (when (< lo p-lo) (set! lo p-lo))
+                (when (> hi p-hi) (set! hi p-hi))
+                (set! (array-ref scope-low s) lo)
+                (set!
+                  (array-ref scope-high s)
+                  (if (< lo hi)
+                    hi
+                    lo))))))
+        ;; Clip variable live ranges against home_ranges and enclosing scope.
+        (for [v (iterator.range 0 var-count)]
+          (let
+            [sc (array-ref var-scope v)]
+            [lo
+              (if (< sc 0)
+                start
+                (array-ref scope-low sc))]
+            [hi
+              (if (< sc 0)
+                end
+                (array-ref scope-high sc))]
+            (set!
+              (array-ref var-clipped v)
+              (v5-clip-ranges (& (array-ref var-raw v)) ranges lo hi))))
+        ;; Emit only non-empty scopes that own at least one variable or emitted
+        ;; child scope.
+        (for [v (iterator.range 0 var-count)]
+          (let
+            [sc (array-ref var-scope v)]
+            (when
+              (and
+                (>= sc 0)
+                (< (array-ref scope-low sc) (array-ref scope-high sc)))
+              (set! (array-ref scope-emit sc) true))))
+        (let
+          [s (- scope-count 1)]
+          (while (>= s 0)
+            (let
+              [ok?
+                (and
+                  (array-ref scope-emit s)
+                  (< (array-ref scope-low s) (array-ref scope-high s)))]
+              (set! (array-ref scope-emit s) ok?)
+              (when
+                (and ok? (>= (array-ref scope-parent s) 0))
+                (set! (array-ref scope-emit (array-ref scope-parent s)) true)))
+            (-= s 1)))
+        (let
+          [has-children?
+            (or
+              has-params?
+              (any? [v (iterator.range 0 var-count)]
+                (= (array-ref var-scope v) -1))
+              (any? [s (iterator.range 0 scope-count)]
+                (and (= (array-ref scope-parent s) -1) (array-ref scope-emit s))))]
+          (match (& fn.action)
+            [(Function file name)
+              (u8!
+                (&mut info.raw)
+                (if has-children?
+                  2
+                  7))
+              (cstring! (&mut info.raw) name)
+              (leb128.push-unsigned! (&mut info.raw) (line-file file primary))
+              (address! info id start 8 1)
+              (byte_le.push-u64! (&mut info.raw) (- end start))
+              (u8! (&mut info.raw) 1)
+              (u8! (&mut info.raw) 0x9c)
+              ;; DW_OP_call_frame_cfa
+              (for [i (iterator.range (+ first 1) last)]
+                (match (& (array-ref rows.slots i).action)
+                  [(Parameter type-id offset second indirect name)
+                    (let
+                      [located?
+                        (and
+                          (>= type-id 0)
+                          (not (= offset 0))
+                          (> ranges.len 0)
+                          (> cfa 0))]
+                      (u8!
+                        (&mut info.raw)
+                        (cond [located? 3] [(= type-id -1) 5] [else 4]))
+                      (cstring! (&mut info.raw) name)
+                      (when
+                        located?
+                        (byte_le.push-u32!
+                          (&mut info.raw)
+                          (array-ref types type-id))
+                        (address! info loc-id locs.raw.len 4 10)
+                        (v5-locations!
+                          locs
+                          id
+                          offset
+                          second
+                          indirect
+                          cfa
+                          ranges)))]
+                  [_ unit]))
+              (v5-emit-scope-children!
+                info
+                locs
+                loc-id
+                types
+                id
+                rows
+                (& var-rows)
+                (& var-clipped)
+                (& scope-parent)
+                (& scope-low)
+                (& scope-high)
+                (& scope-emit)
+                cfa
+                file
+                primary
+                -1)
+              (when has-children? (u8! (&mut info.raw) 0))]
+            [_ unit]))))))
 
 (define (v5-functions!
   [info : (&mut asm.Section)]

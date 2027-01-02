@@ -65,8 +65,9 @@ stderr empty
 sh sed '/^debug-bindings/,$d' "{{dir}}/lowered.ir" | head -n -1 > "{{dir}}/code.ir"
 sh cmp "{{dir}}/release.ir" "{{dir}}/code.ir"
 
-# A variant payload has its own storage even when its spelling shadows a
-# recorded local. Moving the payload cannot mark the outer local as moved.
+# A variant payload has its own MatchArm binding and storage even when its
+# spelling shadows a recorded outer local. Moving the payload marks only the
+# inner MatchArm binding as moved and leaves the outer local untouched.
 case debug-ir-move-through-untracked-pattern
 file pattern.tl
 (defenum Payload
@@ -89,9 +90,12 @@ exec "{{compiler}}" compile pattern.tl --dump-ir --debug --opt-level 0 --target 
 stderr empty
 step bindings
 exec sed -n '/^debug-bindings/,$p' "{{dir}}/pattern.ir"
-stdout contains name=owner
+stdout contains binding 2 scope=1 name=owner
 stdout contains name=taken
-stdout not-contains  moved
+stdout contains match-arm
+stdout not-contains location 2 at=.*moved
+sh grep -qE '^  location 2 at=.*value %' "{{dir}}/pattern.ir"
+sh ! grep -qE '^  location 2 at=.*moved' "{{dir}}/pattern.ir"
 
 case debug-ir-discarded-block
 file early.tl
@@ -158,8 +162,9 @@ stdout contains location 24 at=entry:21 moved
 stdout contains binding 2 scope=1 name=owner
 stdout contains location 2 at=entry:25 moved
 
-# The untracked payload and outer let binding both lower to %11. The
-# lambda's move must leave the outer binding alone despite the collision.
+# The lambda's MatchArm payload binding and the outer let binding share a name
+# and can reuse the same IR var index across functions. Moving the lambda's
+# payload must leave the outer binding alone.
 case debug-ir-move-function-boundary
 file boundary.tl
 (defenum Payload
@@ -188,4 +193,4 @@ stdout contains %12 = mov %11 : (Box i64)
 stdout contains binding 4 scope=1 name=owner
 stdout contains location 4 at=entry:13 value %11
 stdout contains scope 6 lambda parent=1 function=@__tl_lambda_main_0
-stdout not-contains  moved
+sh ! grep -qE '^  location 4 at=.*moved' "{{dir}}/boundary.ir"

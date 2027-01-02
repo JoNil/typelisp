@@ -29935,13 +29935,25 @@
                 (deref arg-ty)
                 actual-ty)))]
         [(Err _) unit]))
-    (lower-call-arg-normal-basic
+    (match (lower-call-arg-normal-basic
       scope
       disarmed-state
       arg-id
       explicit-borrow?
       effective-arg
-      arg-ty)))
+      arg-ty)
+      [(Ok (Expr arg-state value result-ty))
+        (when
+          (lower-debug-enabled? arg-state)
+          (lower-debug-move-expr!
+            scope.ctx
+            arg-state
+            scope.env
+            effective-arg
+            (& value)
+            arg-ty))
+        (Ok (Expr arg-state value result-ty))]
+      [(Err message) (Err message)])))
 
 (define (lower-call-arg-normal-as
   [scope : LowerExprScope]
@@ -34581,6 +34593,15 @@
                     value-box))]
               (match lowered
                 [(LowerExpr.Expr value-state value-ir _)
+                  (when
+                    (lower-debug-enabled? value-state)
+                    (lower-debug-move-expr!
+                      scope.ctx
+                      value-state
+                      scope.env
+                      (& (tc_core.tc-context-expr-get scope.ctx value-box))
+                      (& value-ir)
+                      (& target-ty)))
                   (let
                     [id : i64
                       (sym_i64_env.sym-i64-lookup-id-or
@@ -34631,8 +34652,8 @@
                                 scope.env
                                 name-id
                                 true))
-                            (ResultLowerExpr.Ok
-                              (LowerExpr.Expr
+                            (let
+                              [done-state : LowerState
                                 (if (lower-inline-aggregate-abi-copy-needed?
                                   scope.ctx
                                   target-ty)
@@ -34695,9 +34716,20 @@
                                       id
                                       assign-ir
                                       target-ir-ty)
-                                    origin))
-                                ir.CompilerIrValue.Unit
-                                expr-ty)))])
+                                    origin))]
+                              (when
+                                (lower-debug-enabled? done-state)
+                                (lower-debug-rebind!
+                                  scope.ctx
+                                  done-state
+                                  name-id
+                                  id
+                                  (& target-ty)))
+                              (ResultLowerExpr.Ok
+                                (LowerExpr.Expr
+                                  done-state
+                                  ir.CompilerIrValue.Unit
+                                  expr-ty))))])
                       (lower-global-storage-assignment
                         scope.ctx
                         value-state
@@ -35979,6 +36011,15 @@
       (& (tc_core.tc-type-without-regions expected-inner-ty))
       inner-id))
     [(LowerExpr.Expr inner-state inner-value inner-ty)
+      (when
+        (lower-debug-enabled? inner-state)
+        (lower-debug-move-expr!
+          scope.ctx
+          inner-state
+          scope.env
+          (& (tc_core.tc-context-expr-get scope.ctx inner-id))
+          (& inner-value)
+          (& expected-inner-ty)))
       (lower-box-hold-value
         scope.ctx
         inner-state
@@ -36176,6 +36217,15 @@
         (match (try
           (lower-expr-expected-id scope state value-id (& resolved) value-id))
           [(Expr elem-state elem-value _)
+            (when
+              (lower-debug-enabled? elem-state)
+              (lower-debug-move-expr!
+                scope.ctx
+                elem-state
+                scope.env
+                (& (tc_core.tc-context-expr-get scope.ctx value-id))
+                (& elem-value)
+                (& resolved)))
             (set!
               state
               (if (> size 0)
@@ -36293,6 +36343,15 @@
                 elem-ty
                 value-id))
               [(Expr evaluated rhs _)
+                (when
+                  (lower-debug-enabled? evaluated)
+                  (lower-debug-move-expr!
+                    store.ctx
+                    evaluated
+                    store.env
+                    value
+                    (& rhs)
+                    elem-ty))
                 (Ok
                   (cond
                     [(<= store.elem-size 0) evaluated]
@@ -49247,9 +49306,10 @@
                       [debug-id : i64
                         (if (lower-debug-enabled? allocated)
                           (begin
-                            (lower-debug-let-move!
+                            (lower-debug-move-expr!
                               scope.ctx
                               allocated
+                              scope.env
                               (& init)
                               (& init-value)
                               (& source-ty))
@@ -71762,6 +71822,15 @@
     [scrut-lowered (try (lower-match-scrutinee scope state scrutinee-id view))]
     (match scrut-lowered
       [(LowerExpr.Expr scrut-state scrut-value scrut-ty)
+        (when
+          (and (= view 0) (lower-debug-enabled? scrut-state))
+          (lower-debug-move-expr!
+            scope.ctx
+            scrut-state
+            scope.env
+            (& (tc_core.tc-context-expr-get scope.ctx scrutinee-id))
+            (& scrut-value)
+            (& scrut-ty)))
         ;; Use the scrutinee var directly when it is already a var, like the
         ;; tail path: a copying Mov into a fresh home makes a 2-word enum pay
         ;; a Pack round-trip per copy.
@@ -72079,6 +72148,33 @@
     false))
 
 (define (lower-bind-owned-pattern-name
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [name : i64]
+  [var-id : i64]
+  [ty : ast.AstType]) : ResultLowerEnv
+  (let
+    [result : ResultLowerEnv
+      (lower-bind-owned-pattern-name-core
+        scope
+        state
+        name
+        var-id
+        (deref (& ty)))]
+    (when
+      (lower-debug-enabled? state)
+      (match (& result)
+        [(ResultLowerEnv.Ok bound-state bound-env _)
+          (lower-debug-match-binding!
+            scope.ctx
+            bound-state
+            bound-env
+            name
+            (& ty))]
+        [_ unit]))
+    result))
+
+(define (lower-bind-owned-pattern-name-core
   [scope : LowerExprScope]
   [state : LowerState]
   [name : i64]
@@ -73882,17 +73978,6 @@
           state
           (ir.CompilerDebugScopeKind.MatchArm)
           body-box)]
-      [debug-name : tc_core.TcMaybeNameId
-        (if (lower-debug-enabled? state)
-          (match (& pat)
-            [(or (ast.AstPattern.Binding name) (ast.AstPattern.Var name _))
-              (tc_core.TcMaybeNameId.Some name)]
-            [_ (tc_core.TcMaybeNameId.No)])
-          (tc_core.TcMaybeNameId.No))]
-      [debug-ty : ast.AstType
-        (if (lower-debug-enabled? state)
-          (deref (& scrut-ty))
-          (ast.AstType.Unit))]
       (match (match (& pat)
         [(ast.AstPattern.Slice items-box has-rest)
           (lower-bind-final-slice-arm
@@ -73911,25 +73996,6 @@
             scrut-ty
             pat)])
         [(ResultLowerEnv.Ok body-start body-env body-type-env)
-          (match debug-name
-            [(tc_core.TcMaybeNameId.Some name)
-              (let
-                [id : i64
-                  (lower-debug-binding!
-                    scope.ctx
-                    body-start
-                    name
-                    (deref (& debug-ty))
-                    -1
-                    body-box)]
-                [var-id : i64
-                  (sym_i64_env.sym-i64-lookup-id-or body-env name scrut-var)]
-                (lower-debug-location!
-                  body-start
-                  name
-                  id
-                  (lower-debug-storage scope.ctx body-start var-id (& debug-ty))))]
-            [(tc_core.TcMaybeNameId.No) unit])
           (match (lower-match-arm-body
             (LowerExprScope scope.ctx body-env body-type-env)
             body-start
@@ -75291,70 +75357,87 @@
               handle
               resolved-fields
               handle-name-id)
-            (if (lower-pattern-list-refutable-for-types?
-              scope.ctx
-              (& args)
-              resolved-fields)
-              ;; The remaining values are covered by this arm. Reuse the final
-              ;; or-pattern path to bind through payload tests with an unreachable
-              ;; failure edge.
-              (let
-                [alternatives : ast.AstPatternList
-                  (ast.ast-pattern-list-with-capacity 1)]
-                (ast.ast-pattern-list-push
-                  (&mut alternatives)
-                  (ast.ast-pat-variant-id variant-name-id args))
-                (match (lower-or-arm-body-start
+            (let
+              [debug-parent : i64
+                (lower-debug-enter-id!
+                  scope.ctx
+                  state
+                  (ir.CompilerDebugScopeKind.MatchArm)
+                  body-id)]
+              (if (lower-pattern-list-refutable-for-types?
+                scope.ctx
+                (& args)
+                resolved-fields)
+                ;; The remaining values are covered by this arm. Reuse the final
+                ;; or-pattern path to bind through payload tests with an unreachable
+                ;; failure edge.
+                (let
+                  [alternatives : ast.AstPatternList
+                    (ast.ast-pattern-list-with-capacity 1)]
+                  (ast.ast-pattern-list-push
+                    (&mut alternatives)
+                    (ast.ast-pat-variant-id variant-name-id args))
+                  (match (lower-or-arm-body-start
+                    scope
+                    state
+                    layout.scrut-var
+                    (& scrut-ty)
+                    (LowerOrScrutinee.Enum
+                      layout.tag-var
+                      layout.bind-mode
+                      layout.scrut-reg-group?)
+                    alternatives
+                    true
+                    -1
+                    false
+                    -2
+                    body-id)
+                    [(ResultLowerEnv.Ok body-start body-env body-type-env)
+                      (match (lower-match-arm-body
+                        (LowerExprScope scope.ctx body-env body-type-env)
+                        body-start
+                        body
+                        body-id
+                        cont)
+                        [(ResultLowerMatchArm.Ok body-end next)
+                          (lower-debug-exit! body-end debug-parent)
+                          (lower-match-arm-complete scope.ctx body-end next)]
+                        [(ResultLowerMatchArm.Err message)
+                          (ResultLowerExpr.Err message)])]
+                    [(ResultLowerEnv.Err message) (Err message)]))
+                (match (lower-bind-match-variant-payloads
                   scope
                   state
-                  layout.scrut-var
-                  (& scrut-ty)
-                  (LowerOrScrutinee.Enum
-                    layout.tag-var
-                    layout.bind-mode
-                    layout.scrut-reg-group?)
-                  alternatives
-                  true
-                  -1
-                  false
-                  -2
+                  layout.bind-mode
+                  (Var layout.scrut-var)
+                  args
+                  resolved-fields
+                  (lower-state-mode state)
+                  (lower-enum-type-name-id-or resolved-scrut-ty -1)
+                  (lower-enum-type-name-or-empty resolved-scrut-ty)
+                  variant-name
+                  handle-name-id
+                  0
+                  8
+                  (match (& cont)
+                    [(Value merge-label _ _) merge-label]
+                    [(Place merge-label _ _) merge-label]
+                    [(Tail _ _) (lower-state-current-label state)])
+                  layout.scrut-reg-group?
                   body-id)
-                  [(ResultLowerEnv.Ok body-start body-env body-type-env)
-                    (lower-match-arm-final
+                  [(Ok body-start body-env body-type-env)
+                    (match (lower-match-arm-body
                       (LowerExprScope scope.ctx body-env body-type-env)
                       body-start
                       body
                       body-id
-                      cont)]
-                  [(ResultLowerEnv.Err message) (Err message)]))
-              (match (lower-bind-match-variant-payloads
-                scope
-                state
-                layout.bind-mode
-                (Var layout.scrut-var)
-                args
-                resolved-fields
-                (lower-state-mode state)
-                (lower-enum-type-name-id-or resolved-scrut-ty -1)
-                (lower-enum-type-name-or-empty resolved-scrut-ty)
-                variant-name
-                handle-name-id
-                0
-                8
-                (match (& cont)
-                  [(Value merge-label _ _) merge-label]
-                  [(Place merge-label _ _) merge-label]
-                  [(Tail _ _) (lower-state-current-label state)])
-                layout.scrut-reg-group?
-                body-id)
-                [(Ok body-start body-env body-type-env)
-                  (lower-match-arm-final
-                    (LowerExprScope scope.ctx body-env body-type-env)
-                    body-start
-                    body
-                    body-id
-                    cont)]
-                [(Err message) (Err message)]))]))]))
+                      cont)
+                      [(ResultLowerMatchArm.Ok body-end next)
+                        (lower-debug-exit! body-end debug-parent)
+                        (lower-match-arm-complete scope.ctx body-end next)]
+                      [(ResultLowerMatchArm.Err message)
+                        (ResultLowerExpr.Err message)])]
+                  [(Err message) (Err message)])))]))]))
 
 (define (lower-match-variant-arm
   [scope : LowerExprScope]
@@ -75424,6 +75507,12 @@
                                       next-label)
                                     (Branch (Var eq-var) body-label next-label)))
                                 body-label)]
+                            [debug-parent : i64
+                              (lower-debug-enter-id!
+                                scope.ctx
+                                body-start
+                                (ir.CompilerDebugScopeKind.MatchArm)
+                                body-id)]
                             (match (lower-bind-match-variant-payloads
                               scope
                               body-start
@@ -75452,6 +75541,7 @@
                                   body-id
                                   cont)
                                   [(Ok body-state next-cont)
+                                    (lower-debug-exit! body-state debug-parent)
                                     (lower-match-enum-arms
                                       scope
                                       (lower-state-finish-block
@@ -83754,37 +83844,128 @@
           -1))
       -1)))
 
-;; Resolve the old binding before introducing the new one; a shadowing let
-;; may transfer ownership from the preceding binding of the same name.
-(define (lower-debug-let-move!
+;; If `set!` re-initializes a local whose debug binding was previously marked
+;; Moved, re-open its debug location at its storage.
+(define (lower-debug-rebind!
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [init : (& init ast.AstExpr)]
+  [name : i64]
+  [var-id : i64]
+  [ty : (& ast.AstType)])
+  (:cold) : unit
+  (let
+    [index : LowerDebugBindingIndex (lower-debug-index state)]
+    [slot : i64 (lower_i64_i64_map.get-value-or (& index.names) name -1)]
+    (when
+      (>= slot 0)
+      (let
+        [entry : LowerDebugBinding (array-ref index.stack slot)]
+        (when
+          (= entry.var -1)
+          (lower-debug-location!
+            state
+            name
+            entry.id
+            (lower-debug-storage ctx state var-id ty)))))))
+
+;; Record a pattern binding inside an active MatchArm scope, inheriting the
+;; arm's source location.
+(define (lower-debug-match-binding!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [env : sym_i64_env.SymI64Env]
+  [name : i64]
+  [ty : (& ast.AstType)])
+  (:cold) : unit
+  (let
+    [scope : i64 (lower-debug-scope state)]
+    [owner : CompilerLowerState (lower-state-owner state)]
+    [bindings : ir.CompilerDebugBindings
+      (compiler-lower-state-debug-bindings owner)]
+    (when
+      (and (>= scope 0) (< scope bindings.len))
+      (match (& (array-ref bindings.slots scope))
+        [(ir.CompilerDebugRecord.Enter
+            _
+            (ir.CompilerDebugScopeKind.MatchArm)
+            _
+            _
+            source)
+          (let
+            [var-id : i64 (sym_i64_env.sym-i64-lookup-id-or env name -1)]
+            (when
+              (>= var-id 0)
+              (let
+                [type-id : i64 (lower-debug-type-root-id! owner ctx (deref ty))]
+                [id : i64
+                  (lower-debug-record!
+                    state
+                    (ir.CompilerDebugRecord.Binding
+                      scope
+                      (tc_core.tc-env-key-name-text name)
+                      type-id
+                      -1
+                      source))]
+                [index : LowerDebugBindingIndex (lower-debug-index state)]
+                (lower-debug-index-push! (&mut index) scope name id)
+                (lower-debug-set-index! state index)
+                (lower-debug-location!
+                  state
+                  name
+                  id
+                  (lower-debug-storage ctx state var-id ty)))))]
+        [_ unit]))))
+
+;; Resolve the old binding before introducing the new one; a move from a
+;; move-only local closes its debug location so a debugger never reads stale
+;; bytes after ownership transfers.
+(define (lower-debug-move-expr!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [env : sym_i64_env.SymI64Env]
+  [expr : (& expr ast.AstExpr)]
   [value : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : unit
-  (match value
-    [(ir.CompilerIrValue.Var var-id)
-      (let
-        [uview
-          (ast.ast-expr-unspan-view-with-pools
-            (tc_core.tc-context-pools-ref ctx)
-            init)]
-        (match (ast.ast-expr-unspan-view-ref (& uview))
-          [(Var name)
-            (when
-              (tc_core.tc-type-move-only? ctx (deref ty))
+  (let
+    [uview
+      (ast.ast-expr-unspan-view-with-pools
+        (tc_core.tc-context-pools-ref ctx)
+        expr)]
+    (match (ast.ast-expr-unspan-view-ref (& uview))
+      [(Ann inner _)
+        (lower-debug-move-expr!
+          ctx
+          state
+          env
+          (& (lower-context-expr-get ctx inner))
+          value
+          ty)]
+      [(Var name)
+        (when
+          (tc_core.tc-type-move-only? ctx (deref ty))
+          (let
+            [index : LowerDebugBindingIndex (lower-debug-index state)]
+            [local-id : i64 (sym_i64_env.sym-i64-lookup-id-or env name -1)]
+            [binding : i64
               (let
-                [index : LowerDebugBindingIndex (lower-debug-index state)]
-                [binding : i64 (lower-debug-move-source (& index) name var-id)]
-                (when
-                  (>= binding 0)
-                  (lower-debug-location!
-                    state
-                    name
-                    binding
-                    (ir.CompilerDebugLocation.Moved)))))]
-          [_ unit]))]
-    [_ unit]))
+                [by-env : i64
+                  (if (>= local-id 0)
+                    (lower-debug-move-source (& index) name local-id)
+                    -1)]
+                (if (>= by-env 0)
+                  by-env
+                  (match value
+                    [(ir.CompilerIrValue.Var var-id)
+                      (lower-debug-move-source (& index) name var-id)]
+                    [_ -1])))]
+            (when
+              (>= binding 0)
+              (lower-debug-location!
+                state
+                name
+                binding
+                (ir.CompilerDebugLocation.Moved)))))]
+      [_ unit])))
 
 (define (compiler-lower-debug-bindings-render
   [owner : CompilerLowerState]

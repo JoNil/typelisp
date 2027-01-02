@@ -1414,15 +1414,17 @@
   [coff : bool]
   [function-id : i64]
   [cv-fn-count : i64]
+  [is-stmt : (&mut bool)]
   [packed : i64]) : unit
   (let
-    [file : i64 (shr packed 40)]
+    [nostmt? : bool (!= (bit-and packed mir_dbg.mir-debug-loc-nostmt) 0)]
+    [file : i64 (bit-and (shr packed 40) 0x3fffff)]
     [line : i64 (bit-and (shr packed 16) 0xffffff)]
     [col : i64 (bit-and packed 0xffff)]
     (cond
       [coff
         (when
-          (and (>= function-id 0) (< function-id cv-fn-count))
+          (and (> packed 0) (>= function-id 0) (< function-id cv-fn-count))
           (push-str! out "    .cv_loc ")
           (push-i64! out function-id)
           (push-char! out ' ')
@@ -1434,6 +1436,20 @@
           (push-nl! out))]
       [(= packed mir_dbg.mir-debug-loc-home)
         (push-str! out "    .tl_dwarf_home\n")]
+      [(< packed -1)
+        (let
+          [kind : i64 (mir_dbg.mir-debug-marker-kind packed)]
+          [id : i64 (mir_dbg.mir-debug-marker-id packed)]
+          (cond
+            [(= kind mir_dbg.mir-debug-marker-scope-begin)
+              (push-str! out "    .tl_dwarf_scope_begin ")]
+            [(= kind mir_dbg.mir-debug-marker-scope-end)
+              (push-str! out "    .tl_dwarf_scope_end ")]
+            [(= kind mir_dbg.mir-debug-marker-var-live)
+              (push-str! out "    .tl_dwarf_var_live ")]
+            [else (push-str! out "    .tl_dwarf_var_dead ")])
+          (push-i64! out id)
+          (push-nl! out))]
       [else
         (push-str! out "    .loc ")
         (push-i64! out file)
@@ -1441,10 +1457,18 @@
         (push-i64! out line)
         (push-char! out ' ')
         (push-i64! out col)
+        (cond
+          [(and nostmt? (deref is-stmt))
+            (push-str! out " is_stmt 0")
+            (set! (deref is-stmt) false)]
+          [(and (not nostmt?) (not (deref is-stmt)))
+            (push-str! out " is_stmt 1")
+            (set! (deref is-stmt) true)]
+          [else unit])
         (push-nl! out)])))
 
-;; The DWARF5 subprogram and formals of framed function `f`, around its
-;; `.cfi_startproc`.
+;; The DWARF5 subprogram, formals, scopes and locals of framed function `f`,
+;; around its `.cfi_startproc`.
 (define (print-frame-start!
   [out : (&mut buf.ByteBufBuilder)]
   [dbg-unit : (& u mir_dbg.MirDebugUnit)]
@@ -1470,12 +1494,39 @@
       (push-i64! out p.indirect)
       (push-str! out ", ")
       (push-quoted-str! out (& p.name))
+      (push-nl! out)))
+  (for [i (iterator.range f.scope-start (+ f.scope-start f.scope-count))]
+    (let
+      [sc : (& u mir_dbg.MirDebugScope) (& (array-ref dbg-unit.scopes.slots i))]
+      (push-str! out "    .tl_dwarf_scope ")
+      (push-i64! out sc.parent)
+      (push-nl! out)))
+  (for [i (iterator.range f.var-start (+ f.var-start f.var-count))]
+    (let
+      [v : (& u mir_dbg.MirDebugVar) (& (array-ref dbg-unit.vars.slots i))]
+      (push-str! out "    .tl_dwarf_variable ")
+      (push-i64! out v.scope)
+      (push-str! out ", ")
+      (push-i64! out v.type)
+      (push-str! out ", ")
+      (push-i64! out v.decl-file)
+      (push-str! out ", ")
+      (push-i64! out v.decl-line)
+      (push-str! out ", ")
+      (push-i64! out v.first)
+      (push-str! out ", ")
+      (push-i64! out v.second)
+      (push-str! out ", ")
+      (push-i64! out v.indirect)
+      (push-str! out ", ")
+      (push-quoted-str! out (& v.name))
       (push-nl! out))))
 
 (define (print-loc-rows-through!
   [out : (&mut buf.ByteBufBuilder)]
   [coff : bool]
   [cv-fn-count : i64]
+  [is-stmt : (&mut bool)]
   [st : (&mut mir_dbg.MirDebugEmit)]
   [dbg-unit : (& mir_dbg.MirDebugUnit)]
   [rel : i64]) : unit
@@ -1489,6 +1540,7 @@
         coff
         function-id
         cv-fn-count
+        is-stmt
         (array-ref dbg-unit.locs.slots (+ st.loc 1)))
       (+= st.loc 2))))
 
@@ -1496,6 +1548,7 @@
   [out : (&mut buf.ByteBufBuilder)]
   [coff : bool]
   [cv-fn-count : i64]
+  [is-stmt : (&mut bool)]
   [st : (&mut mir_dbg.MirDebugEmit)]
   [dbg-unit : (& mir_dbg.MirDebugUnit)]
   [rel : i64]) : unit
@@ -1505,7 +1558,7 @@
     (push-str! out "    .cfi_def_cfa_register %rbp\n")
     (push-str! out "    .cfi_def_cfa_offset 16\n")
     (set! st.epilogue 0))
-  (print-loc-rows-through! out coff cv-fn-count st dbg-unit rel))
+  (print-loc-rows-through! out coff cv-fn-count is-stmt st dbg-unit rel))
 
 (define (print-debug-after!
   [out : (&mut buf.ByteBufBuilder)]
@@ -1989,6 +2042,7 @@
   [interned : (&mut name_map.Map)]
   [inline-folds : (& i64_vec.Vec)]
   [uw : (&mut Win64UnwindPrintState)]
+  [is-stmt : (&mut bool)]
   [fmt : arena.Arena]) : i64
   (let
     [coff : bool object-unit.coff]
@@ -2350,6 +2404,7 @@
                         out
                         coff
                         cv-fn-count
+                        is-stmt
                         (&mut dst)
                         (& object-unit.debug)
                         (- k fn-unit.instr-start)))
@@ -2407,6 +2462,7 @@
           out
           coff
           cv-fn-count
+          is-stmt
           (&mut dst)
           (& object-unit.debug)
           fn-unit.instr-len)
@@ -2527,31 +2583,34 @@
     ;; Pass 0: warm, Pass 1: cold, Pass 2: anonymous helpers.
     (with
       ([fmt (arena.make) arena.destroy-safe!])
-      (for [pass (iterator.range 0 3)]
-        (for [i (iterator.range 0 n)]
-          (when (array-ref is-fold i) (continue))
-          (let
-            [fu : (& u mir_obj.MirFunctionUnit)
-              (& (array-ref object-unit.fn-units.slots i))]
-            [bucket : i64 (cond [(>= fu.helper 0) 2] [fu.cold? 1] [else 0])]
-            (when
-              (= bucket pass)
-              (let
-                [phase (arena.phase fmt)]
-                [at : i64
-                  (print-function!
-                    out
-                    object-unit
-                    i
-                    fu
-                    legacy
-                    interned
-                    (& (array-ref inline-folds i))
-                    (&mut uw)
-                    fmt)]
-                (when (< refused 0) (set! refused at))
-                (arena.rewind-safe! phase))
-              (maybe-flush-chunk! out chunks out-arena))))))
+      (let
+        [is-stmt : bool true]
+        (for [pass (iterator.range 0 3)]
+          (for [i (iterator.range 0 n)]
+            (when (array-ref is-fold i) (continue))
+            (let
+              [fu : (& u mir_obj.MirFunctionUnit)
+                (& (array-ref object-unit.fn-units.slots i))]
+              [bucket : i64 (cond [(>= fu.helper 0) 2] [fu.cold? 1] [else 0])]
+              (when
+                (= bucket pass)
+                (let
+                  [phase (arena.phase fmt)]
+                  [at : i64
+                    (print-function!
+                      out
+                      object-unit
+                      i
+                      fu
+                      legacy
+                      interned
+                      (& (array-ref inline-folds i))
+                      (&mut uw)
+                      (&mut is-stmt)
+                      fmt)]
+                  (when (< refused 0) (set! refused at))
+                  (arena.rewind-safe! phase))
+                (maybe-flush-chunk! out chunks out-arena)))))))
     refused))
 
 ;; ---- Static data section & item printing ----------------------------------

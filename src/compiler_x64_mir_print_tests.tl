@@ -653,6 +653,10 @@
               0
               ""
               0
+              0
+              0
+              0
+              0
               0)))]
       (set! b.debug-fn df-idx)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
@@ -783,6 +787,10 @@
               0
               0
               ""
+              0
+              0
+              0
+              0
               0
               0)))]
       (set! b.debug-fn df-idx)
@@ -1034,7 +1042,7 @@
       [df-idx
         (mir_dbg.mir-debug-sink-push-fn!
           ds
-          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0 0 "" 0 0)))]
+          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0 0 "" 0 0 0 0 0 0)))]
       (set! b.debug-fn df-idx)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       (push-op!
@@ -1113,7 +1121,7 @@
       [df-idx
         (mir_dbg.mir-debug-sink-push-fn!
           ds
-          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0 0 "" 0 0)))]
+          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0 0 "" 0 0 0 0 0 0)))]
       [s-entry (mir_obj.mir-fn-builder-intern-sym! (&mut b) "__tl$c_entry")]
       (set! b.debug-fn df-idx)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
@@ -1153,7 +1161,7 @@
       [df-idx
         (mir_dbg.mir-debug-sink-push-fn!
           ds
-          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0 0 "" 0 0)))]
+          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0 0 "" 0 0 0 0 0 0)))]
       (set! b.debug-fn df-idx)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
@@ -1926,6 +1934,10 @@
                 0
                 ""
                 0
+                0
+                0
+                0
+                0
                 0)))]
         [dc
           (mir_dbg.mir-debug-sink-push-fn!
@@ -1942,6 +1954,10 @@
                 0
                 0
                 ""
+                0
+                0
+                0
+                0
                 0
                 0)))]
         (set! bw.debug-fn dw)
@@ -2051,6 +2067,10 @@
               0
               0
               ""
+              0
+              0
+              0
+              0
               0
               0)))]
       (set! b.debug-fn df-idx)
