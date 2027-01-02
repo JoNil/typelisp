@@ -3904,6 +3904,13 @@
         (opt-source-span-line-col-ok? span line col))]
     [(No) false]))
 
+(define (opt-find-def-of-no-var-check) : unit
+  (let
+    [instrs (irt.instrs "store_ptr %0, %1 : i64\nreturn %1")]
+    (match (opt.opt-find-def-in-seq (& instrs) -1)
+      [(No) unit]
+      [(Some _) (test.assert-true false "a store defines no var")])))
+
 (define (opt-test-symbol [name : String]) : i64
   (cbi.compiler-builtin-initialize-for-parse!)
   (ir.compiler-ir-test-symbol name))
@@ -7585,14 +7592,12 @@
     "a cyclic pointer claim without allocated storage is rejected"))
 
 (define (opt-indirect-call-def-is? [instr : ir.CompilerIrInstr] [want : i64]) : bool
-  (match (opt.opt-instr-def-var (& instr))
-    [(Some found) (= found want)]
-    [(None) false]))
+  (let
+    [found (ir.compiler-ir-instr-dst (& instr))]
+    (and (>= found 0) (= found want))))
 
 (define (opt-indirect-call-nondef? [instr : ir.CompilerIrInstr]) : bool
-  (match (opt.opt-instr-def-var (& instr))
-    [(Some _) false]
-    [(None) true]))
+  (< (ir.compiler-ir-instr-dst (& instr)) 0))
 
 ;; Value-returning indirect calls define their first payload field. Aggregate
 ;; C-ABI store-result calls only write through an existing base, and an indirect
@@ -10420,6 +10425,29 @@
 (define (opt-cmp-dup-defs-array [multi-def : i32]) : (__tl_dyn-array i32)
   (__tl_make-array (cast 1 : i32) (cast 1 : i32) (cast 0 : i32) multi-def))
 
+(define (opt-cmp-dup-two-definitions-check) : unit
+  (for [definitions (iterator.range 1 3)]
+    (let
+      [func : ir.CompilerIrFunction
+        (opt-cmp-dup-run
+          "cmp_dup_definitions"
+          (opt-cmp-dup-shared-blocks
+            ;; Var 8 is no operand of the compare. It has one definition, then two.
+            (opt-test-instrs
+              (ir.ir-binop 8 (Add) (Var 0) (I64 1) (I64))
+              (ir.ir-binop (+ 6 definitions) (Add) (Var 0) (I64 2) (I64))
+              (irt.instr "store_ptr %2, %7 : i64")
+              (irt.instr "store_ptr %2, %8 : i64"))
+            (Var 0)
+            false)
+          64)]
+      (test.assert-i64-eq
+        (opt.opt-function-frame func)
+        (if (= definitions 1)
+          17
+          16)
+        "the compare gets a copy only in SSA form"))))
+
 ;; Returns 42 only when every arm of the compare-duplication contract holds.
 (define (compiler-optimize-cmp-dup-self-test) : i64
   (let
@@ -11593,11 +11621,12 @@
   [instrs : ir.CompilerIrInstrSeq]
   [dst : i64]) : bool
   (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-    (match (let
-      [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
-      (opt.opt-instr-def-var (& instr)))
-      [(Some found) (when (= found dst) (return true))]
-      [(None) unit]))
+    (when
+      (=
+        (ir.compiler-ir-instr-dst
+          (ir.compiler-ir-instr-seq-borrow instrs index))
+        dst)
+      (return true)))
   false)
 
 (define (opt-successor-sink-def-label
@@ -45752,14 +45781,12 @@ exit:
   (if (>= index (ir.compiler-ir-instr-seq-count instrs))
     0
     (+
-      (match (let
-        [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
-        (opt.opt-instr-def-var (& instr)))
-        [(Some dst)
-          (if (= dst var)
-            1
-            0)]
-        [(None) 0])
+      (if (=
+        (ir.compiler-ir-instr-dst
+          (ir.compiler-ir-instr-seq-borrow instrs index))
+        var)
+        1
+        0)
       (opt-lftr-def-count-seq instrs (+ index 1) var))))
 
 (define (opt-lftr-def-count-blocks
@@ -49951,16 +49978,14 @@ exit:
               (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
               (let
                 [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
-                (match (opt.opt-instr-def-var instr)
-                  [(Some d)
-                    (when
-                      (= d dst)
-                      (return
-                        (opt.opt-instr-eq
-                          (ast.ast-node-pool-reader-type-segment-bases)
-                          instr
-                          (& want))))]
-                  [(None) unit])))
+                [d (ir.compiler-ir-instr-dst instr)]
+                (when
+                  (and (>= d 0) (= d dst))
+                  (return
+                    (opt.opt-instr-eq
+                      (ast.ast-node-pool-reader-type-segment-bases)
+                      instr
+                      (& want))))))
             false)])]))
 
 (define (opt-gep-offset-nb-test-unchanged? [variant : i64]) : bool
@@ -52540,6 +52565,40 @@ exit:
      %5 = gep %3, 8 : u8
      store_ptr %5, %4 : i64"
     ""))
+
+(define (opt-gep-split-two-definitions-check) : unit
+  (for [definitions (iterator.range 1 3)]
+    (let
+      [again : i64 (+ 5 definitions)]
+      [split : ir.CompilerIrFunction
+        (opt-gep-split-function
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (&
+            (Function
+              (opt-test-symbol "gep_split_definitions")
+              (opt-bce-version-test-params)
+              (I64)
+              8
+              (ir.compiler-ir-blocks
+                (ir.CompilerIrBlock.Block
+                  (ir.compiler-ir-label "entry")
+                  (opt-test-instrs
+                    (irt.instr "%3 = gep %1, %0 : i64")
+                    (ir.CompilerIrInstr.Load 4 (Var 3) (I64))
+                    ;; Var 7 has one definition, then two.
+                    (Mov 7 (I64 1) (I64))
+                    (Mov again (I64 2) (I64))
+                    (irt.instr "store_ptr %3, %7 : i64")
+                    (irt.instr "return %4"))))
+              Ordinary
+              false)))]
+      (test.assert-i64-eq
+        (opt-gep-split-test-gep-count
+          (ir.compiler-ir-block-list-view (opt.opt-function-blocks split)))
+        (if (= definitions 1)
+          3
+          1)
+        "the shared address gets a copy per use only in SSA form"))))
 
 (define (compiler-optimize-gep-split-self-test) : i64
   (let
