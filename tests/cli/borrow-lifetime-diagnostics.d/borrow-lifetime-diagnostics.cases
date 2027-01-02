@@ -1,0 +1,53 @@
+# Borrow and lifetime diagnostics (#13506, #13455, #10955, #9762):
+# - primary and secondary spans and place names for conflicting array-element borrows
+# - user-file span attribution through stdlib cond macro expansion
+# - set! struct-field span for arena escape diagnostics
+# - shadowed-lifetime notes across tuple, array, lambda, and if contexts
+do none
+target -
+opt -
+
+case array-elem-mut-borrow-spans
+run check "{{root}}/tests/safety/borrow_lifetime_diagnostics/array_elem_mut_borrow_span_reject.tl"
+exit nonzero
+stderr order error[E0207]: typecheck: cannot mutably borrow borrowed place `arr[1]` || array_elem_mut_borrow_span_reject.tl:8:37 || array_elem_mut_borrow_span_reject.tl:8:12 || borrow of `arr[0]` remains live
+
+case array-elem-shared-then-mut-borrow-spans
+run check "{{root}}/tests/safety/borrow_lifetime_diagnostics/array_elem_shared_then_mut_borrow_span_reject.tl"
+exit nonzero
+stderr order error[E0207]: typecheck: cannot mutably borrow borrowed place `arr[1]` || array_elem_shared_then_mut_borrow_span_reject.tl:7:33 || array_elem_shared_then_mut_borrow_span_reject.tl:7:11 || borrow of `arr[0]` remains live
+stderr not-contains borrow of `arr[1]` remains live
+
+case cond-view-join-user-file-attribution
+run check "{{root}}/tests/safety/borrow_lifetime_diagnostics/cond_view_join_borrow_span_reject.tl"
+exit nonzero
+stderr order error[E0207]: typecheck: cannot mutably borrow borrowed place `g.m` || cond_view_join_borrow_span_reject.tl:39:35 || cond_view_join_borrow_span_reject.tl:39:16 || cond_view_join_borrow_span_reject.tl:37:5 || borrow of `g.m` remains live
+stderr not-contains stdlib/core_macros.tl
+stderr not-contains stdlib\core_macros.tl
+
+case arena-store-struct-field-span
+run check "{{root}}/tests/safety/borrow_lifetime_diagnostics/arena_store_struct_field_span_reject.tl"
+exit nonzero
+stderr order error[E0205]: typecheck: cannot store region-tagged value into struct field; region value would escape || arena_store_struct_field_span_reject.tl:8:20 || arena_store_struct_field_span_reject.tl:8:31 || assigned value carries a shorter lifetime
+stderr not-contains arena_store_struct_field_span_reject.tl:6:3
+
+case shadow-binder-lifetime-notes
+step tuple
+run check "{{root}}/tests/safety/borrow_lifetime_diagnostics/shadow_binder_tuple_lifetime_reject.tl"
+exit nonzero
+stderr contains error[E0206]: typecheck: tuple element type mismatch: expected (& r i64), found (& loc i64); the enclosing lifetime `r` is shadowed by a binding of that name
+
+step array
+run check "{{root}}/tests/safety/borrow_lifetime_diagnostics/shadow_binder_array_lifetime_reject.tl"
+exit nonzero
+stderr contains error[E0206]: typecheck: array elements must have same type: expected (& r i64), found (& loc i64); the enclosing lifetime `r` is shadowed by a binding of that name
+
+step lambda-return
+run check "{{root}}/tests/safety/borrow_lifetime_diagnostics/shadow_binder_lambda_return_lifetime_reject.tl"
+exit nonzero
+stderr contains error[E0206]: typecheck: lambda return type mismatch: expected (& r i64), found (& loc i64); the enclosing lifetime `r` is shadowed by a binding of that name
+
+step if-branch
+run check "{{root}}/tests/safety/borrow_lifetime_diagnostics/shadow_binder_if_lifetime_reject.tl"
+exit nonzero
+stderr contains error[E0210]: typecheck: let binding `z` type mismatch: expected (& r i64), found (& loc i64); source lifetime `loc` does not outlive required lifetime `r`; the enclosing lifetime `r` is shadowed by a binding of that name

@@ -36056,6 +36056,58 @@
                       target
                       "` lives longer than the assigned value")))]))
           (No))]
+      [(StructSet _ _ value-box)
+        (if (tc-escape-message? message)
+          (let
+            [value-span : TcMaybeAstSourceSpan
+              (tc-expr-id-maybe-span-with-pools pools value-box)]
+            [target-only? : bool
+              (match (& value-span)
+                [(Some vs)
+                  (or
+                    (< span.end-line vs.start-line)
+                    (and
+                      (= span.end-line vs.start-line)
+                      (< span.end-col vs.start-col)))]
+                [(No) false])]
+            (if target-only?
+              (No)
+              (Some
+                (tc-rich-error-with-maybe-secondary
+                  span
+                  message
+                  (tc-escape-help message)
+                  value-span
+                  "assigned value carries a shorter lifetime"))))
+          (No))]
+      [(or (ArraySet _ _ value-box) (BoxSet _ value-box) (Replace _ value-box))
+        (if (tc-escape-message? message)
+          (let
+            [help : String (tc-escape-help message)]
+            (Some
+              (tc-rich-error-with-maybe-secondary
+                span
+                message
+                help
+                (tc-expr-id-maybe-span-with-pools pools value-box)
+                "assigned value carries a shorter lifetime")))
+          (No))]
+      [(ArrayPush _ value-box)
+        (if (tc-escape-message? message)
+          (let
+            [help : String (tc-escape-help message)]
+            (Some
+              (if (tc-message-text-prefix?
+                message
+                "typecheck: cannot store region-tagged value into the array this push grows")
+                (tc-rich-error-with-help span (string.copy message) help)
+                (tc-rich-error-with-maybe-secondary
+                  span
+                  message
+                  help
+                  (tc-expr-id-maybe-span-with-pools pools value-box)
+                  "assigned value carries a shorter lifetime"))))
+          (No))]
       [(Let let-box)
         (match let-box
           [(Let _ body-box)
@@ -48783,8 +48835,9 @@
         [required : i64 (tc-name-id-list-head wanted)]
         [alias : i64 (tc-lookup-binder-storage-lifetime-alias env required)]
         (when
-          (!= alias required)
+          (or (!= alias required) (tc-binder-lifetime-id? required))
           (if (and
+            (!= alias required)
             (tc-name-id-list-contains found alias)
             (not (tc-lifetime-outlives-lifetime-id? env alias required)))
             (return
@@ -170932,7 +170985,12 @@
                   (tc-selected-source-span (& diagnostic.borrow))
                   (str_cat.str-cat
                     "borrow of `"
-                    name
+                    (if (>= diagnostic.borrow-name 0)
+                      (tc-selected-path-text
+                        ctx
+                        diagnostic.borrow-name
+                        (& diagnostic.borrow-fields))
+                      name)
                     "` remains live because a later reference use may still depend on it"))))))]
       [(ownership_normalize.OwnershipNormalizeFailure.MoveOut diagnostic)
         (if (= diagnostic.kind 3)

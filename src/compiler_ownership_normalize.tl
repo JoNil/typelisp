@@ -133,7 +133,11 @@
   (callee i64)
   (global i64)
   ;; 1: pattern/unowned view; 2: matched arena value holding references.
-  (view i64))
+  (view i64)
+  ;; Binder name id and field/element path of the live conflicting loan
+  ;; (`-1` falls back to `name`).
+  (borrow-name i64)
+  (borrow-fields (__tl_dyn-array i64)))
 
 ;; A borrow still live where the storage it borrows ends (#8890; Rust E0597,
 ;; E0515): the binder (-1 for a temporary) and whether it is a parameter, how
@@ -4071,6 +4075,20 @@
       (Ok unit))
     (normalize-transfer! state block source-place dest source)))
 
+;; Source of an occurrence when present, else `fallback` (so a join transfer
+;; inside a macro-generated `if`/`match` such as `cond` attributes its loan to
+;; the user branch expression rather than the macro definition, #13455).
+(define (normalize-branch-source
+  [store : (& store typed.TypedStore)]
+  [id : typed.TypedOccurrenceId]
+  [fallback : (& fallback own.OwnershipSource)]) : own.OwnershipSource
+  (let
+    [record (& (array-ref store.occurrences id.handle.index))]
+    [source (& (array-ref store.origins record.origin.handle.index).source)]
+    (if (> source.line 0)
+      (own.ownership-source-copy source)
+      (own.ownership-source-copy fallback))))
+
 (define (normalize-if!
   [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
@@ -4096,24 +4114,14 @@
             left-block
             right-block))))
     (let
+      [left-id : typed.TypedOccurrenceId
+        (normalize-child-id (& w.store) node 1)]
+      [right-id : typed.TypedOccurrenceId
+        (normalize-child-id (& w.store) node 2)]
       [left : NormalizeValue
-        (try
-          (normalize-in-context!
-            w
-            (normalize-child-id (& w.store) node 1)
-            left-block
-            depth
-            false
-            0))]
+        (try (normalize-in-context! w left-id left-block depth false 0))]
       [right : NormalizeValue
-        (try
-          (normalize-in-context!
-            w
-            (normalize-child-id (& w.store) node 2)
-            right-block
-            depth
-            false
-            0))]
+        (try (normalize-in-context! w right-id right-block depth false 0))]
       [joined : i64
         (if (= left.type 13)
           right.type
@@ -4138,13 +4146,16 @@
             (try (normalize-local! w.state node.type false (& node.source)))]
           (when
             (>= left.block 0)
-            (try
-              (normalize-join-transfer!
-                w.state
-                left.block
-                left.place
-                result
-                (& node.source)))
+            (let
+              [left-source : own.OwnershipSource
+                (normalize-branch-source (& w.store) left-id (& node.source))]
+              (try
+                (normalize-join-transfer!
+                  w.state
+                  left.block
+                  left.place
+                  result
+                  (& left-source))))
             (try
               (normalize-terminate!
                 w.state
@@ -4152,13 +4163,16 @@
                 (own.OwnershipTerminator.Goto merge))))
           (when
             (>= right.block 0)
-            (try
-              (normalize-join-transfer!
-                w.state
-                right.block
-                right.place
-                result
-                (& node.source)))
+            (let
+              [right-source : own.OwnershipSource
+                (normalize-branch-source (& w.store) right-id (& node.source))]
+              (try
+                (normalize-join-transfer!
+                  w.state
+                  right.block
+                  right.place
+                  result
+                  (& right-source))))
             (try
               (normalize-terminate!
                 w.state
@@ -9668,7 +9682,9 @@
                         (& state.unowned-loans)
                         (- -2 blocked)))
                     2]
-                  [else 0])))))))))
+                  [else 0])
+                -1
+                (normalize-no-i64s)))))))))
 
 (define (normalize-borrow!
   [w : (&mut w (NormalizeWalk s st l i))]
@@ -13726,15 +13742,11 @@
           [arm-block : i64 entry.block]
           [next : i64 entry.next]
           (let
+            [body-id : typed.TypedOccurrenceId
+              (normalize-child-id (& w.store) (& arm-node) 1)]
             [body : NormalizeValue
               (try
-                (normalize-in-context!
-                  w
-                  (normalize-child-id (& w.store) (& arm-node) 1)
-                  arm-block
-                  (+ depth 1)
-                  false
-                  0))]
+                (normalize-in-context! w body-id arm-block (+ depth 1) false 0))]
             (unless
               (or (= body.type 13) (= body.type node.type))
               (try (normalize-owned-child! w (& arm-node) 1 body.place))
@@ -13753,13 +13765,19 @@
               (>= body.block 0)
               (when
                 (>= result 0)
-                (try
-                  (normalize-join-transfer!
-                    w.state
-                    body.block
-                    body.place
-                    result
-                    (& node.source))))
+                (let
+                  [body-source : own.OwnershipSource
+                    (normalize-branch-source
+                      (& w.store)
+                      body-id
+                      (& arm-node.source))]
+                  (try
+                    (normalize-join-transfer!
+                      w.state
+                      body.block
+                      body.place
+                      result
+                      (& body-source)))))
               (try
                 (normalize-exit-owners!
                   w.state
@@ -18491,7 +18509,9 @@
           (own.ownership-source-copy source)
           -1
           -1
-          0)))))
+          0
+          -1
+          (normalize-no-i64s))))))
 
 ;; Per root, whether the body may make it hold another value: a write of the
 ;; whole root, or an exclusive loan of it that is not one of the reborrows
@@ -19809,6 +19829,48 @@
       1
       0)))
 
+;; Field path of `place`, appending any literal array element accessed at
+;; `source` (or stored by `op-element`). Diagnostic-only.
+(define (normalize-place-path-fields
+  [state : (& state NormalizeState)]
+  [place : i64]
+  [op-element : i64]
+  [source : (& source own.OwnershipSource)])
+  (:cold) : (__tl_dyn-array i64)
+  (let
+    [fields : (__tl_dyn-array i64) (normalize-place-fields state place)]
+    [element : i64
+      (if (>= op-element 0)
+        op-element
+        (normalize-literal-element-at state place source))]
+    (when (>= element 0) (normalize-push! fields (- -1000000 element)))
+    fields))
+
+;; If instruction `at` activates a two-phase reservation (a `UseLoan res` for
+;; `res` in `reservation-loans` immediately precedes it, skipping any deferred
+;; opaque borrow emitted in between), return `res`; else -1. Diagnostic-only.
+(define (normalize-activated-reservation
+  [state : (& state NormalizeState)]
+  [instructions : (& instructions (__tl_dyn-array own.OwnershipInstruction))]
+  [at : i64])
+  (:cold) : i64
+  (let
+    [k : i64 (- at 1)]
+    (while (and
+      (>= k 0)
+      (match (& (array-ref instructions k))
+        [(own.OwnershipInstruction.Borrow _) true]
+        [_ false]))
+      (set! k (- k 1)))
+    (if (>= k 0)
+      (match (& (array-ref instructions k))
+        [(own.OwnershipInstruction.UseLoan res)
+          (if (normalize-i64-member? (& state.reservation-loans) res)
+            res
+            -1)]
+        [_ -1])
+      -1)))
+
 (define (normalize-borrow-diagnostic
   [state : (& state NormalizeState)]
   [failure : (& failure own.OwnershipFailure)])
@@ -19845,7 +19907,9 @@
                 (& (array-ref body.loan-sources failure.conflicting-loan)))
               -1
               -1
-              0)
+              0
+              -1
+              (normalize-no-i64s))
             (own.ownership-source-copy (& failure.source))))))
     (set!
       name
@@ -19916,41 +19980,81 @@
           [_ -1])]
       (if (or (< name 0) (< access 0))
         NormalizeBorrowDiagnosticResult.No
-        (NormalizeBorrowDiagnosticResult.Some
-          (OwnershipBorrowDiagnostic
-            name
-            (let
-              [fields : (__tl_dyn-array i64)
-                (normalize-place-fields state failure.place)]
-              [element : i64
-                (normalize-failure-element state failure.place op source)]
-              (when
-                (>= element 0)
-                (normalize-push! fields (- -1000000 element)))
-              fields)
-            (let
-              [hold-kind : i64
-                (normalize-i64-assoc
-                  (& state.hold-loans)
-                  (& state.hold-kinds)
-                  failure.conflicting-loan)]
-              (cond
-                [(> hold-kind 0) (+ 10 hold-kind)]
-                [(>= effect 0) 6]
-                [else access]))
-            (own.ownership-source-copy
-              (& (array-ref body.loan-sources failure.conflicting-loan)))
-            (if (>= effect 0)
-              (array-ref state.effect-callees effect)
-              -1)
-            (if (>= effect 0)
-              (array-ref state.effect-globals effect)
-              -1)
-            (normalize-whole-view-loan
+        (let
+          [primary-fields : (__tl_dyn-array i64)
+            (normalize-place-path-fields
               state
-              failure.conflicting-loan
-              failure.place))
-          (own.ownership-source-copy source))))))
+              failure.place
+              (normalize-failure-element state failure.place op source)
+              source)]
+          [loan-place : i64
+            (array-ref body.loans failure.conflicting-loan).place]
+          [loan-source : (& state own.OwnershipSource)
+            (& (array-ref body.loan-sources failure.conflicting-loan))]
+          [loan-name : i64
+            (normalize-binder-name
+              state
+              (normalize-place-root state loan-place))]
+          [loan-fields : (__tl_dyn-array i64)
+            (if (>= loan-name 0)
+              (normalize-place-path-fields state loan-place -1 loan-source)
+              (normalize-no-i64s))]
+          [hold-kind : i64
+            (normalize-i64-assoc
+              (& state.hold-loans)
+              (& state.hold-kinds)
+              failure.conflicting-loan)]
+          [diag-access : i64
+            (cond
+              [(> hold-kind 0) (+ 10 hold-kind)]
+              [(>= effect 0) 6]
+              [else access])]
+          ;; Two-phase call arguments activate left-to-right while later
+          ;; arguments' reservations are still live; report the later argument
+          ;; as primary and the earlier one as the live borrow (#13506).
+          [res0 : i64
+            (if (and
+              (= diag-access 2)
+              (not move?)
+              (>= loan-name 0)
+              (normalize-i64-member?
+                (& state.reservation-loans)
+                failure.conflicting-loan))
+              (normalize-activated-reservation state instructions at)
+              -1)]
+          [swap? : bool (and (>= res0 0) (< res0 failure.conflicting-loan))]
+          (if swap?
+            (NormalizeBorrowDiagnosticResult.Some
+              (OwnershipBorrowDiagnostic
+                loan-name
+                loan-fields
+                diag-access
+                (own.ownership-source-copy source)
+                -1
+                -1
+                0
+                name
+                primary-fields)
+              (own.ownership-source-copy loan-source))
+            (NormalizeBorrowDiagnosticResult.Some
+              (OwnershipBorrowDiagnostic
+                name
+                primary-fields
+                diag-access
+                (own.ownership-source-copy loan-source)
+                (if (>= effect 0)
+                  (array-ref state.effect-callees effect)
+                  -1)
+                (if (>= effect 0)
+                  (array-ref state.effect-globals effect)
+                  -1)
+                (normalize-whole-view-loan
+                  state
+                  failure.conflicting-loan
+                  failure.place)
+                loan-name
+                loan-fields)
+              (own.ownership-source-copy source))))))))
 
 (defenum NormalizeMoveDiagnosticResult
   (Some OwnershipMoveDiagnostic)
@@ -22863,7 +22967,9 @@
                 source))
             -1
             -1
-            0))))))
+            0
+            -1
+            (normalize-no-i64s)))))))
 
 ;; G1 use rows refer to points before the ordinary liveness pass inserts
 ;; instructions. Bucket them at those exact points, emit holder-keyed demands,

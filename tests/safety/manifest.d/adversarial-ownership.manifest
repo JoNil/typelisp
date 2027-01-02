@@ -46,7 +46,7 @@ adversarial_own_in_arena_break_then_rewind_ok|run-exit|tests/safety/adversarial_
 adversarial_own_invalidate_after_in_arena_ok|run-exit|tests/safety/adversarial_own_invalidate_after_in_arena_ok.tl|9|-
 adversarial_own_spawn_string_result_survives_arena_ok|run-exit|tests/safety/adversarial_own_spawn_string_result_survives_arena_ok.tl|9|-
 adversarial_own_ref_capture_then_mutate_reject|check-fail|tests/safety/adversarial_own_ref_capture_then_mutate_reject.tl|-|typecheck: cannot assign to borrowed place `x`
-adversarial_own_two_mut_elements_dynamic_index_reject|check-fail|tests/safety/adversarial_own_two_mut_elements_dynamic_index_reject.tl|-|typecheck: cannot mutably borrow borrowed place `xs`
+adversarial_own_two_mut_elements_dynamic_index_reject|check-fail|tests/safety/adversarial_own_two_mut_elements_dynamic_index_reject.tl|-|typecheck: cannot mutably borrow borrowed place `xs[1]`
 adversarial_own_parent_mut_child_shared_reject|check-fail|tests/safety/adversarial_own_parent_mut_child_shared_reject.tl|-|typecheck: cannot mutably borrow borrowed place `o.inner`
 adversarial_own_match_ref_binder_reassign_scrutinee_reject|check-fail|tests/safety/adversarial_own_match_ref_binder_reassign_scrutinee_reject.tl|-|typecheck: cannot assign to borrowed place `m`
 adversarial_own_box_deref_borrow_then_store_reject|check-fail|tests/safety/adversarial_own_box_deref_borrow_then_store_reject.tl|-|typecheck: cannot assign to borrowed place `b`

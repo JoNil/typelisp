@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-borrow-lifetime-diagnostics	4	all	stage2 borrow lifetime diagnostics	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/borrow-lifetime-diagnostics.d	linux-1	windows-1	compiler,stdlib,corpus	Checks borrow and lifetime diagnostic primary and secondary spans, place names, macro user-file attribution, set! struct-field spans, and shadowed-lifetime notes.
