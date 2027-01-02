@@ -2246,6 +2246,15 @@
             (return true))))))
   false)
 
+;; Whether INSTR may change memory: each one that is not known to leave it alone.
+(define (may-write? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(or (Mov _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (BinOp _ _ _ _ _)
+         (UnOp _ _ _ _) (Phi _ _ _) (Word _ _ _ _) (Load _ _ _)
+         (BoundsCheck _ _ _) (Jump _) (Branch _ _ _))
+      false]
+    [_ true]))
+
 ;; Whether a loop that asks for its lanes has an access that no gang has seen. The scalar
 ;; loop runs one lane after the other, but every lane of such a gang reads before any of
 ;; them stores. These ways lead to the scalar loop with lanes that a gang should run:
@@ -2267,15 +2276,16 @@
     (when (= g.loop.gang 0) (return false))
     (for [block (iterator.range 1 (array-length g.loop.blocks))]
       (for [i (iterator.range 0 (instr-count g block))]
-        (match (instr-at g block i)
-          [(or (Mov _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (BinOp _ _ _ _ _)
-               (UnOp _ _ _ _) (Phi _ _ _) (Word _ _ _ _) (BoundsCheck _ _ _)
-               (Jump _) (Branch _ _ _))
-            unit]
-          [(Load _ _ _) (when (= (array-ref g.ways block) 0) (set! loads true))]
-          [_
+        (let
+          [instr : ir.CompilerIrInstr (instr-at g block i)]
+          [skips : bool (= (array-ref g.ways block) 0)]
+          (when
+            (may-write? (& instr))
             (set! changes true)
-            (when (= (array-ref g.ways block) 0) (set! skipped true))])))
+            (when skips (set! skipped true)))
+          (match instr
+            [(Load _ _ _) (when skips (set! loads true))]
+            [_ unit]))))
     (or skipped (and loads changes))))
 
 ;; --- instructions ----------------------------------------------------------
@@ -4074,8 +4084,9 @@
 ;; The scalar loop runs the lanes of a gang one by one, and a lane that stores an element
 ;; changes it for the next ones, which the gang read before. So the store of BLOCKS keeps
 ;; the old element and the gang's first index, for its lane, and the loads in HELD take
-;; what is kept if it is of their gang. OUT gets what runs before the loop. False if the
-;; loads or the one store are not in BLOCKS.
+;; what is kept if it is of their gang. OUT gets what runs before the loop. BLOCKS call
+;; the helpers that the gangs take in. False if a helper has one of the loads, or if the
+;; loop and its helpers write more than the one store of BLOCKS.
 (define (hold-elements!
   [g : (&mut Gangs)]
   [blocks : (&mut (__tl_dyn-array ir.CompilerIrBlock))]
@@ -4084,6 +4095,7 @@
   (let
     [word : ast.AstType (I64)]
     [elem : ast.AstType (I64)]
+    [writes : i64 0]
     [stores : i64 0]
     [loads : i64 0]
     [olds : ir.CompilerIrValue Unit]
@@ -4091,21 +4103,36 @@
     [index : ir.CompilerIrValue (Var g.loop.index)]
     [emitted : ir.CompilerIrInstrBuilder
       (replace! g.body (ir.compiler-ir-instr-builder-new))]
+    ;; The store of BLOCKS is among the writes of the loop with its helpers.
+    (for [block (iterator.range 0 (array-length g.loop.blocks))]
+      (for [i (iterator.range 0 (instr-count g block))]
+        (when (may-write? (& (instr-at g block i))) (+= writes 1))))
     (for [b (iterator.range 0 count)]
       (match (& (array-ref (deref blocks) b))
         [(Block _ instrs)
-          (for [i (iterator.range 0 instrs.len)]
-            (let
-              [instr : ir.CompilerIrInstr
-                (owned_view.compiler-owned-element-view (& instrs.slots) i)]
-              (match instr
+          (let
+            [addresses : key_map.Map (key_map.new)]
+            (for [i (iterator.range 0 instrs.len)]
+              (match (& (array-ref instrs.slots i))
                 [(StorePtr _ _ ty)
                   (+= stores 1)
                   (set! elem ty)]
-                [(Load dst _ _) (when (held? g dst) (+= loads 1))]
+                [(Gep dst _ at _)
+                  (key_map.insert-ref! (&mut addresses) dst (var-of (& at)))]
+                [(Load dst address _)
+                  (when
+                    (and
+                      (held? g dst)
+                      (>=
+                        (key_map.get-value-or
+                          (& addresses)
+                          (var-of (& address))
+                          -1)
+                        0))
+                    (+= loads 1))]
                 [_ unit])))]))
     (when
-      (or (!= stores 1) (!= loads g.held.len))
+      (or (!= writes 1) (!= stores 1) (!= loads g.held.len))
       (set! g.body emitted)
       (return false))
     (set! olds (buffer! g (& elem)))

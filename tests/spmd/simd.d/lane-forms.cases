@@ -110,6 +110,49 @@ file ways.tl
     42))
 end-file
 
+# The loads across lanes find what the gang read before it stored, also in the scalar loop
+# of the last lanes. That loop keeps the old element at its one store: it can't if a helper
+# stores, and it can next to a helper that only loads.
+file held.tl
+(define (put [o : (&mut (Slice i64))] [i : i64] [v : i64]) : unit (set! (array-ref o i) v))
+(define (put-less [o : (&mut (Slice i64))] [i : i64] [v : i64]) : unit (put o i (- v 1)))
+(define (get [a : (& (Slice i64))] [i : i64]) : i64 (array-ref a i))
+(cfg helper (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [y : i64 (+ (spmd-broadcast (array-ref o i) 0) (array-ref a (array-ref x i)))]
+      (put o i 7) (set! (array-ref p i) y)))))
+(cfg nested (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [y : i64 (+ (spmd-broadcast (array-ref o i) 0) (array-ref a (array-ref x i)))]
+      (put-less o i 8) (set! (array-ref p i) y)))))
+(cfg both (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [y : i64 (+ (spmd-broadcast (array-ref o i) 0) (array-ref a (array-ref x i)))]
+      (put o i 7) (set! (array-ref o i) y)))))
+(cfg one-way (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [y : i64 (spmd-broadcast (array-ref o i) 0)] [z : i64 (if (> u 3) (array-ref a (array-ref x i)) 0)]
+      (put o i 7) (set! (array-ref p i) (+ y z))))))
+(cfg one-store (define (run [a : (& (Slice i64))] [x : (& (Slice i64))] [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (+ (spmd-broadcast (array-ref o i) 0) (get a (array-ref x i)))))))
+(cfg (not (any both one-store)) (define (result [o : (& (Slice i64))] [p : (& (Slice i64))] [i : i64]) : i64 (array-ref p i)))
+(cfg (any both one-store) (define (result [o : (& (Slice i64))] [p : (& (Slice i64))] [i : i64]) : i64 (array-ref o i)))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [o (make-array i64 24)] [p (make-array i64 24)] [w (make-array i64 1)] [n : i64 0]
+    (foreach ([j : i64 0 1]) (set! (array-ref w j) (program-count)))
+    (while (< n 24)
+      (let [k : i64 0]
+        (while (< k 24) (set! (array-ref o k) (+ k 100)) (set! (array-ref p k) (+ k 50)) (+= k 1))
+        (run (& a) (& x) (&mut o) (&mut p) n 0)
+        (set! k 0)
+        (while (< k n)
+          (when (!= (result (& o) (& p) k) (+ 100 (- k (% k (array-ref w 0))))) (return n))
+          (+= k 1)))
+      (+= n 1))
+    42))
+end-file
+
 # A value that is the same in every lane, from a lane of it. Only a lane that there is not
 # tells such a loop that it has gangs.
 file uniform.tl
@@ -290,3 +333,32 @@ args --cfg {{each}}
 exit 1
 in stderr
 contains error[E0711]
+
+case lane-forms-held-{{each}}
+source {{work}}/held.tl
+each helper nested both one-way
+opt 1
+mode scalar
+do link-run
+args --cfg {{each}}
+exit 42
+
+case lane-forms-held-{{each}}-reject
+source {{work}}/held.tl
+each helper nested both one-way
+opt 1
+mode sse2 avx2 avx512
+do compile
+args --cfg {{each}}
+exit 1
+in stderr
+contains error[E0711]
+
+case lane-forms-held-one-store
+source {{work}}/held.tl
+mode sse2 avx2 avx512
+do link-run
+args --cfg one-store
+exit 42
+in stderr
+empty
