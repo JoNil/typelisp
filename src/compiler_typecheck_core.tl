@@ -5895,6 +5895,7 @@
               (TcSelectedResult.Err
                 (tc-selected-expansion-framed
                   source.expansion
+                  (ownership.ownership-path-from-invocation-id? source.path.id)
                   (tc-located-error (tc-selected-source-span source) message))
                 (TcSelectedSink.Capture cap))]
             [(TcMaybeString.No)
@@ -6580,13 +6581,23 @@
   `(let
     [__src ,source]
     [__at : i64 ,at]
-    (ownership.OwnershipSource
-      (ownership.OwnershipPath
-        (__tl-project-field (__tl-project-field __src path) id)
-        (__tl-project-field (__tl-project-field __src path) bytes))
-      (tc-selected-start-line (__tl-project-field __src line) __at)
-      (tc-selected-start-column (__tl-project-field __src column) __at)
-      (__tl-project-field __src expansion))))
+    [__start-line : i64 (shr __at 32)]
+    (if (> __start-line 0)
+      (ownership.OwnershipSource
+        (ownership.OwnershipPath
+          (ownership.ownership-path-raw-id
+            (__tl-project-field (__tl-project-field __src path) id))
+          (__tl-project-field (__tl-project-field __src path) bytes))
+        __start-line
+        (bit-and __at 4294967295)
+        (__tl-project-field __src expansion))
+      (ownership.OwnershipSource
+        (ownership.OwnershipPath
+          (__tl-project-field (__tl-project-field __src path) id)
+          (__tl-project-field (__tl-project-field __src path) bytes))
+        (__tl-project-field __src line)
+        (__tl-project-field __src column)
+        (__tl-project-field __src expansion)))))
 
 (define (tc-infer-spanned-transparent
   [ctx : TcContext]
@@ -8263,6 +8274,13 @@
     (ast.ast-source-span-start-col span)
     column))
 
+(define (tc-selected-span-path
+  [path : (& path ownership.OwnershipPath)]
+  [span : ast.AstSourceSpan]) : ownership.OwnershipPath
+  (if (> (ast.ast-source-span-start-line span) 0)
+    (ownership.ownership-path-without-invocation path)
+    (ownership.ownership-path-copy path)))
+
 ;; Provenance inside an expansion: the invocation span locates nodes without
 ;; their own span, and the expansion frame is prepended to the frame list, so
 ;; the list reads innermost first.
@@ -8272,7 +8290,10 @@
   [provenance-id : i64]
   [macro-name-id : i64]) : ownership.OwnershipSource
   (ownership.OwnershipSource
-    (ownership.ownership-path-copy (& source.path))
+    (cond
+      [(>= macro-name-id 0)
+        (ownership.ownership-path-with-invocation (& source.path))]
+      [else (tc-selected-span-path (& source.path) span)])
     (tc-selected-span-line source.line span)
     (tc-selected-span-column source.column span)
     (ownership.ownership-expansion-frame
@@ -8297,36 +8318,13 @@
       (set! index (+ index 1)))
     index))
 
-(define (tc-encoded-error-matches-site?
-  [message : (& str)]
-  [line : i64]
-  [col : i64])
-  (:cold) : bool
-  (let
-    [prefix-len : i64
-      (cond
-        [(tc-rich-error? message) (string.string-length (tc-rich-error-prefix))]
-        [(tc-located-error? message)
-          (string.string-length (tc-located-error-prefix))]
-        [else -1])]
-    (if (< prefix-len 0)
-      false
-      (let
-        [line-end : i64 (tc-located-error-field-end message prefix-len)]
-        [col-start : i64 (+ line-end 1)]
-        [col-end : i64 (tc-located-error-field-end message col-start)]
-        (and
-          (=
-            (string.>int (tc-located-error-field message prefix-len line-end))
-            line)
-          (=
-            (string.>int (tc-located-error-field message col-start col-end))
-            col))))))
-
 ;; Wrap a located message in each frame of `expansion`, innermost first, the
 ;; same nesting `tc-macro-expansion-result-with-frame` builds while an error
 ;; leaves each expansion.
-(define (tc-selected-expansion-framed [expansion : i64] [message : String]) : String
+(define (tc-selected-expansion-framed
+  [expansion : i64]
+  [from-invocation? : bool]
+  [message : String]) : String
   (let
     [text : String (ownership.ownership-expansion-text expansion)]
     [result : String message]
@@ -8351,19 +8349,16 @@
               (array-ref fields 2)
               (array-ref fields 3)
               (array-ref fields 4))]
-          ;; When an encoded error from a spanless expansion inherits the
-          ;; frame's invocation line:col, claim the invocation file before
-          ;; wrapping the frame so decode does not pair that line:col with the
-          ;; macro's origin file (#12985).
+          ;; When an error from a spanless expansion inherits the frame's
+          ;; invocation line:col, claim the invocation file before wrapping the
+          ;; frame so decode does not pair that line:col with the macro's origin
+          ;; file (#12985).
           (when
             (and
+              from-invocation?
               (not (tc-framed-error? result))
               (>= (array-ref fields 0) 0)
-              (>= (array-ref fields 6) 0)
-              (tc-encoded-error-matches-site?
-                (& result)
-                (array-ref fields 1)
-                (array-ref fields 2)))
+              (>= (array-ref fields 6) 0))
             (set!
               result
               (tc-framed-error
@@ -12330,7 +12325,7 @@
               inner
               (&
                 (ownership.OwnershipSource
-                  (ownership.ownership-path-copy (& source.path))
+                  (tc-selected-span-path (& source.path) at)
                   (tc-selected-span-line source.line at)
                   (tc-selected-span-column source.column at)
                   source.expansion)))]))
@@ -13957,8 +13952,9 @@
                                       origin-id))
                                     [(Some span)
                                       (ownership.OwnershipSource
-                                        (ownership.ownership-path-copy
-                                          (& source.path))
+                                        (tc-selected-span-path
+                                          (& source.path)
+                                          span)
                                         (tc-selected-span-line source.line span)
                                         (tc-selected-span-column
                                           source.column
@@ -19219,6 +19215,7 @@
               (TcSelectedLambdaSettled.Err
                 (tc-selected-expansion-framed
                   source.expansion
+                  (ownership.ownership-path-from-invocation-id? source.path.id)
                   (tc-located-error
                     (tc-selected-source-span source)
                     (tc-kind-message
@@ -19550,6 +19547,7 @@
       (ResultTcUnit.Err
         (tc-selected-expansion-framed
           source.expansion
+          (ownership.ownership-path-from-invocation-id? source.path.id)
           (tc-located-error
             (tc-selected-source-span source)
             (cond
@@ -20574,7 +20572,7 @@
         TcMaybeAstSourceSpan.No)
         [(TcMaybeAstSourceSpan.Some at)
           (ownership.OwnershipSource
-            (ownership.ownership-path-copy (& outer.path))
+            (tc-selected-span-path (& outer.path) at)
             (ast.ast-source-span-start-line at)
             (ast.ast-source-span-start-col at)
             outer.expansion)]
@@ -22257,7 +22255,7 @@
     arg-id)
     [(TcMaybeAstSourceSpan.Some at)
       (ownership.OwnershipSource
-        (ownership.ownership-path-copy (& outer.path))
+        (tc-selected-span-path (& outer.path) at)
         (ast.ast-source-span-start-line at)
         (ast.ast-source-span-start-col at)
         outer.expansion)]
@@ -23338,6 +23336,7 @@
   (:cold) : String
   (tc-selected-expansion-framed
     source.expansion
+    (ownership.ownership-path-from-invocation-id? source.path.id)
     (tc-rich-error-with-help
       (tc-selected-source-span source)
       (tc-kind-message
@@ -28812,6 +28811,7 @@
       message
       (tc-selected-expansion-framed
         source.expansion
+        (ownership.ownership-path-from-invocation-id? source.path.id)
         (tc-rich-error-with-help
           (tc-selected-source-span source)
           message
@@ -66096,7 +66096,7 @@
                           (typed.TypedSyntax.Source spanned-inner)
                           (&
                             (ownership.OwnershipSource
-                              (ownership.ownership-path-copy (& source.path))
+                              (tc-selected-span-path (& source.path) span)
                               (tc-selected-span-line source.line span)
                               (tc-selected-span-column source.column span)
                               source.expansion))
@@ -125734,6 +125734,7 @@
                                 (tc-diag-at-start
                                   (tc-selected-expansion-framed
                                     query.expansion
+                                    false
                                     rich))
                                 query.source-path))))))
                     (set! head query.next)))))
@@ -170548,6 +170549,7 @@
     (ResultTcUnit.Err
       (tc-selected-expansion-framed
         diagnostic.borrow.expansion
+        (ownership.ownership-path-from-invocation-id? diagnostic.borrow.path.id)
         (tc-rich-error-one-secondary
           (tc-selected-source-span (& diagnostic.borrow))
           (&
@@ -170568,6 +170570,7 @@
   (ResultTcUnit.Err
     (tc-selected-expansion-framed
       diagnostic.source.expansion
+      (ownership.ownership-path-from-invocation-id? diagnostic.source.path.id)
       (tc-located-error
         (tc-selected-source-span (& diagnostic.source))
         (tc-kind-message
@@ -170585,6 +170588,7 @@
   (ResultTcUnit.Err
     (tc-selected-expansion-framed
       diagnostic.source.expansion
+      (ownership.ownership-path-from-invocation-id? diagnostic.source.path.id)
       (tc-located-error
         (tc-selected-source-span (& diagnostic.source))
         (cond
@@ -170626,6 +170630,7 @@
     (ResultTcUnit.Err
       (tc-selected-expansion-framed
         diagnostic.source.expansion
+        (ownership.ownership-path-from-invocation-id? diagnostic.source.path.id)
         (tc-rich-error-with-help
           (tc-selected-source-span (& diagnostic.source))
           (str_cat.str-cat
@@ -170690,6 +170695,7 @@
   (ResultTcUnit.Err
     (tc-selected-expansion-framed
       diagnostic.source.expansion
+      (ownership.ownership-path-from-invocation-id? diagnostic.source.path.id)
       (tc-located-error
         (tc-selected-source-span (& diagnostic.source))
         (tc-move-global-source-message diagnostic.name)))))
@@ -170731,6 +170737,8 @@
               (TcMaybeString.Some
                 (tc-selected-expansion-framed
                   diagnostic.source.expansion
+                  (ownership.ownership-path-from-invocation-id?
+                    diagnostic.source.path.id)
                   (tc-rich-error-one-secondary
                     (tc-selected-source-span (& diagnostic.source))
                     message
@@ -170766,6 +170774,7 @@
   (ResultTcUnit.Err
     (tc-selected-expansion-framed
       diagnostic.source.expansion
+      (ownership.ownership-path-from-invocation-id? diagnostic.source.path.id)
       (tc-rich-error-with-help
         (tc-selected-source-span (& diagnostic.source))
         (cond
@@ -170803,6 +170812,7 @@
   (ResultTcUnit.Err
     (tc-selected-expansion-framed
       failure.source.expansion
+      (ownership.ownership-path-from-invocation-id? failure.source.path.id)
       (tc-located-error
         (ast.ast-source-span
           failure.source.line
@@ -170939,6 +170949,7 @@
           (ResultTcUnit.Err
             (tc-selected-expansion-framed
               core.source.expansion
+              (ownership.ownership-path-from-invocation-id? core.source.path.id)
               (if diagnostic.loop-carried?
                 (tc-rich-error-one-secondary
                   primary
@@ -170978,6 +170989,8 @@
               (ResultTcUnit.Err
                 (tc-selected-expansion-framed
                   core.source.expansion
+                  (ownership.ownership-path-from-invocation-id?
+                    core.source.path.id)
                   (tc-rich-error-one-secondary
                     (tc-selected-source-span (& core.source))
                     (&
@@ -171000,6 +171013,8 @@
             (ResultTcUnit.Err
               (tc-selected-expansion-framed
                 core.source.expansion
+                (ownership.ownership-path-from-invocation-id?
+                  core.source.path.id)
                 (tc-rich-error-one-secondary
                   (tc-selected-source-span (& core.source))
                   (&
@@ -171025,6 +171040,8 @@
             (ResultTcUnit.Err
               (tc-selected-expansion-framed
                 core.source.expansion
+                (ownership.ownership-path-from-invocation-id?
+                  core.source.path.id)
                 (tc-rich-error-one-secondary
                   (tc-selected-source-span (& core.source))
                   (& (tc-invalidate-call-passed-message))
@@ -171038,6 +171055,8 @@
             (ResultTcUnit.Err
               (tc-selected-expansion-framed
                 core.source.expansion
+                (ownership.ownership-path-from-invocation-id?
+                  core.source.path.id)
                 (tc-rich-error-with-help
                   (tc-selected-source-span (& core.source))
                   (str_cat.str-cat
@@ -171056,6 +171075,7 @@
           (ResultTcUnit.Err
             (tc-selected-expansion-framed
               core.source.expansion
+              (ownership.ownership-path-from-invocation-id? core.source.path.id)
               (if (or (= diagnostic.access 5) (= diagnostic.access 7))
                 (tc-rich-error-one-secondary
                   (tc-selected-source-span (& core.source))
@@ -171196,6 +171216,7 @@
   (ResultTcUnit.Err
     (tc-selected-expansion-framed
       diagnostic.source.expansion
+      (ownership.ownership-path-from-invocation-id? diagnostic.source.path.id)
       (tc-rich-error-with-help
         (tc-selected-source-span (& diagnostic.source))
         (tc-safe-invalidation-cleanup-owner-text
@@ -171240,6 +171261,7 @@
       (ResultTcUnit.Err
         (tc-selected-expansion-framed
           move.move.expansion
+          (ownership.ownership-path-from-invocation-id? move.move.path.id)
           (tc-rich-error-two-secondaries
             (tc-selected-source-span (& move.move))
             (&
@@ -171267,6 +171289,8 @@
       (ResultTcUnit.Err
         (tc-selected-expansion-framed
           diagnostic.source.expansion
+          (ownership.ownership-path-from-invocation-id?
+            diagnostic.source.path.id)
           (tc-rich-error-with-help
             (tc-selected-source-span (& diagnostic.source))
             (tc-selected-with-owner-moved-message name diagnostic.status false)
