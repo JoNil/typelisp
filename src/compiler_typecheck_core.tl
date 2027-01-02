@@ -3802,10 +3802,20 @@
 (define tc-macro-checked-arg-kind-type : i64
   1)
 
+(define (tc-context-macro-call-sites-or-null [ctx : TcContext]) : TcMacroCallSiteState
+  (let
+    [job : TcJobState (tc-context-job-state ctx)]
+    (if (= job.address 0)
+      (TcMacroCallSiteState 0)
+      (tc-job-state-macro-call-sites job))))
+
 (define (tc-macro-call-site-checked-arg-range-index
   [state : TcMacroCallSiteState]
   [expansion-id : i64]) : i64
-  (if (or (< expansion-id 0) (not (tc-macro-call-site-state-enabled? state)))
+  (if (or
+    (= state.address 0)
+    (< expansion-id 0)
+    (not (tc-macro-call-site-state-enabled? state)))
     -1
     (let
       [data : TcMacroCallSiteStateData (tc-macro-call-site-state-data state)]
@@ -3820,7 +3830,7 @@
 (define (tc-macro-call-site-checked-arg-range-len
   [state : TcMacroCallSiteState]
   [range-index : i64]) : i64
-  (if (< range-index 0)
+  (if (or (= state.address 0) (< range-index 0))
     0
     (let
       [data : TcMacroCallSiteStateData (tc-macro-call-site-state-data state)]
@@ -3833,7 +3843,7 @@
   [state : TcMacroCallSiteState]
   [range-index : i64]
   [offset : i64]) : i64
-  (if (or (< range-index 0) (< offset 0))
+  (if (or (= state.address 0) (< range-index 0) (< offset 0))
     -1
     (let
       [data : TcMacroCallSiteStateData (tc-macro-call-site-state-data state)]
@@ -3853,7 +3863,7 @@
   [state : TcMacroCallSiteState]
   [range-index : i64]
   [offset : i64]) : i64
-  (if (or (< range-index 0) (< offset 0))
+  (if (or (= state.address 0) (< range-index 0) (< offset 0))
     tc-macro-checked-arg-kind-expr
     (let
       [data : TcMacroCallSiteStateData (tc-macro-call-site-state-data state)]
@@ -3875,6 +3885,7 @@
   [new-id : i64]) : unit
   (when
     (or
+      (= state.address 0)
       (< old-id 0)
       (< new-id 0)
       (= old-id new-id)
@@ -3901,7 +3912,7 @@
   [old-id : i64]
   [new-id : i64]) : unit
   (tc-macro-call-site-alias-checked-args-for-state!
-    (tc-job-state-macro-call-sites (tc-context-job-state ctx))
+    (tc-context-macro-call-sites-or-null ctx)
     old-id
     new-id))
 
@@ -141847,8 +141858,7 @@
             [inner : i64 inner-box]
             [macro-name-sym : i64 depth]
             [sites : TcMacroCallSiteState
-              (tc-job-state-macro-call-sites
-                (tc-context-job-state macro-name.use-context))]
+              (tc-context-macro-call-sites-or-null macro-name.use-context)]
             [pending? : bool false]
             [rebuilt
               (macro-hygiene-settle-marker
@@ -150177,10 +150187,10 @@
   [params : (& params ast.AstMacroParamList)]
   [expanded-args : (& expanded-args ast.AstExprList)]) : unit
   (let
-    [state : TcMacroCallSiteState
-      (tc-job-state-macro-call-sites (tc-context-job-state ctx))]
+    [state : TcMacroCallSiteState (tc-context-macro-call-sites-or-null ctx)]
     (when
       (or
+        (= state.address 0)
         (< expansion-id 0)
         (= expanded-args.len 0)
         (not (tc-macro-call-site-state-enabled? state)))
@@ -150348,10 +150358,11 @@
     [_restore : unit
       (tc-macro-walk-set! state macro-expression-operand-depth operand-depth)]
     [expanded-args (try expanded-result)]
-    (when
-      (tc-macro-call-site-state-enabled?
-        (tc-job-state-macro-call-sites (tc-context-job-state ctx)))
-      (set! (deref out-expanded-args) expanded-args))
+    (let
+      [sites : TcMacroCallSiteState (tc-context-macro-call-sites-or-null ctx)]
+      (when
+        (and (!= sites.address 0) (tc-macro-call-site-state-enabled? sites))
+        (set! (deref out-expanded-args) expanded-args)))
     (when
       (macro-expr-list-fetched?
         (tc-context-pools-ref (& ctx))
