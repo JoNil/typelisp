@@ -543,8 +543,8 @@
               (string.copy (& copy)))
             0)]
         (test.assert-true
-          (or replaced (cfg windows true false))
-          "Linux admits a path replacement")
+          (= replaced (cfg windows false true))
+          "Windows refuses path replacement while sealed; Linux admits it")
         (let
           [result : probe.ProbeResult
             (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
@@ -580,8 +580,8 @@
       (let
         [renamed : bool (= (fs.rename-status (& dir) (& moved)) 0)]
         (test.assert-true
-          (or renamed (cfg windows true false))
-          "Linux admits an ancestor rename")
+          (= renamed (cfg windows false true))
+          "Windows refuses ancestor rename while sealed; Linux admits it")
         (let
           [result : probe.ProbeResult
             (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
