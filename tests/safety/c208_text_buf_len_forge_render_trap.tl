@@ -1,5 +1,6 @@
 ;; #10883: a TextBuf length smaller than its chunks' text traps in `render`
 ;; before any byte is written before the rendered buffer.
+(import stdlib.string)
 (import stdlib.text_buf)
 
 (define (main) : i64

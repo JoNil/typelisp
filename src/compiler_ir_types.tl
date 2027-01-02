@@ -426,8 +426,8 @@
           (-= pos prefix-len)
           (while (<= (+ i 8) prefix-len)
             (ptr-write!
-              (ptr-cast (ptr-offset dst (+ pos i)) : (MutPtr u64))
-              (ptr-read (ptr-cast (ptr-offset src i) : (Ptr u64))))
+              (ptr-cast (ptr-offset dst (+ pos i)) : (MutPtr (Array u8 8)))
+              (ptr-read (ptr-cast (ptr-offset src i) : (Ptr (Array u8 8)))))
             (+= i 8))
           (while (< i prefix-len)
             (ptr-write!

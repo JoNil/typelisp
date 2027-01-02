@@ -337,6 +337,20 @@ sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 sh mkdir -p "{{dir}}/bin"
 exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
+file ge-run
+set -u
+root=$1
+expect=$2
+shift 2
+dump_server_log() {
+    if [ -f "$root/server.log" ]; then
+        echo "--- server.log ---" >&2
+        cat "$root/server.log" >&2 || true
+    fi
+}
+trap 'st=$?; [ "$st" -eq "$expect" ] || dump_server_log; exit "$st"' EXIT
+"$@"
+end-file
 file -x {{project}}/typelisp.pkg
 (package (name "events") (version "0.1.0") (kind bin)
   (dependencies (remote "https://github.com/a/b?t=url-secret#rev={{rev}}")))
@@ -347,9 +361,10 @@ file {{project}}/src/main.tl
 end-file
 step failed-fetch
 sh mkdir -p "{{dir}}/down/typelisp" && printf '{"version":1,"github-refs-origin":"http://127.0.0.1:1"}\n' > "{{dir}}/down/typelisp/config.json"
-exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 TYPELISP_TEST_GIT_SECRET=1 XDG_CONFIG_HOME="{{native-dir}}/down" APPDATA="{{native-dir}}/down" "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
+exec sh "{{dir}}/ge-run" "{{dir}}" 1 env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 TYPELISP_TEST_GIT_SECRET=1 XDG_CONFIG_HOME="{{native-dir}}/down" APPDATA="{{native-dir}}/down" "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
 exit 1
-sh jq -es 'map(if .kind == "git-acquisition" then .phase else .kind end) == ["git-cache","cleanup","terminal","command-error","command-status"] and .[0].outcome == "miss" and .[1].outcome == "complete" and .[2].outcome == "failed" and .[2].reason == "connect" and (.[3].message | contains("could not connect to the remote")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+exec sh "{{dir}}/ge-run" "{{dir}}" 0 jq -es 'map(if .kind == "git-acquisition" then .phase else .kind end) == ["git-cache","cleanup","terminal","command-error","command-status"] and .[0].outcome == "miss" and .[1].outcome == "complete" and .[2].outcome == "failed" and .[2].reason == "connect" and (.[3].message | contains("could not connect to the remote")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+exit 0
 in file {{dir}}/events
 not-contains url-secret
 not-contains 127.0.0.1
@@ -357,28 +372,32 @@ test ! -e "{{dir}}/git.log"
 test ! -e "{{project}}/typelisp.lock"
 step truncated-pack
 sh echo 300 > "{{dir}}/fetch-limit"
-exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
+exec sh "{{dir}}/ge-run" "{{dir}}" 1 env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
 exit 1
 sh rm "{{dir}}/fetch-limit"
-sh jq -es 'map(if .kind == "git-acquisition" then .phase else .kind end) == ["git-cache","resolve","negotiate","cleanup","terminal","command-error","command-status"] and .[3].outcome == "complete" and .[4].outcome == "failed" and .[4].reason == "protocol" and (.[5].message | contains("returned an invalid pack")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+exec sh "{{dir}}/ge-run" "{{dir}}" 0 jq -es 'map(if .kind == "git-acquisition" then .phase else .kind end) == ["git-cache","resolve","negotiate","cleanup","terminal","command-error","command-status"] and .[3].outcome == "complete" and .[4].outcome == "failed" and .[4].reason == "protocol" and (.[5].message | contains("returned an invalid pack")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+exit 0
 in file {{dir}}/events
 not-contains url-secret
 test ! -e "{{dir}}/git.log"
 test ! -e "{{project}}/typelisp.lock"
 step failed-lock-publication
 sh . "{{root}}/scripts/lib-package-lock-test-wait.sh" && CCV_lock_compiler=$(package_lock_controls_compiler "{{root}}" "{{compiler}}")
-exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace "{{lock_compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
+exec sh "{{dir}}/ge-run" "{{dir}}" 1 env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace "{{lock_compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
 exit 1
-sh jq -es 'map(if .kind == "git-acquisition" then .phase else .kind end) == ["git-cache","resolve","negotiate","pack-received","pack-verified","commit-verified","plan","materialize","inventory","admission","publication","git-cache","cleanup","terminal","package-lock","diagnostic","command-status"] and .[-6].outcome == "published" and .[-5].outcome == "complete" and .[-4].outcome == "success" and .[-3].outcome == "failed" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+exec sh "{{dir}}/ge-run" "{{dir}}" 0 jq -es 'map(if .kind == "git-acquisition" then .phase else .kind end) == ["git-cache","resolve","negotiate","pack-received","pack-verified","commit-verified","plan","materialize","inventory","admission","publication","git-cache","cleanup","terminal","package-lock","diagnostic","command-status"] and .[-6].outcome == "published" and .[-5].outcome == "complete" and .[-4].outcome == "success" and .[-3].outcome == "failed" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+exit 0
 in file {{dir}}/events
 not-contains url-secret
 test ! -e "{{project}}/typelisp.lock"
 step cached-publication
 # Shipping compiler ignores internal lock fault env vars and publishes the lock.
-exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
+exec sh "{{dir}}/ge-run" "{{dir}}" 0 env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
 exit 0
-sh jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "git-cache" or .kind == "package-lock") | [.kind,.outcome]] == [["git-cache","hit"],["package-lock","published"]]) and ([.[] | select(.kind == "artifact" and .package == "pin_dep")] | length > 0 and all(.[]; .path | contains("<redacted-remote>"))) and ([.[] | select(.kind == "artifact") | [.package,.path,.artifact_kind]] | length == (unique | length)) and ([.[] | select(.kind == "command-status")] == [{"schema_version":1,"kind":"command-status","command":"build","exit_code":0}]) and .[-1].kind == "command-status"' "{{dir}}/events" >/dev/null
-sh jq -e -s 'any(.[]; .kind == "doctest-result" and .passed and (.path | contains("<redacted-remote>")) and (.virtual_path | contains("<redacted-remote>")))' "{{dir}}/events" >/dev/null
+exec sh "{{dir}}/ge-run" "{{dir}}" 0 jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "git-cache" or .kind == "package-lock") | [.kind,.outcome]] == [["git-cache","hit"],["package-lock","published"]]) and ([.[] | select(.kind == "artifact" and .package == "pin_dep")] | length > 0 and all(.[]; .path | contains("<redacted-remote>"))) and ([.[] | select(.kind == "artifact") | [.package,.path,.artifact_kind]] | length == (unique | length)) and ([.[] | select(.kind == "command-status")] == [{"schema_version":1,"kind":"command-status","command":"build","exit_code":0}]) and .[-1].kind == "command-status"' "{{dir}}/events" >/dev/null
+exit 0
+exec sh "{{dir}}/ge-run" "{{dir}}" 0 jq -e -s 'any(.[]; .kind == "doctest-result" and .passed and (.path | contains("<redacted-remote>")) and (.virtual_path | contains("<redacted-remote>")))' "{{dir}}/events" >/dev/null
+exit 0
 in file {{dir}}/events
 not-contains url-secret
 test ! -e "{{dir}}/git-offline.log"
@@ -387,15 +406,25 @@ test -f "{{project}}/typelisp.lock"
 # The original query never reaches the server, lock or cache key/metadata.
 sh CCV_clean_slot=$(printf 'https://github.com/a/b.git#%s' "{{rev}}" | sha256sum | cut -d ' ' -f1)
 sh CCV_clean_metadata="{{project}}/target/typelisp/cache/packages/v2/git/{{clean_slot}}/typelisp-cache-entry.txt"
-sh grep -Fxq 'url=https://github.com/a/b.git' "{{clean_metadata}}" && grep -Fq '(url "https://github.com/a/b.git")' "{{project}}/typelisp.lock"
-sh ! grep -Fq 'url-secret' "{{dir}}/requests" "{{clean_metadata}}" "{{project}}/typelisp.lock"
-sh grep -q '^FETCH POST /a/b.git/git-upload-pack ' "{{dir}}/requests"
+exec sh "{{dir}}/ge-run" "{{dir}}" 0 sh -c 'grep -Fxq "$1" "$2" && grep -Fq "$3" "$4"' fixture 'url=https://github.com/a/b.git' "{{clean_metadata}}" '(url "https://github.com/a/b.git")' "{{project}}/typelisp.lock"
+exit 0
+exec sh "{{dir}}/ge-run" "{{dir}}" 0 sh -c '! grep -Fq "$1" "$2" "$3" "$4"' fixture 'url-secret' "{{dir}}/requests" "{{clean_metadata}}" "{{project}}/typelisp.lock"
+exit 0
+exec sh "{{dir}}/ge-run" "{{dir}}" 0 sh -c 'grep -q "$1" "$2"' fixture '^FETCH POST /a/b.git/git-upload-pack ' "{{dir}}/requests"
+exit 0
 
 step offline-canonical-remote
 file replay
 set -eu
-compiler=$1 project=$2 rev=$3 slot=$4
+compiler=$1 project=$2 rev=$3 slot=$4 root=$5
 cp "$project/typelisp.lock" "$5/saved.lock"
+dump_server_log() {
+    if [ -f "$root/server.log" ]; then
+        echo "--- server.log ---" >&2
+        cat "$root/server.log" >&2 || true
+    fi
+}
+trap 'st=$?; [ "$st" -eq 0 ] || dump_server_log' EXIT
 for suffix in '' .git '.git?t=private-query'; do
     printf '(package (name "events") (version "0.1.0") (kind bin)\n  (dependencies (remote "https://github.com/a/b%s#rev=%s")))\n' "$suffix" "$rev" > "$project/typelisp.pkg"
     "$compiler" build --manifest-path "$project/typelisp.pkg" --offline --target "$6" --opt-level 0 --message-format json > "$5/offline" 2> "$5/offline.log"
@@ -428,10 +457,11 @@ end-file
 file auth/src/main.tl
 (define (main) : i64 0)
 end-file
-exec "{{compiler}}" build --message-format json --manifest-path "{{dir}}/auth/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
+exec sh "{{dir}}/ge-run" "{{dir}}" 1 "{{compiler}}" build --message-format json --manifest-path "{{dir}}/auth/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
 exit 1
 stderr empty
-sh jq -e -s 'map(.kind) == ["diagnostic","command-status"] and .[0].code == "E0401" and (.[0].primary.path | contains("<redacted-remote>")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+exec sh "{{dir}}/ge-run" "{{dir}}" 0 jq -e -s 'map(.kind) == ["diagnostic","command-status"] and .[0].code == "E0401" and (.[0].primary.path | contains("<redacted-remote>")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+exit 0
 in file {{dir}}/events
 not-contains authority-secret
 step rejected-credentialed-url-human
@@ -439,8 +469,10 @@ run build --manifest-path "{{dir}}/auth/typelisp.pkg" --target {{host-target}} -
 exit 1
 stdout empty
 stderr match ^dependency .*: invalid package manifest: error\[E0401\]:
-sh native_kill "{{server}}"
-sh ! grep -q UNEXPECTED "{{dir}}/requests"
+exec sh "{{dir}}/ge-run" "{{dir}}" 0 sh -c '. "$1/scripts/lib-native-kill.sh"; native_kill "$2"' fixture "{{root}}" "{{server}}"
+exit 0
+exec sh "{{dir}}/ge-run" "{{dir}}" 0 sh -c '! grep -q UNEXPECTED "$1"' fixture "{{dir}}/requests"
+exit 0
 
 # String-source admission and unchanged source-form controls, Refs #8191.
 

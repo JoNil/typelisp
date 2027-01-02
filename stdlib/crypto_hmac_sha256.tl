@@ -520,7 +520,7 @@
       [(HmacSha256Ok) (HmacSha256TagOk (HmacSha256Tag octets))]
       [(HmacSha256Err error)
         (unsafe
-          (secret.wipe-words! (ptr-cast (ptr-addr-of octets) : (MutPtr u64)) 4))
+          (secret.wipe-bytes! (ptr-cast (ptr-addr-of octets) : (MutPtr u8)) 32))
         (HmacSha256TagErr error)])))
 
 ;: Write directly into a cleanup-owned exact-32 secret, never a public tag.

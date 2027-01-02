@@ -1404,6 +1404,179 @@ step safe-run-o2-source
 run run --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
 exit 42
 
+# A loop leaves items whose cleanup hands arena content to a function value. The
+# library asks the same question whether the loop's function comes before or far
+# after its caller, and none when the items hold no arena content.
+case loop-leftover-cleanup-order
+each caller-first callee-first
+file -x worker/typelisp.pkg
+(package (name "worker") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (cfg "{{each}}"))
+end-file
+file worker/src/lib.tl
+(module worker.src.lib)
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(define (quiet [_text : String]) : unit unit)
+(define hook : (-> String unit) quiet)
+(define (close-text [text : String]) : unit (hook text))
+(defstruct Boxed (:cleanup drop-boxed) (text String (:cleanup close-text)))
+(define (make-arr [text : String]) : (Array Boxed 2)
+  (array (Boxed "ok") (Boxed text)))
+(define (fill [a : (& arena.Arena)]) : String
+  (in-arena (deref a) (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (stop) : never (while true unit) (stop))
+(cfg
+  callee-first
+  (define (drain [text : String]) : unit
+    (for [_b (make-arr text)] [_i (iterator.range 0 0)] (stop))))
+(cfg
+  caller-first
+  (define (work) : unit
+    (let [a (arena.make)]
+      (let [s (fill (& a))] (drain s))
+      (arena.destroy-safe! a))))
+(define (far-0) : unit unit)  (define (far-1) : unit unit)  (define (far-2) : unit unit)
+(define (far-3) : unit unit)  (define (far-4) : unit unit)  (define (far-5) : unit unit)
+(define (far-6) : unit unit)  (define (far-7) : unit unit)  (define (far-8) : unit unit)
+(define (far-9) : unit unit)  (define (far-10) : unit unit)  (define (far-11) : unit unit)
+(define (far-12) : unit unit)  (define (far-13) : unit unit)  (define (far-14) : unit unit)
+(define (far-15) : unit unit)  (define (far-16) : unit unit)  (define (far-17) : unit unit)
+(define (far-18) : unit unit)  (define (far-19) : unit unit)  (define (far-20) : unit unit)
+(define (far-21) : unit unit)  (define (far-22) : unit unit)  (define (far-23) : unit unit)
+(define (far-24) : unit unit)  (define (far-25) : unit unit)  (define (far-26) : unit unit)
+(define (far-27) : unit unit)  (define (far-28) : unit unit)  (define (far-29) : unit unit)
+(define (far-30) : unit unit)  (define (far-31) : unit unit)  (define (far-32) : unit unit)
+(define (far-33) : unit unit)  (define (far-34) : unit unit)  (define (far-35) : unit unit)
+(define (far-36) : unit unit)  (define (far-37) : unit unit)  (define (far-38) : unit unit)
+(define (far-39) : unit unit)  (define (far-40) : unit unit)  (define (far-41) : unit unit)
+(define (far-42) : unit unit)  (define (far-43) : unit unit)  (define (far-44) : unit unit)
+(define (far-45) : unit unit)  (define (far-46) : unit unit)  (define (far-47) : unit unit)
+(define (far-48) : unit unit)  (define (far-49) : unit unit)  (define (far-50) : unit unit)
+(define (far-51) : unit unit)  (define (far-52) : unit unit)  (define (far-53) : unit unit)
+(define (far-54) : unit unit)  (define (far-55) : unit unit)  (define (far-56) : unit unit)
+(define (far-57) : unit unit)  (define (far-58) : unit unit)  (define (far-59) : unit unit)
+(define (far-60) : unit unit)  (define (far-61) : unit unit)  (define (far-62) : unit unit)
+(define (far-63) : unit unit)  (define (far-64) : unit unit)  (define (far-65) : unit unit)
+(cfg
+  caller-first
+  (define (drain [text : String]) : unit
+    (for [_b (make-arr text)] [_i (iterator.range 0 0)] (stop))))
+(cfg
+  callee-first
+  (define (work) : unit
+    (let [a (arena.make)]
+      (let [s (fill (& a))] (drain s))
+      (arena.destroy-safe! a))))
+end-file
+file -x safe_worker/typelisp.pkg
+(package (name "safe_worker") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (cfg "{{each}}"))
+end-file
+file safe_worker/src/lib.tl
+(module safe_worker.src.lib)
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(define (quiet [_text : String]) : unit unit)
+(define hook : (-> String unit) quiet)
+(define (close-text [text : String]) : unit (hook text))
+(defstruct Boxed (:cleanup drop-boxed) (text String (:cleanup close-text)))
+(define (make-arr [text : String]) : (Array Boxed 2)
+  (array (Boxed "ok") (Boxed text)))
+(define (fill [a : (& arena.Arena)]) : String
+  (in-arena (deref a) (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (stop) : never (while true unit) (stop))
+(cfg
+  callee-first
+  (define (drain [text : String]) : unit
+    (for [_b (make-arr text)] [_i (iterator.range 0 0)] (stop))))
+(cfg
+  caller-first
+  (define (work) : unit
+    (let [a (arena.make)]
+      (let [_s (fill (& a))] (drain "done"))
+      (arena.destroy-safe! a))))
+(define (far-0) : unit unit)  (define (far-1) : unit unit)  (define (far-2) : unit unit)
+(define (far-3) : unit unit)  (define (far-4) : unit unit)  (define (far-5) : unit unit)
+(define (far-6) : unit unit)  (define (far-7) : unit unit)  (define (far-8) : unit unit)
+(define (far-9) : unit unit)  (define (far-10) : unit unit)  (define (far-11) : unit unit)
+(define (far-12) : unit unit)  (define (far-13) : unit unit)  (define (far-14) : unit unit)
+(define (far-15) : unit unit)  (define (far-16) : unit unit)  (define (far-17) : unit unit)
+(define (far-18) : unit unit)  (define (far-19) : unit unit)  (define (far-20) : unit unit)
+(define (far-21) : unit unit)  (define (far-22) : unit unit)  (define (far-23) : unit unit)
+(define (far-24) : unit unit)  (define (far-25) : unit unit)  (define (far-26) : unit unit)
+(define (far-27) : unit unit)  (define (far-28) : unit unit)  (define (far-29) : unit unit)
+(define (far-30) : unit unit)  (define (far-31) : unit unit)  (define (far-32) : unit unit)
+(define (far-33) : unit unit)  (define (far-34) : unit unit)  (define (far-35) : unit unit)
+(define (far-36) : unit unit)  (define (far-37) : unit unit)  (define (far-38) : unit unit)
+(define (far-39) : unit unit)  (define (far-40) : unit unit)  (define (far-41) : unit unit)
+(define (far-42) : unit unit)  (define (far-43) : unit unit)  (define (far-44) : unit unit)
+(define (far-45) : unit unit)  (define (far-46) : unit unit)  (define (far-47) : unit unit)
+(define (far-48) : unit unit)  (define (far-49) : unit unit)  (define (far-50) : unit unit)
+(define (far-51) : unit unit)  (define (far-52) : unit unit)  (define (far-53) : unit unit)
+(define (far-54) : unit unit)  (define (far-55) : unit unit)  (define (far-56) : unit unit)
+(define (far-57) : unit unit)  (define (far-58) : unit unit)  (define (far-59) : unit unit)
+(define (far-60) : unit unit)  (define (far-61) : unit unit)  (define (far-62) : unit unit)
+(define (far-63) : unit unit)  (define (far-64) : unit unit)  (define (far-65) : unit unit)
+(cfg
+  caller-first
+  (define (drain [text : String]) : unit
+    (for [_b (make-arr text)] [_i (iterator.range 0 0)] (stop))))
+(cfg
+  callee-first
+  (define (work) : unit
+    (let [a (arena.make)]
+      (let [_s (fill (& a))] (drain "done"))
+      (arena.destroy-safe! a))))
+end-file
+file keeper/typelisp.pkg
+(package (name "keeper") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file keeper/src/lib.tl
+(module keeper.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(define home : arena.Arena (arena.current))
+(define saved : String "")
+(define (keep [_text : String]) : unit
+  (set! saved (in-arena home (string.append "aaaaaaaa" "bbbbbbbb"))))
+(define kept : (-> String unit) keep)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (worker "../worker") (keeper "../keeper")))
+end-file
+file app/src/main.tl
+(import worker.src.lib as worker)
+(import keeper.src.lib as keeper)
+(define (main) : i64 (worker.work) (keeper.keep "x") 42)
+end-file
+file safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (safe_worker "../safe_worker") (keeper "../keeper")))
+end-file
+file safe/src/main.tl
+(import safe_worker.src.lib as worker)
+(import keeper.src.lib as keeper)
+(define (main) : i64 (worker.work) (keeper.keep "x") 42)
+end-file
+step check-prebuilt
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step safe-run-prebuilt
+run run --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}}
+exit 42
+step check-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step safe-run-source
+run run --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 42
+
 # Direct and mutual recursion passing arena content into a parameter that
 # reaches a callback must flush `.tli` assumptions on both routes; a recursive
 # control that passes no arena content must be accepted.

@@ -1,0 +1,64 @@
+# Regressions for canonical module paths in crypto/SSH macro expansions (#12954):
+# ssh_key_login docs example without importing stdlib.ssh_client, and
+# crypto_p256_secret.private-scalar inside a generated module without `as secret`.
+do none
+target -
+opt 0 2
+each prebuilt source
+
+case ssh-key-login-without-ssh-client-import
+file ssh_key_login_doc.tl
+(import stdlib.io)
+(import stdlib.ssh_key_login as key_login)
+(import (key_login.login
+  stdlib.ssh_private_key
+  (adapter.Context r)
+  adapter.enumerate!
+  adapter.sign!
+  adapter.close!
+  example.ed25519) as keys)
+
+(define (main) : i64
+  (io.println "ok-ssh-key-login")
+  0)
+end-file
+sh if [ "{{each}}" = source ]; then CCV_route=--no-prebuilt-stdlib; else CCV_route=; fi
+exec "{{compiler}}" build --opt-level {{opt}} {{route}} --stdlib-root "{{root}}/stdlib" "{{dir}}/ssh_key_login_doc.tl" -o "{{dir}}/ssh_key_login_doc{{exe}}"
+exit 0
+exec "{{dir}}/ssh_key_login_doc{{exe}}"
+exit 0
+stdout contains ok-ssh-key-login
+
+case crypto-p256-secret-macro-in-generated-module
+file p256_gen.tl
+(import stdlib.comptime)
+(import stdlib.io)
+
+(defmacro (gen-mod) : Module
+  `(begin
+    (module example.p256_macro_hygiene)
+    (import stdlib.crypto_p256_secret as curve)
+    (import stdlib.crypto_secret as cs)
+    (define (run) : i64
+      (let
+        [raw (cs.fixed-zero (cs.Secret32))]
+        (curve.close-scalar-result (curve.private-scalar raw))
+        0))))
+
+(import (gen-mod) as m)
+
+(define (main) : i64
+  (let
+    [rc (m.run)]
+    (if (= rc 0)
+      (begin
+        (io.println "ok-p256-macro")
+        0)
+      1)))
+end-file
+sh if [ "{{each}}" = source ]; then CCV_route=--no-prebuilt-stdlib; else CCV_route=; fi
+exec "{{compiler}}" build --opt-level {{opt}} {{route}} --stdlib-root "{{root}}/stdlib" "{{dir}}/p256_gen.tl" -o "{{dir}}/p256_gen{{exe}}"
+exit 0
+exec "{{dir}}/p256_gen{{exe}}"
+exit 0
+stdout contains ok-p256-macro

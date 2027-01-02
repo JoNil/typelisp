@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-with-global-fn-cleanup	4	all	stage2 with global function variable cleanup	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/with-global-fn-cleanup.cases	linux-1	windows-2	compiler,stdlib,corpus	Checks that a with cleanup naming an imported or same-module top-level function variable, mutable global function variable, or capturing closure snapshots and dispatches indirectly across O0-Os on prebuilt and source stdlib routes (#12937).
