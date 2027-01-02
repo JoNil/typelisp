@@ -23025,11 +23025,13 @@
         pattern
         resolved)]))
 
-;; Owned patterns load each part; patterns matched through a shared reference
-;; copy Copy parts and borrow the remaining parts with the scrutinee lifetime.
+;; Owned patterns load each part; patterns matched through a shared or mutable
+;; reference copy Copy parts and borrow non-Copy parts with the scrutinee
+;; lifetime.
 (defenum LowerBindMode
   (Owned)
-  (Borrowed i64))
+  (Borrowed i64)
+  (MutBorrowed i64))
 
 ;; An owned payload's value: read out of a register-group scrutinee, or loaded
 ;; from memory.
@@ -23086,7 +23088,29 @@
             ctx
             borrow-lifetime
             (deref (& resolved)))]
-        (lower-borrowed-binding-expr ctx state base offset resolved bound-ty))]))
+        (lower-borrowed-binding-expr ctx state base offset resolved bound-ty))]
+    [(LowerBindMode.MutBorrowed borrow-lifetime)
+      (if (tc_core.tc-type-copyable-ref? ctx (& resolved))
+        (let
+          [stripped : ast.AstType
+            (lower-resolve-strip-region-borrowed ctx (& resolved))]
+          (match (try
+            (lower-copy-inline-value-at-offset
+              ctx
+              state
+              base
+              offset
+              (& stripped)))
+            [(LowerExpr.Expr copy-state value _)
+              (ResultLowerExpr.Ok (LowerExpr.Expr copy-state value resolved))]))
+        (let
+          [bound-ty : ast.AstType
+            (ast.ast-ty-mut-ref
+              borrow-lifetime
+              (& (tc_core.tc-type-without-regions resolved)))]
+          (match (lower-gep-byte state (& base) offset)
+            [(LowerExpr.Expr ptr-state ptr _)
+              (ResultLowerExpr.Ok (LowerExpr.Expr ptr-state ptr bound-ty))])))]))
 
 ;; A payload name binding. Through a shared reference, a scalar part whose
 ;; every read in the arm comes before anything that could write memory is a
@@ -23515,7 +23539,7 @@
         offset
         resolved
         scrut-reg-group?)]
-    [(Borrowed _) (lower-gep-byte state base offset)]))
+    [(or (Borrowed _) (MutBorrowed _)) (lower-gep-byte state base offset)]))
 
 (defstruct LowerPayloadContext
   (mode CompilerLowerMode)
@@ -23749,7 +23773,7 @@
                   [owned? : bool
                     (match bind-mode
                       [(Owned) true]
-                      [(Borrowed _) false])]
+                      [(or (Borrowed _) (MutBorrowed _)) false])]
                   (cond
                     [(and owned? (lower-box-pattern-name? nested-name))
                       (lower-bind-box-payload
@@ -24202,7 +24226,8 @@
 (define (lower-bind-payload-name-failure [bind-mode : LowerBindMode]) : String
   (match bind-mode
     [(Owned) "lower: internal enum payload load failed"]
-    [(Borrowed _) "lower: internal borrowed enum payload reference failed"]))
+    [(or (Borrowed _) (MutBorrowed _))
+      "lower: internal borrowed enum payload reference failed"]))
 
 (define (lower-borrowed-payload-ref-expr
   [ctx : tc_core.TcContext]
@@ -24318,7 +24343,7 @@
 (define (lower-bind-match-variant-payloads
   [scope : LowerExprScope]
   [state : LowerState]
-  [borrow-lifetime : tc_core.TcMaybeNameId]
+  [bind-mode : LowerBindMode]
   [base : ir.CompilerIrValue]
   [patterns : ast.AstPatternList]
   [types : (& ast.AstTypeList)]
@@ -24333,8 +24358,8 @@
   [scrut-reg-group? : bool]
   ;; The arm body, the scope of the bindings (`lower-bind-payload-name`).
   [body-id : i64]) : ResultLowerEnv
-  (match borrow-lifetime
-    [(No)
+  (match bind-mode
+    [(LowerBindMode.Owned)
       (lower-bind-variant-payloads
         scope
         state
@@ -24351,7 +24376,7 @@
         enum-name
         variant-name
         (LowerPayloadPosition index cursor))]
-    [(Some lifetime)
+    [(LowerBindMode.Borrowed lifetime)
       ;; A borrowed scrutinee is always memory-backed (matched behind a pointer),
       ;; never a 2-word register-group value, so the register-group path does not
       ;; apply here.
@@ -24364,6 +24389,32 @@
               scope
               state
               (Borrowed lifetime)
+              (& base)
+              patterns
+              types
+              (LowerPayloadContext
+                mode
+                enum-id
+                variant-name-id
+                fail-label
+                false)
+              enum-name
+              variant-name
+              (LowerPayloadPosition index cursor))]
+          (lower-state-set-deferred-arm-body! state outer-arm-body)
+          bound))]
+    [(LowerBindMode.MutBorrowed lifetime)
+      ;; Disable deferred Copy bindings so Copy payloads are snapshotted before
+      ;; any arm mutation through sibling `&mut` payload bindings.
+      (let
+        [outer-arm-body : i64 (lower-state-deferred-arm-body state)]
+        (lower-state-set-deferred-arm-body! state -1)
+        (let
+          [bound : ResultLowerEnv
+            (lower-bind-variant-payloads
+              scope
+              state
+              (MutBorrowed lifetime)
               (& base)
               patterns
               types
@@ -71781,7 +71832,7 @@
                               merge-label
                               expr-ty
                               mode)
-                            (Some borrow-lifetime)
+                            (LowerBindMode.Borrowed borrow-lifetime)
                             resident)])]
                     ;; Tail arms use the shared argument-storage proof.
                     ;; References and views into frame slots retain calls.
@@ -71793,7 +71844,7 @@
                         (deref enum-ty)
                         arms
                         (LowerMatchCont.Tail ret-ty sret-var)
-                        (Some borrow-lifetime)
+                        (LowerBindMode.Borrowed borrow-lifetime)
                         resident)]))])])])))
 
 (define (lower-match
@@ -72383,7 +72434,8 @@
               struct-ty
               struct-name
               positional)]
-          [(LowerBindMode.Borrowed borrow-lifetime)
+          [(or (LowerBindMode.Borrowed borrow-lifetime)
+               (LowerBindMode.MutBorrowed borrow-lifetime))
             (lower-bind-borrowed-struct-pattern
               scope
               state
@@ -72440,7 +72492,7 @@
                     (lower-resolve-strip-region-borrowed scope.ctx (& elem-ty))))
                 (deref args-box))
               (Err (lower-err "lower: unsupported tuple element pattern"))))]
-        [(Borrowed borrow-lifetime)
+        [(or (Borrowed borrow-lifetime) (MutBorrowed borrow-lifetime))
           (if (lower-struct-pattern-for-type? scope.ctx (& elem-ty) name)
             (lower-bind-borrowed-struct-pattern
               scope
@@ -72466,7 +72518,8 @@
         (lower-err
           (match bind-mode
             [(Owned) "lower: unsupported tuple element pattern"]
-            [(Borrowed _) "lower: unsupported borrowed tuple element pattern"])))]))
+            [(or (Borrowed _) (MutBorrowed _))
+              "lower: unsupported borrowed tuple element pattern"])))]))
 
 (define (lower-bind-element-name
   [scope : LowerExprScope]
@@ -72481,7 +72534,9 @@
         scope.ctx
         (match bind-mode
           [(LowerBindMode.Owned) (LowerBindMode.Owned)]
-          [(LowerBindMode.Borrowed lifetime) (LowerBindMode.Borrowed lifetime)])
+          [(LowerBindMode.Borrowed lifetime) (LowerBindMode.Borrowed lifetime)]
+          [(LowerBindMode.MutBorrowed lifetime)
+            (LowerBindMode.MutBorrowed lifetime)])
         elem-ty)]
     [bound : LowerExpr
       (match (& value)
@@ -72500,7 +72555,7 @@
           (lower-err
             (match bind-mode
               [(Owned) "lower: internal tuple element pattern load failed"]
-              [(Borrowed _)
+              [(or (Borrowed _) (MutBorrowed _))
                 "lower: internal borrowed tuple element address failed"])))])))
 
 (define (lower-bind-element-access
@@ -72517,7 +72572,7 @@
   (when
     (and
       (match (& bind-mode)
-        [(LowerBindMode.Borrowed _) true]
+        [(or (LowerBindMode.Borrowed _) (LowerBindMode.MutBorrowed _)) true]
         [_ false])
       (= (lower-type-size ctx elem-ty) 0)
       (tc_core.tc-type-copyable? ctx (deref (& elem-ty))))
@@ -72534,7 +72589,7 @@
             (lower-gep-byte-typed state base offset elem-ty)]
           [else
             (lower-load-inline-value-at-offset ctx state base offset elem-ty)]))]
-    [(LowerBindMode.Borrowed _)
+    [(or (LowerBindMode.Borrowed _) (LowerBindMode.MutBorrowed _))
       (if (lower-name-pattern? pattern)
         (lower-borrowed-binding-expr
           ctx
@@ -72553,7 +72608,8 @@
   [elem-ty : ast.AstType]) : ast.AstType
   (match bind-mode
     [(LowerBindMode.Owned) elem-ty]
-    [(LowerBindMode.Borrowed borrow-lifetime)
+    [(or (LowerBindMode.Borrowed borrow-lifetime)
+         (LowerBindMode.MutBorrowed borrow-lifetime))
       (tc_core.tc-borrowed-binding-type ctx borrow-lifetime elem-ty)]))
 
 (define (lower-bind-indexed-pattern-at
@@ -73406,7 +73462,7 @@
     [scrutinee : LowerOrScrutinee
       (match (& first)
         [(ast.AstPattern.Literal _) (LowerOrScrutinee.Scalar)]
-        [_ (LowerOrScrutinee.Enum -1 (tc_core.TcMaybeNameId.No) false)])]
+        [_ (LowerOrScrutinee.Enum -1 (LowerBindMode.Owned) false)])]
     [names : tc_core.TcNameIdList
       (tc_core.tc-borrow-check-pattern-bound-names ctx (deref scrut-ty) first)]
     [count : i64 (tc_core.tc-name-id-list-len names)]
@@ -73476,7 +73532,7 @@
         scrut-ty
         arms
         cont
-        (No)
+        (LowerBindMode.Owned)
         (lower-state-view-match? state))]
     [(Ref borrow-lifetime referent-box)
       (let
@@ -73494,7 +73550,26 @@
               referent-ty
               arms
               cont
-              (Some borrow-lifetime)
+              (LowerBindMode.Borrowed borrow-lifetime)
+              true)]
+          [_ (lower-match-arms scope state scrut-var scrut-ty arms cont)]))]
+    [(MutRef borrow-lifetime referent-box)
+      (let
+        [referent-ty : ast.AstType
+          (tc_core.tc-type-strip-region
+            (tc_core.tc-resolve-type
+              scope.ctx
+              (tc_core.tc-context-type-get scope.ctx referent-box)))]
+        (match (& referent-ty)
+          [(or (Enum _) (EnumArgs _ _))
+            (lower-match-enum
+              scope
+              state
+              scrut-var
+              referent-ty
+              arms
+              cont
+              (LowerBindMode.MutBorrowed borrow-lifetime)
               true)]
           [_ (lower-match-arms scope state scrut-var scrut-ty arms cont)]))]
     [_ (lower-match-arms scope state scrut-var scrut-ty arms cont)]))
@@ -73852,7 +73927,7 @@
 ;; (with the payload binding mode and register-group layout of the enum match),
 ;; or by comparing literals or slice lengths for any other scrutinee.
 (defenum LowerOrScrutinee
-  (Enum i64 tc_core.TcMaybeNameId bool)
+  (Enum i64 LowerBindMode bool)
   (Scalar))
 
 ;; Whether an arm pattern lowers through `lower-match-or-arm`: an or-pattern,
@@ -73979,7 +74054,7 @@
 (defstruct LowerEnumMatchLayout
   (scrut-var i64)
   (tag-var i64)
-  (borrow-lifetime tc_core.TcMaybeNameId)
+  (bind-mode LowerBindMode)
   (scrut-reg-group? bool))
 
 (defstruct LowerOrFailure
@@ -74055,7 +74130,7 @@
               (lower-bind-match-variant-payloads
                 scope
                 bind-state
-                layout.borrow-lifetime
+                layout.bind-mode
                 (ir.CompilerIrValue.Var layout.scrut-var)
                 args
                 resolved-fields
@@ -74194,7 +74269,7 @@
   [edge : LowerOrFailure]
   [body-id : i64]) : ResultLowerEnv
   (match scrutinee
-    [(LowerOrScrutinee.Enum tag-var borrow-lifetime scrut-reg-group?)
+    [(LowerOrScrutinee.Enum tag-var bind-mode scrut-reg-group?)
       (match pattern
         [(ast.AstPattern.Wildcard)
           (ResultLowerEnv.Ok state scope.env scope.type-env)]
@@ -74202,11 +74277,7 @@
           (lower-or-variant-alternative-bind
             scope
             state
-            (LowerEnumMatchLayout
-              scrut-var
-              tag-var
-              borrow-lifetime
-              scrut-reg-group?)
+            (LowerEnumMatchLayout scrut-var tag-var bind-mode scrut-reg-group?)
             scrut-ty
             variant-name
             (ast.ast-pattern-list-new)
@@ -74216,11 +74287,7 @@
           (lower-or-variant-alternative-bind
             scope
             state
-            (LowerEnumMatchLayout
-              scrut-var
-              tag-var
-              borrow-lifetime
-              scrut-reg-group?)
+            (LowerEnumMatchLayout scrut-var tag-var bind-mode scrut-reg-group?)
             scrut-ty
             variant-name
             (deref args-box)
@@ -75010,7 +75077,7 @@
                       (match scrutinee
                         [(LowerOrScrutinee.Enum
                             tag-var
-                            borrow-lifetime
+                            bind-mode
                             scrut-reg-group?)
                           (lower-match-enum-arms
                             scope
@@ -75018,7 +75085,7 @@
                             (LowerEnumMatchLayout
                               scrut-var
                               tag-var
-                              borrow-lifetime
+                              bind-mode
                               scrut-reg-group?)
                             (deref scrut-ty)
                             rest
@@ -75043,7 +75110,7 @@
   [scrut-ty : ast.AstType]
   [arms : ast.AstMatchArmList]
   [cont : LowerMatchCont]
-  [borrow-lifetime : tc_core.TcMaybeNameId]
+  [bind-mode : LowerBindMode]
   [force-memory : bool]) : ResultLowerExpr
   ;; A 1-word register-resident enum value IS the tag word (nullary, no
   ;; payload); match on `scrut-var` directly. A 2-word register-group enum holds
@@ -75065,7 +75132,7 @@
                 (lower-match-enum-arms
                   scope
                   tag-state
-                  (LowerEnumMatchLayout scrut-var tag-var borrow-lifetime true)
+                  (LowerEnumMatchLayout scrut-var tag-var bind-mode true)
                   scrut-ty
                   arms
                   cont
@@ -75074,7 +75141,7 @@
         (lower-match-enum-arms
           scope
           state
-          (LowerEnumMatchLayout scrut-var scrut-var borrow-lifetime false)
+          (LowerEnumMatchLayout scrut-var scrut-var bind-mode false)
           scrut-ty
           arms
           cont
@@ -75088,7 +75155,7 @@
               (lower-match-enum-arms
                 scope
                 tag-state
-                (LowerEnumMatchLayout scrut-var tag-var borrow-lifetime false)
+                (LowerEnumMatchLayout scrut-var tag-var bind-mode false)
                 scrut-ty
                 arms
                 cont
@@ -75121,7 +75188,7 @@
                 (& scrut-ty)
                 (LowerOrScrutinee.Enum
                   layout.tag-var
-                  layout.borrow-lifetime
+                  layout.bind-mode
                   layout.scrut-reg-group?)
                 pat
                 body
@@ -75225,7 +75292,7 @@
                   (& scrut-ty)
                   (LowerOrScrutinee.Enum
                     layout.tag-var
-                    layout.borrow-lifetime
+                    layout.bind-mode
                     layout.scrut-reg-group?)
                   alternatives
                   true
@@ -75244,7 +75311,7 @@
               (match (lower-bind-match-variant-payloads
                 scope
                 state
-                layout.borrow-lifetime
+                layout.bind-mode
                 (Var layout.scrut-var)
                 args
                 resolved-fields
@@ -75341,7 +75408,7 @@
                             (match (lower-bind-match-variant-payloads
                               scope
                               body-start
-                              layout.borrow-lifetime
+                              layout.bind-mode
                               (Var layout.scrut-var)
                               args
                               resolved-fields

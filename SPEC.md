@@ -6133,8 +6133,9 @@ move-only values and as copies for copyable values:
   or a variant pattern without move bindings moves nothing, so the scrutinee
   stays whole and usable after the `match`. A scrutinee that is not a place
   (a call result) is a temporary the `match` consumes. Payload bindings own
-  the values they moved for that arm. Matching `(& place)` when the borrowed
-  referent is an enum is the non-consuming borrowed form described below.
+  the values they moved for that arm. Matching `(& place)` or `(&mut place)`
+  when the borrowed referent is an enum is the non-consuming borrowed form
+  described below.
 - Tuple patterns. Matching an owned tuple with `(tuple p1 ... pn)` moves the
   move-only slots its subpatterns bind, from left to right, and copies the
   copyable ones; a slot matched by `_` stays in the tuple, so the slots not
@@ -7092,6 +7093,13 @@ zero-initializable (reason: function)`.
   any scrutinee of shared reference type, use the same variant, wildcard,
   literal payload, and nested variant pattern forms, but inspect the enum
   without moving the owner.
+- Mutable borrowed enum scrutinees written as `(&mut place)` or
+  `(&mut lifetime place)`, or any scrutinee of mutable reference type
+  `(&mut lifetime E)`, inspect and mutate the enum in place without moving the
+  owner. A `Copy` payload binds by value (supporting nested patterns as for an
+  owned value). Any non-`Copy` payload binds as `(&mut lifetime T)`, only to a
+  name or `_`, under the same rule as a mutable `slice` pattern; sibling
+  payload bindings are disjoint exclusive borrows of the scrutinee.
 - Borrowed-pattern binding rule. A name bound by a pattern matched through a
   shared reference, at any nesting depth of enum payloads, struct fields,
   tuple slots, and array elements, binds:
